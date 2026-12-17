@@ -106,7 +106,8 @@ const allowedBookingCurveStoreIndexedDbMethods = new Set([
     ...allowedBoundedStoreIndexedDbMethods,
     "continue",
     "openCursor",
-    "put"
+    "put",
+    "getAllKeys"
 ]);
 const allowedAppendOnlyStoreIndexedDbMethods = new Set([
     "abort",
@@ -506,7 +507,7 @@ function checkIndexedDbBoundary(sources) {
         1,
         "booking curve gap repair must retain exactly one reviewed IndexedDB put call"
     );
-    assert.equal(transactionCalls.length, 13, "reviewed IndexedDB owners must retain thirteen explicit transactions");
+    assert.equal(transactionCalls.length, 14, "reviewed IndexedDB owners must retain fourteen explicit transactions");
     for (const transaction of transactionCalls) {
         assert.equal(transaction.node.arguments.length, 2, "IndexedDB transaction must use an explicit two-argument call");
         const mode = getStringLiteralText(transaction.node.arguments[1]);
@@ -616,10 +617,21 @@ function checkIndexedDbBoundary(sources) {
         ]).sort(([leftLimit], [rightLimit]) => leftLimit.localeCompare(rightLimit)),
         [
             ["1", "\"prev\""],
-            ["2", "\"prev\""],
-            ["NEXT_BOOKING_CURVE_FACILITY_READ_LIMIT", null]
+            ["2", "\"prev\""]
         ],
         "booking curve cursor reads must retain explicit bounded limits and reverse latest reads"
+    );
+    const bookingCurveKeyReads = indexedDbCalls.filter((call) => (
+        normalizePath(call.source.fileName) === bookingCurveStoreOwner
+        && call.member.name === "getAllKeys"
+    ));
+    assert.deepEqual(
+        bookingCurveKeyReads.map((call) => [
+            call.node.arguments.length,
+            call.node.arguments[1]?.getText(call.source)
+        ]),
+        [[2, "NEXT_BOOKING_CURVE_FACILITY_KEY_READ_LIMIT"]],
+        "facility-wide booking curve reads must load only a bounded number of record keys"
     );
     const primaryKeyGetCalls = collectNodes(getProgramSourceFile(indexedDbPath), (node) => {
         if (!ts.isCallExpression(node)) {

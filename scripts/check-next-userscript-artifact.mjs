@@ -190,7 +190,7 @@ assert.equal(
     true,
     "competitor endpoint contract must remain present for cache validation"
 );
-assert.equal(countMatches(artifactText, /\.transaction\s*\(/gu), 13);
+assert.equal(countMatches(artifactText, /\.transaction\s*\(/gu), 14);
 assert.equal(countMatches(artifactText, /\.getAll\s*\(/gu), 5);
 assert.equal(countMatches(artifactText, /\.openCursor\s*\(/gu), 2);
 assert.match(artifactText, /readonly/u);
