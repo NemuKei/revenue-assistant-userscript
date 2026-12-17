@@ -51,6 +51,7 @@ GitHub Pages deploymentはsite全体を置き換えるため、Nextだけをuplo
 - lockfileどおりに依存を導入し、Classic / Nextのfull check、publication boundary、公開artifact、Classic live baselineを通してからPages artifactを作る。
 - deploy jobだけに`pages: write`と`id-token: write`を与え、GitHubの`github-pages` environmentを通す。
 - deploy後はNextのuserscriptとrelease manifest、Classicのuserscriptとsource mapをremoteから再取得して照合する。
+- GitHub Actionsの実行記録は、build / verify jobの`actions: read`と、照合stepだけへ渡すworkflow自身の一時tokenで読む。匿名の読み取りは共有runnerの回数制限で失敗し得るため、公開workflowでは使わない。
 - 同じworkflow run numberを異なる公開byte列へ再利用しない。
 
 ## Update Behavior

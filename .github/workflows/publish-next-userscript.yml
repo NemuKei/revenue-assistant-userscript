@@ -20,6 +20,7 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            actions: read
 
         steps:
             - name: Require main and explicit publication confirmation
@@ -48,6 +49,8 @@ jobs:
                   npm run check:classic-publication
 
             - name: Verify frozen Classic bytes before packaging
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
               run: node scripts/check-classic-publication-boundary.mjs --live
 
             - name: Build and verify Next publication
@@ -90,6 +93,7 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+            actions: read
         env:
             NEXT_PUBLICATION_RUN_NUMBER: ${{ github.run_number }}
             NEXT_PUBLICATION_SOURCE_SHA: ${{ github.sha }}
@@ -101,9 +105,13 @@ jobs:
               uses: actions/checkout@v7
 
             - name: Verify Classic after deploy
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
               run: node scripts/check-classic-publication-boundary.mjs --live
 
             - name: Verify published Next bytes and run identity
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
               run: |
                   node scripts/check-next-publication-boundary.mjs --live \
                     --expected-source-sha "$NEXT_PUBLICATION_SOURCE_SHA" \

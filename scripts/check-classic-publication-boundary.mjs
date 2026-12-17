@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
+import { fetchGitHubActionsRun } from "./github-actions-run.mjs";
 
 const projectRoot = new URL("../", import.meta.url);
 const manifestPath = new URL(".github/classic-publication-baseline.json", projectRoot);
@@ -122,18 +123,7 @@ const result = {
 };
 
 if (liveCheck) {
-    const runResponse = await fetch(
-        `https://api.github.com/repos/NemuKei/revenue-assistant-userscript/actions/runs/${manifest.workflowRunId}`,
-        {
-            cache: "no-store",
-            headers: {
-                accept: "application/vnd.github+json",
-                "user-agent": "revenue-assistant-userscript-publication-check"
-            }
-        }
-    );
-    assert.equal(runResponse.ok, true, "recorded GitHub Actions run must be readable");
-    const run = await runResponse.json();
+    const run = await fetchGitHubActionsRun(manifest.workflowRunId, "recorded GitHub Actions run");
     assert.equal(run.id, manifest.workflowRunId);
     assert.equal(run.run_number, manifest.workflowRunNumber);
     assert.equal(run.name, manifest.workflowRunName);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { fetchGitHubActionsRun } from "./github-actions-run.mjs";
 import { isAllowedNextPublicationRunState } from "./next-publication-run-state.mjs";
 
 const projectRoot = new URL("../", import.meta.url);
@@ -19,6 +20,19 @@ assert.match(workflow, /test "\$GITHUB_REF" = "refs\/heads\/main"/u);
 assert.match(workflow, /test "\$PUBLICATION_CONFIRMATION" = "PUBLISH_NEXT"/u);
 assert.equal(countMatches(workflow, /^\s+pages:\s+write\s*$/gmu), 1);
 assert.equal(countMatches(workflow, /^\s+id-token:\s+write\s*$/gmu), 1);
+assert.equal(countMatches(workflow, /^\s+[a-z-]+:\s+write\s*$/gmu), 2);
+assert.equal(countMatches(workflow, /^\s+actions:\s+read\s*$/gmu), 2);
+assert.equal(countMatches(workflow, /\$\{\{\s*(?:github\.token|secrets\.)/gu), 3);
+for (const command of [
+    "node scripts/check-classic-publication-boundary.mjs --live",
+    "node scripts/check-next-publication-boundary.mjs --live"
+]) {
+    const steps = workflow.split(/^\s{12}- /mu).filter((step) => step.includes(command));
+    assert.ok(steps.length > 0);
+    for (const step of steps) {
+        assert.match(step, /^\s{18}GITHUB_TOKEN: \$\{\{ github\.token \}\}\s*$/mu, `${command} must read GitHub with the workflow token`);
+    }
+}
 assert.equal(countMatches(workflow, /actions\/configure-pages@/gu), 0);
 assert.equal(countMatches(workflow, /actions\/upload-pages-artifact@v5/gu), 1);
 assert.equal(countMatches(workflow, /actions\/deploy-pages@v5/gu), 1);
@@ -117,18 +131,7 @@ async function verifyLivePublication(expected) {
     assert.equal(sourceMapBytes.length, manifest.publishedSourceMapBytes);
     assert.equal(sha256(sourceMapBytes), manifest.publishedSourceMapSha256);
 
-    const runResponse = await fetch(
-        `https://api.github.com/repos/NemuKei/revenue-assistant-userscript/actions/runs/${expected.expectedRunId}`,
-        {
-            cache: "no-store",
-            headers: {
-                accept: "application/vnd.github+json",
-                "user-agent": "revenue-assistant-next-publication-check"
-            }
-        }
-    );
-    assert.equal(runResponse.ok, true, "GitHub Actions run must be readable");
-    const run = await runResponse.json();
+    const run = await fetchGitHubActionsRun(expected.expectedRunId, "GitHub Actions run");
     assert.equal(run.id, expected.expectedRunId);
     assert.equal(run.run_number, expected.expectedRunNumber);
     assert.equal(run.run_attempt, expected.expectedRunAttempt);
