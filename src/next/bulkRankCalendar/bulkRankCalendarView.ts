@@ -284,7 +284,7 @@ function ensureStyles(documentHost: Document): void {
     const badge = `[${BULK_RANK_CALENDAR_BADGE_ATTRIBUTE}]`;
     const overview = `[${BULK_RANK_CALENDAR_ATTRIBUTE}="overview"]`;
     style.textContent = `
-${calendar} { grid-auto-rows: 81px !important; padding-bottom: 0 !important; }
+${calendar} { grid-template-columns: repeat(7, minmax(0, 1fr)) !important; grid-auto-rows: 81px !important; padding-bottom: 0 !important; overflow-x: hidden !important; overflow-y: auto !important; overscroll-behavior: contain; scrollbar-width: thin !important; scrollbar-color: #8a97a5 #e8edf2 !important; }
 ${calendar} > div:empty, ${calendar} > div:has(> a [data-testid="day"]) { height: 81px !important; }
 ${calendar} > div > a:has([data-testid="day"]) { position: relative; height: 80px !important; }
 ${calendar} > div > a:has(> ${badge}) > span:has(> [data-testid="line-clamp"]) { position: relative; top: -4px; }

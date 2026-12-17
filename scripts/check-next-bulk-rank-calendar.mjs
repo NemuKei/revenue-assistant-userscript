@@ -375,6 +375,40 @@ async function verifyOverview(page) {
     }
     await page.mouse.move(1200, 880);
 
+    await page.evaluate(() => globalThis.fixture.showMonth(2027, 1));
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="growth-long"]').length === 31);
+    const readSixWeeks = () => page.evaluate(() => {
+        const calendar = globalThis.document.querySelector("#sales-settings-calendar");
+        const box = calendar.getBoundingClientRect();
+        const last = Array.from(calendar.querySelectorAll("a")).at(-1).getBoundingClientRect();
+        return {
+            coversBelow: [20, 170, 320].some((x) => calendar.contains(
+                globalThis.document.elementFromPoint(box.left + x, box.bottom + 20)
+            )),
+            lastWeekVisible: last.bottom <= box.bottom + 1,
+            columns: globalThis.getComputedStyle(calendar).gridTemplateColumns.split(" ").length,
+            narrowed: calendar.clientWidth < calendar.offsetWidth,
+            scrollbar: globalThis.getComputedStyle(calendar).scrollbarWidth,
+            scrolls: calendar.scrollHeight > calendar.clientHeight
+        };
+    });
+    assert.deepEqual(
+        await readSixWeeks(),
+        { columns: 7, coversBelow: false, lastWeekVisible: false, narrowed: true, scrollbar: "thin", scrolls: true },
+        "a six-week month must scroll in seven weekday columns without covering the dialog actions below"
+    );
+    await page.evaluate(() => { globalThis.document.querySelector("#sales-settings-calendar").scrollTop = 999; });
+    assert.deepEqual(await readSixWeeks(), {
+        columns: 7,
+        coversBelow: false,
+        lastWeekVisible: true,
+        narrowed: true,
+        scrollbar: "thin",
+        scrolls: true
+    });
+    await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="growth-long"]').length === 15);
+
     await page.evaluate(() => globalThis.fixture.showNativeRank(20, "3"));
     const native = await readDay(20);
     assert.equal(native.fill, undefined, "a standard pending rank must take precedence");
@@ -454,7 +488,8 @@ async function verifyTooltip(page) {
 
 function buildFixtureHtml() {
     return `<!doctype html><html><head><style>
-#sales-settings-calendar { display: grid; grid-template-columns: repeat(7, 49px); grid-template-rows: 32px; grid-auto-rows: 76px; box-sizing: border-box; min-height: 437px; height: 437px; overflow: auto; padding-bottom: 16px; width: 344px; }
+#sales-settings-calendar { display: grid; grid-template-columns: repeat(auto-fit, minmax(49px, 1fr)); grid-template-rows: 32px; grid-auto-rows: 76px; box-sizing: border-box; min-height: 437px; height: 437px; padding-bottom: 16px; width: 344px; }
+body:has(input[name="room"]:not([value=""]):checked) #sales-settings-calendar { overflow: auto; }
 #sales-settings-calendar > div { height: 76px; }
 #sales-settings-calendar > div:nth-child(-n+7) { height: 32px; }
 #sales-settings-calendar a { box-sizing: border-box; display: flex; flex-direction: column; height: 75px; padding: 2px 5px; position: relative; text-align: right; }
@@ -681,5 +716,11 @@ async function launchBrowser() {
         "/opt/google/chrome/chrome"
     ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
     assert.notEqual(executablePaths.length, 0, "no Chromium or Chrome executable found");
-    return chromium.launch({ args: ["--no-sandbox"], executablePath: executablePaths[0], headless: true });
+    return chromium.launch({
+        args: ["--no-sandbox"],
+        executablePath: executablePaths[0],
+        headless: true,
+        // Real scrollbars narrow the calendar, which must not reflow its weekday columns.
+        ignoreDefaultArgs: ["--hide-scrollbars"]
+    });
 }
