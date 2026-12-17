@@ -21,6 +21,7 @@ import {
 import {
     buildBulkRankCalendarCells,
     buildBulkRankCalendarOverviewCells,
+    buildBulkRankCalendarRoomStocks,
     buildBulkRankCalendarRoomWindows,
     buildBulkRankCalendarSourceStayDates
 } from "./bulkRankCalendarModel";
@@ -172,19 +173,28 @@ export function startBulkRankCalendarRuntime(
             roomGroupId,
             stayDates
         });
+        const stockByStayDate = buildBulkRankCalendarRoomStocks({
+            asOfDate: context.asOfDate,
+            records,
+            roomGroupId,
+            stayDates
+        });
         const visibleStayDates = new Set(context.visibleStayDates);
         return new Map(stayDates.map((stayDate) => {
             const cell = ranksStale ? undefined : cells.get(stayDate);
             const windows = windowsByStayDate.get(stayDate) ?? [];
+            const curvesReady = isCurveReady(currentTarget, stayDate);
+            const stock = curvesReady ? stockByStayDate.get(stayDate) ?? null : null;
             return [stayDate, cell === undefined
                 ? formatMissingBulkRankCalendarBadge(
                     stayDate,
                     ranksStale
                         ? "ranks-stale"
                         : resolveMissingReason(summary.rankStatus, visibleStayDates.has(stayDate)),
-                    isCurveReady(currentTarget, stayDate) ? windows : null
+                    curvesReady ? windows : null,
+                    stock
                 )
-                : formatBulkRankCalendarBadge(cell, isCurveReady(currentTarget, stayDate), windows)];
+                : formatBulkRankCalendarBadge(cell, curvesReady, windows, stock)];
         }));
     }
 

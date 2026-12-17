@@ -2,6 +2,7 @@ import type {
     BulkRankCalendarCell,
     BulkRankCalendarMetric,
     BulkRankCalendarOverviewCell,
+    BulkRankCalendarStock,
     BulkRankCalendarTone,
     BulkRankCalendarWindow
 } from "./bulkRankCalendarModel";
@@ -11,8 +12,10 @@ import {
     BULK_RANK_CALENDAR_TOOLTIP_ACTIVE_ATTRIBUTE,
     BULK_RANK_CALENDAR_TOOLTIP_ATTRIBUTE,
     ensureBulkRankCalendarTooltip,
+    formatBulkRankCalendarLevel,
     formatBulkRankCalendarRooms,
     formatMonthDay,
+    formatShortVerdict,
     formatStayDate,
     getBulkRankCalendarTooltipStyles,
     setBulkRankCalendarTooltipContent,
@@ -53,9 +56,10 @@ export type BulkRankCalendarMissingReason =
 export function formatBulkRankCalendarBadge(
     cell: BulkRankCalendarCell,
     curvesReady: boolean,
-    windows: readonly BulkRankCalendarWindow[]
+    windows: readonly BulkRankCalendarWindow[],
+    stock: BulkRankCalendarStock | null
 ): BulkRankCalendarBadge {
-    const tooltip: BulkRankCalendarTooltipContent = { cell, curvesReady, kind: "cell", windows };
+    const tooltip: BulkRankCalendarTooltipContent = { cell, curvesReady, kind: "cell", stock, windows };
     const transition = `${cell.beforeRankName ?? MISSING_VALUE}→${cell.afterRankName ?? MISSING_VALUE}`;
     const elapsed = cell.daysAgo === 0 ? "今日" : `${cell.daysAgo}日前`;
     const heading = `前回調整: ${elapsed}（${formatMonthDay(cell.reflectedDate)}、ランク ${transition}）`;
@@ -72,6 +76,7 @@ export function formatBulkRankCalendarBadge(
         return {
             detail: [
                 heading,
+                ...formatStockDetails(stock),
                 "今日の調整のため、調整後の伸びはまだ比較できません",
                 ...formatWindowDetails(windows)
             ].join("\n"),
@@ -85,6 +90,7 @@ export function formatBulkRankCalendarBadge(
     return {
         detail: [
             heading,
+            ...formatStockDetails(stock),
             `個人の伸び: ${formatMetricDetail(cell.transient)}`,
             `団体込みの伸び: ${formatMetricDetail(cell.all)}`,
             ...formatWindowDetails(windows),
@@ -99,16 +105,22 @@ export function formatMissingBulkRankCalendarBadge(
     stayDate: string,
     reason: BulkRankCalendarMissingReason,
     /** Null while the stored curves are still being read. */
-    windows: readonly BulkRankCalendarWindow[] | null
+    windows: readonly BulkRankCalendarWindow[] | null,
+    stock: BulkRankCalendarStock | null
 ): BulkRankCalendarBadge {
     const message = formatMissingReason(reason);
     return {
-        detail: [message, ...formatWindowDetails(windows ?? [])].join("\n"),
+        detail: [
+            message,
+            ...formatStockDetails(stock),
+            ...formatWindowDetails(windows ?? [])
+        ].join("\n"),
         parts: createRoomParts("", reason === "rank-loading" ? "…" : MISSING_VALUE, "neutral"),
         tooltip: {
             heading: formatStayDate(stayDate),
             kind: "message",
             message,
+            stock,
             ...(windows === null ? {} : { windows })
         }
     };
@@ -163,7 +175,7 @@ export function formatBulkRankCalendarOverviewBadge(
                 }`
             ))),
             ...(options.curvesReady
-                ? formatWindowDetails(cell.windows)
+                ? [...formatStockDetails(cell.stock), ...formatWindowDetails(cell.windows)]
                 : [formatMissingReason("curve-loading")])
         ].join("\n"),
         parts,
@@ -175,6 +187,19 @@ export function formatBulkRankCalendarOverviewBadge(
             showsRooms: !options.ranksStale
         }
     };
+}
+
+function formatStockDetails(stock: BulkRankCalendarStock | null): string[] {
+    return stock === null ? [] : ([
+        ["合計", stock.all],
+        ["個人", stock.transient]
+    ] as const).map(([label, level]) => (
+        `今のOH室数（${label}）: ${formatBulkRankCalendarLevel(level.rooms, 0)}室 / 同曜日・同時期の平均 ${
+            level.average === null
+                ? MISSING_VALUE
+                : `${formatBulkRankCalendarLevel(level.average.value, 1)}室（${level.average.sampleCount}件）`
+        }、${formatShortVerdict(level.rooms, level.average)}`
+    ));
 }
 
 function createRoomParts(

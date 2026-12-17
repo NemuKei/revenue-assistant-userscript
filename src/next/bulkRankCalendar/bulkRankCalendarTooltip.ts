@@ -3,9 +3,11 @@ import { positionViewportTooltip } from "../analyze/viewportTooltipPosition";
 import { BULK_RANK_CALENDAR_NATIVE_ID } from "./bulkRankCalendarDom";
 import {
     BULK_RANK_CALENDAR_AVERAGE_WEEKS,
+    type BulkRankCalendarAverage,
     type BulkRankCalendarCell,
     type BulkRankCalendarMetric,
     type BulkRankCalendarOverviewCell,
+    type BulkRankCalendarStock,
     type BulkRankCalendarWindow
 } from "./bulkRankCalendarModel";
 
@@ -20,12 +22,14 @@ export type BulkRankCalendarTooltipContent =
         cell: BulkRankCalendarCell;
         curvesReady: boolean;
         kind: "cell";
+        stock: BulkRankCalendarStock | null;
         windows: readonly BulkRankCalendarWindow[];
     }
     | {
         heading: string;
         kind: "message";
         message: string;
+        stock?: BulkRankCalendarStock | null;
         windows?: readonly BulkRankCalendarWindow[];
     }
     | {
@@ -195,6 +199,7 @@ function createContent(
         return [
             element("header", "", element("date", content.heading)),
             element("message", content.message),
+            ...createStockSection(element, content.stock ?? null),
             ...(content.windows === undefined ? [] : [
                 ...createWindowSections(element, "個人予約の増減（室） / 同曜日平均", content.windows),
                 createAverageNote(element)
@@ -223,6 +228,7 @@ function createContent(
     if (!content.curvesReady) {
         return [header, rank, element("message", "予約の伸びを読み込んでいます")];
     }
+    const stockSection = createStockSection(element, content.stock);
     const windowSections = createWindowSections(
         element,
         "個人予約の増減（室） / 同曜日平均",
@@ -232,6 +238,7 @@ function createContent(
         return [
             header,
             rank,
+            ...stockSection,
             element("message", "今日の調整のため、調整後の伸びはまだ比較できません"),
             ...windowSections,
             createAverageNote(element)
@@ -262,6 +269,7 @@ function createContent(
     return [
         header,
         rank,
+        ...stockSection,
         element(
             "comparison",
             "",
@@ -285,6 +293,32 @@ function createContent(
 
 type ElementFactory = (part: string, text?: string, ...children: Element[]) => HTMLElement;
 
+function createStockSection(
+    element: ElementFactory,
+    stock: BulkRankCalendarStock | null
+): HTMLElement[] {
+    if (stock === null) {
+        return [];
+    }
+    return [element(
+        "comparison",
+        "",
+        element("caption", "今のOH室数 / 同曜日・同時期の平均"),
+        ...([["合計", stock.all], ["個人", stock.transient]] as const).map(([label, level]) => {
+            const verdict = element("verdict", formatShortVerdict(level.rooms, level.average));
+            verdict.setAttribute("data-tone", level.tone);
+            return element(
+                "window",
+                "",
+                element("label", label),
+                element("value", formatBulkRankCalendarLevel(level.rooms, 0)),
+                element("average", `平均 ${formatBulkRankCalendarLevel(level.average?.value ?? null, 1)}`),
+                verdict
+            );
+        })
+    )];
+}
+
 function createWindowSections(
     element: ElementFactory,
     caption: string,
@@ -296,7 +330,7 @@ function createWindowSections(
             "",
             element("caption", caption),
             ...windows.map((window) => {
-                const verdict = element("verdict", formatShortVerdict(window.transient));
+                const verdict = element("verdict", formatShortVerdict(window.transient.growth, window.transient.average));
                 verdict.setAttribute("data-tone", window.tone);
                 return element(
                     "window",
@@ -363,16 +397,20 @@ function createOverviewContent(
     }
     return [
         ...nodes,
+        ...createStockSection(element, cell.stock),
         ...createWindowSections(element, "全部屋の個人予約の増減（室） / 同曜日平均", cell.windows),
         createAverageNote(element)
     ];
 }
 
-function formatShortVerdict(metric: BulkRankCalendarMetric): string {
-    if (metric.growth === null || metric.average === null) {
+export function formatShortVerdict(
+    value: number | null,
+    average: BulkRankCalendarAverage | null
+): string {
+    if (value === null || average === null) {
         return "比較不可";
     }
-    const difference = metric.growth - metric.average.value;
+    const difference = value - average.value;
     return Math.abs(difference) < 1
         ? "平均並み"
         : `${Math.abs(difference).toFixed(1)}室${difference > 0 ? "多い" : "少ない"}`;
@@ -389,6 +427,11 @@ export function formatBulkRankCalendarVerdict(metric: BulkRankCalendarMetric): s
     return Math.abs(difference) < 1
         ? "平均並み（差は1室未満）"
         : `平均より${Math.abs(difference).toFixed(1)}室${difference > 0 ? "多い" : "少ない"}`;
+}
+
+/** Rooms on hand are totals, so they carry no sign. */
+export function formatBulkRankCalendarLevel(value: number | null, fractionDigits: number): string {
+    return value === null ? MISSING_VALUE : value.toFixed(fractionDigits);
 }
 
 export function formatBulkRankCalendarRooms(value: number | null, fractionDigits: number): string {

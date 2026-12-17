@@ -110,6 +110,25 @@ function verifyModel() {
     assert.equal(roomWindows.get("20261220")[0].tone, "weaker");
     assert.equal(roomWindows.get("20261220")[1].transient.average, null);
 
+    const readStock = (count, roomGroupId = "room-a") => modelApi.buildBulkRankCalendarRoomStocks({
+        asOfDate: "20261217",
+        records: [own, ...Array.from({ length: count }, (_, index) => record(shift("20261220", -7 * (index + 1)), {
+            // A later value must not leak into the same lead time.
+            [shift("20261217", -7 * (index + 1))]: [index % 2 === 0 ? 12 : 13, 15.5],
+            [shift("20261219", -7 * (index + 1))]: [40, 40]
+        }))],
+        roomGroupId,
+        stayDates: ["20261216", "20261220"]
+    });
+    assert.deepEqual([...readStock(12).keys()], ["20261220"]);
+    assert.deepEqual(readStock(12).get("20261220"), {
+        all: { average: { sampleCount: 12, value: 15.5 }, rooms: 15, tone: "neutral" },
+        transient: { average: { sampleCount: 12, value: 12.5 }, rooms: 18, tone: "stronger" }
+    });
+    assert.equal(readStock(3).get("20261220").transient.average, null);
+    assert.equal(readStock(3).get("20261220").transient.tone, "neutral");
+    assert.equal(readStock(12, "room-b").get("20261220").all.rooms, null);
+
     const latest = build([own], [
         event("20261220", "20261214", "2026-12-14T01:00:00.000Z"),
         event("20261220", "20261211", "2026-12-11T01:00:00.000Z"),
@@ -170,6 +189,8 @@ function verifyOverviewModel() {
     assert.equal(cell.windows[0].all.growth, 3);
     assert.deepEqual(cell.windows[1].transient, { average: { sampleCount: 12, value: 13 }, growth: 19 });
     assert.equal(cell.windows[1].tone, "stronger");
+    assert.deepEqual(cell.stock.transient, { average: { sampleCount: 12, value: 18 }, rooms: 24, tone: "stronger" });
+    assert.deepEqual(cell.stock.all, { average: { sampleCount: 12, value: 33 }, rooms: 33, tone: "neutral" });
     assert.equal(build([["room-a", "12"], ["room-b", "12"]]).get("20261220").hasDifferentRank, false);
     assert.equal(
         build([["room-a", "12"]]).get("20261220").hasDifferentRank,
@@ -200,11 +221,17 @@ function verifyFormatting() {
         tone: "neutral",
         transient: { average: { sampleCount: 12, value: 1.5 }, growth: days }
     }));
-    const badge = viewApi.formatBulkRankCalendarBadge(cell, true, windows);
+    const stock = {
+        all: { average: { sampleCount: 12, value: 55.25 }, rooms: 61, tone: "stronger" },
+        transient: { average: null, rooms: 40, tone: "neutral" }
+    };
+    const badge = viewApi.formatBulkRankCalendarBadge(cell, true, windows, stock);
+    assert.match(badge.detail, /今のOH室数（合計）: 61室 \/ 同曜日・同時期の平均 55\.3室（12件）、5\.8室多い/u);
+    assert.match(badge.detail, /今のOH室数（個人）: 40室 \/ 同曜日・同時期の平均 −、比較不可/u);
     assert.match(badge.detail, /1日前からの個人の増減: \+1室 \/ 同曜日平均 \+1\.5室（12件）/u);
     assert.match(badge.detail, /30日前からの個人の増減: \+30室/u);
     assert.match(
-        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", windows).detail,
+        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", windows, stock).detail,
         /7日前からの個人の増減: \+7室/u,
         "recent changes must stay available without an adjustment event"
     );
@@ -224,11 +251,11 @@ function verifyFormatting() {
     assert.equal(verdict(4, null), "平均を出せる件数がありません");
     assert.equal(verdict(null, 4), "伸びのデータが未取得です");
     assert.equal(tooltipApi.formatStayDate("20261220"), "12/20（日）");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true, windows), "days"), "112日");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true, windows), "days"), "今日");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge(cell, false, []), "growth"), "…");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true, windows, stock), "days"), "112日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true, windows, stock), "days"), "今日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge(cell, false, [], null), "growth"), "…");
     assert.doesNotMatch(
-        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", null).detail,
+        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", null, null).detail,
         /調整なし/u,
         "a missing event must not be claimed as no adjustment"
     );
@@ -415,7 +442,7 @@ async function verifyOverview(page) {
     const tooltip = page.locator("[data-ra-next-bulk-rank-calendar-tooltip]");
     await page.locator('#sales-settings-calendar a:has([data-part="alert"])').hover();
     const text = await tooltip.innerText();
-    for (const expected of ["12/20（日）", "最短 6日前に調整", "Room A", "Room B", "7日前", "+4", "平均 +6.0", "2.0室少ない", "30日前", "6.0室多い"]) {
+    for (const expected of ["12/20（日）", "最短 6日前に調整", "Room A", "Room B", "7日前", "+4", "平均 +6.0", "2.0室少ない", "30日前", "6.0室多い", "今のOH室数", "24", "平均 18.0"]) {
         assert.equal(text.includes(expected), true, `overview tooltip must include ${expected}`);
     }
     if (process.env.BULK_RANK_OVERVIEW_SCREENSHOT !== undefined) {
@@ -534,7 +561,7 @@ async function verifyTooltip(page) {
     await cell.hover();
     assert.equal(await tooltip.isVisible(), true, "the tooltip must open without a native title delay");
     const text = await tooltip.innerText();
-    for (const expected of ["12/20（日）", "6日前に調整", "12/11", "+8", "+4.0", "平均より4.0室多い", "1日前", "+2", "7日前", "+7", "30日前", "+12"]) {
+    for (const expected of ["12/20（日）", "6日前に調整", "12/11", "+8", "+4.0", "平均より4.0室多い", "1日前", "+2", "7日前", "+7", "30日前", "+12", "今のOH室数", "合計", "個人", "18", "平均 14.0", "4.0室多い"]) {
         assert.equal(text.includes(expected), true, `tooltip must include ${expected}`);
     }
     const wide = await readGeometry();

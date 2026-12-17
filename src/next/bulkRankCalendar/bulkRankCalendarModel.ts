@@ -53,12 +53,25 @@ export interface BulkRankCalendarWindow {
     transient: BulkRankCalendarMetric;
 }
 
+export interface BulkRankCalendarLevel {
+    average: BulkRankCalendarAverage | null;
+    rooms: number | null;
+    tone: BulkRankCalendarTone;
+}
+
+/** Rooms on hand as of today against the same weekday at the same lead time. */
+export interface BulkRankCalendarStock {
+    all: BulkRankCalendarLevel;
+    transient: BulkRankCalendarLevel;
+}
+
 export interface BulkRankCalendarOverviewCell {
     hasDifferentRank: boolean;
     leadRankName: string | null;
     rooms: readonly BulkRankCalendarOverviewRoom[];
     shortestDaysAgo: number | null;
     stayDate: string;
+    stock: BulkRankCalendarStock;
     windows: readonly BulkRankCalendarWindow[];
 }
 
@@ -127,7 +140,7 @@ export function buildBulkRankCalendarCells(options: {
             daysAgo,
             reflectedDate: event.reflectedDate,
             stayDate,
-            tone: resolveTone(transient),
+            tone: resolveTone(transient.growth, transient.average),
             transient
         });
     }
@@ -183,6 +196,7 @@ export function buildBulkRankCalendarOverviewCells(options: {
             rooms,
             shortestDaysAgo: elapsedDays.length === 0 ? null : Math.min(...elapsedDays),
             stayDate,
+            stock: buildStock(curves, stayDate, asOfDate),
             windows: buildWindows(curves, stayDate, asOfDate, BULK_RANK_CALENDAR_OVERVIEW_WINDOWS)
         });
     }
@@ -206,6 +220,39 @@ export function buildBulkRankCalendarRoomWindows(options: {
     }));
 }
 
+/** Rooms on hand for one room group, independent of whether an adjustment exists. */
+export function buildBulkRankCalendarRoomStocks(options: {
+    asOfDate: string;
+    records: readonly BookingCurveRawSourceRecord[];
+    roomGroupId: string;
+    stayDates: readonly string[];
+}): Map<string, BulkRankCalendarStock> {
+    const asOfDate = toCompactDateKey(options.asOfDate);
+    const curves = buildCurves(options.records, options.roomGroupId);
+    return new Map(options.stayDates.flatMap((value) => {
+        const stayDate = toCompactDateKey(value);
+        return asOfDate === null || stayDate === null || stayDate < asOfDate
+            ? []
+            : [[stayDate, buildStock(curves, stayDate, asOfDate)] as const];
+    }));
+}
+
+function buildStock(
+    curves: ReadonlyMap<string, CurvePoints>,
+    stayDate: string,
+    asOfDate: string
+): BulkRankCalendarStock {
+    const sampleAsOfDates = getWeeklySampleDates(asOfDate);
+    const readLevel = (segment: CurveSegment): BulkRankCalendarLevel => {
+        const rooms = readRooms(curves.get(stayDate)?.get(asOfDate), segment);
+        const average = averageSameWeekday(stayDate, (sampleStayDate, index) => (
+            readRooms(curves.get(sampleStayDate)?.get(sampleAsOfDates[index] ?? ""), segment)
+        ));
+        return { average, rooms, tone: resolveTone(rooms, average) };
+    };
+    return { all: readLevel("all"), transient: readLevel("transient") };
+}
+
 function buildWindows(
     curves: ReadonlyMap<string, CurvePoints>,
     stayDate: string,
@@ -221,7 +268,7 @@ function buildWindows(
                 growth: readGrowth(curves, stayDate, fromDate, asOfDate, segment)
             };
         const transient = readMetric("transient");
-        return { all: readMetric("all"), days, tone: resolveTone(transient), transient };
+        return { all: readMetric("all"), days, tone: resolveTone(transient.growth, transient.average), transient };
     });
 }
 
@@ -232,20 +279,25 @@ function averageSameWeekdayGrowth(
     toDate: string,
     segment: CurveSegment
 ): BulkRankCalendarAverage | null {
-    const samples: number[] = [];
     const sampleFromDates = getWeeklySampleDates(fromDate);
     const sampleToDates = getWeeklySampleDates(toDate);
-    for (const [index, sampleStayDate] of getWeeklySampleDates(stayDate).entries()) {
-        const sampleFrom = sampleFromDates[index];
-        const sampleTo = sampleToDates[index];
-        if (sampleFrom === undefined || sampleTo === undefined) {
-            continue;
-        }
-        const growth = readGrowth(curves, sampleStayDate, sampleFrom, sampleTo, segment);
-        if (growth !== null) {
-            samples.push(growth);
-        }
-    }
+    return averageSameWeekday(stayDate, (sampleStayDate, index) => readGrowth(
+        curves,
+        sampleStayDate,
+        sampleFromDates[index] ?? "",
+        sampleToDates[index] ?? "",
+        segment
+    ));
+}
+
+function averageSameWeekday(
+    stayDate: string,
+    readSample: (sampleStayDate: string, index: number) => number | null
+): BulkRankCalendarAverage | null {
+    const samples = getWeeklySampleDates(stayDate).flatMap((sampleStayDate, index) => {
+        const sample = readSample(sampleStayDate, index);
+        return sample === null ? [] : [sample];
+    });
     return samples.length < BULK_RANK_CALENDAR_MINIMUM_SAMPLES
         ? null
         : {
@@ -283,11 +335,14 @@ function readGrowth(
     return from === null || to === null ? null : to - from;
 }
 
-function resolveTone(metric: BulkRankCalendarMetric): BulkRankCalendarTone {
-    if (metric.growth === null || metric.average === null) {
+function resolveTone(
+    value: number | null,
+    average: BulkRankCalendarAverage | null
+): BulkRankCalendarTone {
+    if (value === null || average === null) {
         return "neutral";
     }
-    const difference = metric.growth - metric.average.value;
+    const difference = value - average.value;
     if (difference >= BULK_RANK_CALENDAR_TONE_THRESHOLD) {
         return "stronger";
     }
