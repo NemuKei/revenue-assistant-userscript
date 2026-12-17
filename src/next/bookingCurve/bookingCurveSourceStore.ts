@@ -367,6 +367,13 @@ function compareText(left: string, right: string): number {
     return left < right ? -1 : left > right ? 1 : 0;
 }
 
+/** Stored points are validated on read, so hot loops can compact their dates without reparsing. */
+export function compactStoredObservationDate(value: string): string {
+    return value.length === 10
+        ? value.slice(0, 4) + value.slice(5, 7) + value.slice(8)
+        : value;
+}
+
 export function isNextBookingCurveSourceRecord(
     value: unknown
 ): value is NextBookingCurveSourceRecord {

@@ -33,7 +33,7 @@ export function removeLiveCalendarCues(documentHost: Document): void {
 
 export function getLiveCalendarCurrentGroupRooms(evidence: LiveCalendarGroupEvidence): number | null {
     return evidence.groupCurve.status === "ready"
-        ? evidence.groupCurve.value.points.at(-1)?.value ?? null
+        ? evidence.groupCurve.value.currentRooms
         : null;
 }
 

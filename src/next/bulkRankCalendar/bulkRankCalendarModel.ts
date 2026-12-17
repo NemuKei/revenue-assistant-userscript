@@ -6,12 +6,15 @@ import {
     type BookingCurveApiPoint
 } from "../../curveCore";
 import type { AdjustmentReviewEvent } from "../adjustmentReview/adjustmentReviewModel";
+import { compactStoredObservationDate } from "../bookingCurve/bookingCurveSourceStore";
 
 export const BULK_RANK_CALENDAR_AVERAGE_WEEKS = 12;
 export const BULK_RANK_CALENDAR_MINIMUM_SAMPLES = 4;
 export const BULK_RANK_CALENDAR_OVERVIEW_WINDOWS = [7, 30] as const;
 export const BULK_RANK_CALENDAR_ROOM_WINDOWS = [1, 7, 30] as const;
 const BULK_RANK_CALENDAR_TONE_THRESHOLD = 1;
+const WEEKLY_SAMPLE_DATE_CACHE_LIMIT = 512;
+const weeklySampleDatesByDate = new Map<string, readonly string[]>();
 
 export type BulkRankCalendarTone = "neutral" | "stronger" | "weaker";
 
@@ -60,7 +63,7 @@ export interface BulkRankCalendarOverviewCell {
 }
 
 type CurveSegment = "all" | "transient";
-type CurveValues = Readonly<Record<CurveSegment, number | null>>;
+type CurvePoints = ReadonlyMap<string, BookingCurveApiPoint>;
 
 /** Stay dates whose stored curves are needed for the cells and their same-weekday averages. */
 export function buildBulkRankCalendarSourceStayDates(stayDates: readonly string[]): string[] {
@@ -199,7 +202,7 @@ export function buildBulkRankCalendarRoomWindows(options: {
 }
 
 function buildWindows(
-    curves: ReadonlyMap<string, ReadonlyMap<string, CurveValues>>,
+    curves: ReadonlyMap<string, CurvePoints>,
     stayDate: string,
     asOfDate: string,
     periods: readonly number[]
@@ -218,19 +221,19 @@ function buildWindows(
 }
 
 function averageSameWeekdayGrowth(
-    curves: ReadonlyMap<string, ReadonlyMap<string, CurveValues>>,
+    curves: ReadonlyMap<string, CurvePoints>,
     stayDate: string,
     fromDate: string,
     toDate: string,
     segment: CurveSegment
 ): BulkRankCalendarAverage | null {
     const samples: number[] = [];
-    for (let week = 1; week <= BULK_RANK_CALENDAR_AVERAGE_WEEKS; week += 1) {
-        const offset = -7 * week;
-        const sampleStayDate = shiftCompactDate(stayDate, offset);
-        const sampleFrom = shiftCompactDate(fromDate, offset);
-        const sampleTo = shiftCompactDate(toDate, offset);
-        if (sampleStayDate === null || sampleFrom === null || sampleTo === null) {
+    const sampleFromDates = getWeeklySampleDates(fromDate);
+    const sampleToDates = getWeeklySampleDates(toDate);
+    for (const [index, sampleStayDate] of getWeeklySampleDates(stayDate).entries()) {
+        const sampleFrom = sampleFromDates[index];
+        const sampleTo = sampleToDates[index];
+        if (sampleFrom === undefined || sampleTo === undefined) {
             continue;
         }
         const growth = readGrowth(curves, sampleStayDate, sampleFrom, sampleTo, segment);
@@ -246,16 +249,32 @@ function averageSameWeekdayGrowth(
         };
 }
 
+/** The same dates recur for every cell, period and segment, so shift each of them only once. */
+function getWeeklySampleDates(value: string): readonly string[] {
+    const cached = weeklySampleDatesByDate.get(value);
+    if (cached !== undefined) {
+        return cached;
+    }
+    if (weeklySampleDatesByDate.size >= WEEKLY_SAMPLE_DATE_CACHE_LIMIT) {
+        weeklySampleDatesByDate.clear();
+    }
+    const dates = Array.from({ length: BULK_RANK_CALENDAR_AVERAGE_WEEKS }, (_, index) => (
+        shiftCompactDate(value, -7 * (index + 1)) ?? ""
+    ));
+    weeklySampleDatesByDate.set(value, dates);
+    return dates;
+}
+
 function readGrowth(
-    curves: ReadonlyMap<string, ReadonlyMap<string, CurveValues>>,
+    curves: ReadonlyMap<string, CurvePoints>,
     stayDate: string,
     fromDate: string,
     toDate: string,
     segment: CurveSegment
 ): number | null {
     const curve = curves.get(stayDate);
-    const from = curve?.get(fromDate)?.[segment] ?? null;
-    const to = curve?.get(toDate)?.[segment] ?? null;
+    const from = readRooms(curve?.get(fromDate), segment);
+    const to = readRooms(curve?.get(toDate), segment);
     return from === null || to === null ? null : to - from;
 }
 
@@ -290,31 +309,27 @@ function selectLatestEvents(
 function buildCurves(
     records: readonly BookingCurveRawSourceRecord[],
     roomGroupId: string | null
-): Map<string, Map<string, CurveValues>> {
+): Map<string, CurvePoints> {
     const scope = roomGroupId === null ? "hotel" : "roomGroup";
-    const curves = new Map<string, Map<string, CurveValues>>();
+    const curves = new Map<string, CurvePoints>();
     for (const record of records) {
         const stayDate = toCompactDateKey(record.stayDate);
         if (record.scope !== scope || record.roomGroupId !== roomGroupId || stayDate === null) {
             continue;
         }
-        const points = new Map<string, CurveValues>();
-        for (const point of record.response.booking_curve ?? []) {
-            const observedDate = toCompactDateKey(point.date);
-            if (observedDate !== null) {
-                points.set(observedDate, {
-                    all: readRooms(point, "all"),
-                    transient: readRooms(point, "transient")
-                });
-            }
-        }
-        curves.set(stayDate, points);
+        curves.set(stayDate, new Map((record.response.booking_curve ?? []).map((point) => [
+            compactStoredObservationDate(point.date),
+            point
+        ])));
     }
     return curves;
 }
 
-function readRooms(point: BookingCurveApiPoint, segment: CurveSegment): number | null {
-    const rooms = point[segment]?.this_year_room_sum;
+function readRooms(
+    point: BookingCurveApiPoint | undefined,
+    segment: CurveSegment
+): number | null {
+    const rooms = point?.[segment]?.this_year_room_sum;
     return typeof rooms === "number" && Number.isFinite(rooms) ? rooms : null;
 }
 

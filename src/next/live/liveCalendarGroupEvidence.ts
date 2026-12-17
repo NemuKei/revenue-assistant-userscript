@@ -5,6 +5,7 @@ import {
 } from "../../bookingCurveRawSourceContract";
 import { getDaysBetweenDateKeys, normalizeDateKey } from "../../curveCore";
 import type { ExistingIndexedDbReadResult } from "../../indexedDbReadOnly";
+import { compactStoredObservationDate } from "../bookingCurve/bookingCurveSourceStore";
 
 type ExistingReadMissingReason = Extract<
     ExistingIndexedDbReadResult<unknown>,
@@ -44,13 +45,8 @@ export type LiveCalendarGroupEvidenceValue<T> =
     | { status: "unavailable"; reason: LiveCalendarGroupEvidenceUnavailableReason }
     | { status: "error"; reason: LiveCalendarGroupEvidenceErrorReason };
 
-export interface LiveCalendarGroupCurvePoint {
-    leadDays: number;
-    value: number;
-}
-
 export interface LiveCalendarGroupCurveValue {
-    points: readonly LiveCalendarGroupCurvePoint[];
+    currentRooms: number;
     source: {
         endpoint: string;
         query: string;
@@ -96,13 +92,20 @@ export function buildLiveCalendarGroupEvidence(
         return [];
     }
     const bookingReadFailure = convertReadFailure(options.bookingReadStatus);
+    const recordsByStayDate = new Map<string, BookingCurveRawSourceRecord[]>();
+    for (const record of options.bookingRawRecords) {
+        const stayDate = toCompactDateKey(record.stayDate) ?? "";
+        const records = recordsByStayDate.get(stayDate) ?? [];
+        records.push(record);
+        recordsByStayDate.set(stayDate, records);
+    }
     return visibleStayDates.map((stayDate): LiveCalendarGroupEvidence => {
         const bookingRecord = bookingReadFailure ?? resolveBookingRecord({
             facilityId: options.facilityId,
             stayDate,
             asOfDate,
             expectedQuery: `date=${stayDate}`,
-            records: options.bookingRawRecords
+            records: recordsByStayDate.get(stayDate) ?? []
         });
         return {
             stayDate,
@@ -218,33 +221,30 @@ function resolveGroupCurveEvidence(
     if (freshnessDays !== 0) {
         return { status: "missing", reason: "booking-record-missing" };
     }
-    const pointsByLeadDays = new Map<number, LiveCalendarGroupCurvePoint>();
+    const lastObservableDate = stayDate < asOfDate ? stayDate : asOfDate;
+    let currentDate = "";
+    let currentRooms: number | null = null;
     for (const point of bookingRecord.record.response.booking_curve ?? []) {
-        const observedDate = normalizeDateKey(point.date);
-        if (observedDate === null) {
-            continue;
-        }
-        const observedDateCompact = toCompactDateKey(observedDate);
-        if (observedDateCompact === null || observedDateCompact > asOfDate) {
-            continue;
-        }
-        const leadDays = getDaysBetweenDateKeys(stayDate, observedDate);
         const value = point.group?.this_year_room_sum;
-        if (leadDays === null || leadDays < 0 || typeof value !== "number" || !Number.isFinite(value)) {
-            continue;
+        const observedDate = compactStoredObservationDate(point.date);
+        if (
+            typeof value === "number"
+            && Number.isFinite(value)
+            && observedDate >= currentDate
+            && observedDate <= lastObservableDate
+        ) {
+            currentDate = observedDate;
+            currentRooms = value;
         }
-        pointsByLeadDays.set(leadDays, { leadDays, value });
     }
-    const points = Array.from(pointsByLeadDays.values())
-        .sort((left, right) => right.leadDays - left.leadDays);
-    if (points.length === 0) {
+    if (currentRooms === null) {
         return { status: "missing", reason: "segment-points-missing" };
     }
 
     return {
         status: "ready",
         value: {
-            points,
+            currentRooms,
             source: {
                 endpoint: bookingRecord.record.endpoint,
                 query: bookingRecord.record.query,

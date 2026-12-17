@@ -12,7 +12,7 @@ const stayDate = "20260812";
 
 const ready = readGroup([bookingRecord({ group: 0 })]);
 assert.equal(ready.status, "ready");
-assert.equal(ready.value.points[0]?.value, 0, "group zero must remain a direct ready value");
+assert.equal(ready.value.currentRooms, 0, "group zero must remain a direct ready value");
 assert.equal(ready.value.source.freshnessDays, 0);
 
 const partial = readGroup([bookingRecord({})]);
@@ -38,7 +38,7 @@ const hotelScopeDirect = readGroup([
     bookingRecord({ group: 2 })
 ]);
 assert.equal(
-    hotelScopeDirect.value.points[0]?.value,
+    hotelScopeDirect.value.currentRooms,
     2,
     "calendar group rooms must use the direct hotel scope instead of summing room groups"
 );
