@@ -4,6 +4,7 @@ export const BULK_RANK_CALENDAR_NATIVE_ID = "sales-settings-calendar";
 const CALENDAR_PANE_SELECTOR = '[data-testid="sales-settings-calendar-pane"]';
 const MONTH_SELECTOR = '[data-testid="price-ranks-bulk-update-modal-year-month-select-wrapper"]'
     + ' [data-testid="form-dropdown-button"]';
+const RANK_PALETTE_SELECTOR = "#rank-colors-menu-pane button";
 const ROOM_GROUPS_SELECTOR = '[data-testid="rm-room-group-radios-pane"]';
 const WEEKDAY_LABELS = ["日", "月", "火", "水", "木", "金", "土"];
 
@@ -16,7 +17,9 @@ export interface BulkRankCalendarDomSnapshot {
     calendar: HTMLElement;
     cells: readonly BulkRankCalendarDomCell[];
     pane: HTMLElement;
-    roomGroupId: string;
+    /** Null represents the standard "all room groups" selection. */
+    roomGroupId: string | null;
+    roomGroupIds: readonly string[];
 }
 
 /**
@@ -31,13 +34,15 @@ export function collectBulkRankCalendarDom(
     if (calendar === null || pane === null) {
         return null;
     }
-    const roomGroupId = documentHost.querySelector<HTMLInputElement>(
-        `${ROOM_GROUPS_SELECTOR} input[type="radio"]:checked`
-    )?.value.trim() ?? "";
+    const roomGroupInputs = Array.from(documentHost.querySelectorAll<HTMLInputElement>(
+        `${ROOM_GROUPS_SELECTOR} input[type="radio"]`
+    ));
+    const selectedRoomGroup = roomGroupInputs.find((input) => input.checked)?.value.trim();
+    const roomGroupIds = roomGroupInputs.map((input) => input.value.trim()).filter((value) => value !== "");
     const month = parseBulkRankCalendarMonth(
         documentHost.querySelector(MONTH_SELECTOR)?.textContent ?? ""
     );
-    if (roomGroupId === "" || month === null) {
+    if (selectedRoomGroup === undefined || roomGroupIds.length === 0 || month === null) {
         return null;
     }
     const children = Array.from(calendar.children);
@@ -65,7 +70,28 @@ export function collectBulkRankCalendarDom(
         }
         cells.push({ anchor, stayDate });
     }
-    return cells.length === getDaysInMonth(month) ? { calendar, cells, pane, roomGroupId } : null;
+    return cells.length === getDaysInMonth(month)
+        ? {
+            calendar,
+            cells,
+            pane,
+            roomGroupId: selectedRoomGroup === "" ? null : selectedRoomGroup,
+            roomGroupIds
+        }
+        : null;
+}
+
+/** Reuses the colours of the standard rank palette instead of owning a second mapping. */
+export function readBulkRankCalendarPalette(documentHost: Document): Map<string, string> {
+    const palette = new Map<string, string>();
+    for (const button of documentHost.querySelectorAll<HTMLElement>(RANK_PALETTE_SELECTOR)) {
+        const rankName = button.textContent?.trim() ?? "";
+        const color = documentHost.defaultView?.getComputedStyle(button).backgroundColor ?? "";
+        if (rankName !== "" && color !== "") {
+            palette.set(rankName, color);
+        }
+    }
+    return palette;
 }
 
 export function parseBulkRankCalendarMonth(value: string): string | null {

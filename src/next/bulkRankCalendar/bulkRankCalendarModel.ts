@@ -9,6 +9,7 @@ import type { AdjustmentReviewEvent } from "../adjustmentReview/adjustmentReview
 
 export const BULK_RANK_CALENDAR_AVERAGE_WEEKS = 12;
 export const BULK_RANK_CALENDAR_MINIMUM_SAMPLES = 4;
+export const BULK_RANK_CALENDAR_OVERVIEW_WINDOWS = [7, 30] as const;
 const BULK_RANK_CALENDAR_TONE_THRESHOLD = 1;
 
 export type BulkRankCalendarTone = "neutral" | "stronger" | "weaker";
@@ -32,6 +33,29 @@ export interface BulkRankCalendarCell {
     stayDate: string;
     tone: BulkRankCalendarTone;
     transient: BulkRankCalendarMetric;
+}
+
+export interface BulkRankCalendarOverviewRoom {
+    daysAgo: number | null;
+    rankName: string | null;
+    roomGroupId: string;
+    roomGroupName: string;
+}
+
+export interface BulkRankCalendarOverviewWindow {
+    all: BulkRankCalendarMetric;
+    days: number;
+    tone: BulkRankCalendarTone;
+    transient: BulkRankCalendarMetric;
+}
+
+export interface BulkRankCalendarOverviewCell {
+    hasDifferentRank: boolean;
+    leadRankName: string | null;
+    rooms: readonly BulkRankCalendarOverviewRoom[];
+    shortestDaysAgo: number | null;
+    stayDate: string;
+    windows: readonly BulkRankCalendarOverviewWindow[];
 }
 
 type CurveSegment = "all" | "transient";
@@ -96,6 +120,71 @@ export function buildBulkRankCalendarCells(options: {
             stayDate,
             tone: resolveTone(transient),
             transient
+        });
+    }
+    return cells;
+}
+
+/** Hotel-wide cells for the standard "all room groups" selection. */
+export function buildBulkRankCalendarOverviewCells(options: {
+    asOfDate: string;
+    currentRanks: readonly { rankName: string; roomGroupId: string; stayDate: string }[];
+    events: readonly AdjustmentReviewEvent[];
+    records: readonly BookingCurveRawSourceRecord[];
+    roomGroups: readonly { roomGroupId: string; roomGroupName: string }[];
+    stayDates: readonly string[];
+}): Map<string, BulkRankCalendarOverviewCell> {
+    const cells = new Map<string, BulkRankCalendarOverviewCell>();
+    const asOfDate = toCompactDateKey(options.asOfDate);
+    if (asOfDate === null) {
+        return cells;
+    }
+    const curves = buildCurves(options.records, null);
+    const rankByStayRoom = new Map(options.currentRanks.map((rank) => (
+        [`${rank.stayDate}|${rank.roomGroupId}`, rank.rankName]
+    )));
+    const roomGroups = options.roomGroups.map((room) => ({
+        ...room,
+        latestEvents: selectLatestEvents(options.events, room.roomGroupId)
+    }));
+    for (const value of options.stayDates) {
+        const stayDate = toCompactDateKey(value);
+        if (stayDate === null || stayDate < asOfDate) {
+            continue;
+        }
+        const rooms = roomGroups.map((room): BulkRankCalendarOverviewRoom => {
+            const event = room.latestEvents.get(stayDate);
+            const daysAgo = event === undefined
+                ? null
+                : getDaysBetweenDateKeys(asOfDate, event.reflectedDate);
+            return {
+                daysAgo: daysAgo === null || daysAgo < 0 ? null : daysAgo,
+                rankName: rankByStayRoom.get(`${stayDate}|${room.roomGroupId}`) ?? null,
+                roomGroupId: room.roomGroupId,
+                roomGroupName: room.roomGroupName
+            };
+        });
+        const elapsedDays = rooms.flatMap((room) => room.daysAgo === null ? [] : [room.daysAgo]);
+        const leadRankName = rooms[0]?.rankName ?? null;
+        cells.set(stayDate, {
+            hasDifferentRank: leadRankName !== null && rooms.some((room) => (
+                room.rankName !== null && room.rankName !== leadRankName
+            )),
+            leadRankName,
+            rooms,
+            shortestDaysAgo: elapsedDays.length === 0 ? null : Math.min(...elapsedDays),
+            stayDate,
+            windows: BULK_RANK_CALENDAR_OVERVIEW_WINDOWS.map((days) => {
+                const fromDate = shiftCompactDate(asOfDate, -days);
+                const readMetric = (segment: CurveSegment): BulkRankCalendarMetric => fromDate === null
+                    ? { average: null, growth: null }
+                    : {
+                        average: averageSameWeekdayGrowth(curves, stayDate, fromDate, asOfDate, segment),
+                        growth: readGrowth(curves, stayDate, fromDate, asOfDate, segment)
+                    };
+                const transient = readMetric("transient");
+                return { all: readMetric("all"), days, tone: resolveTone(transient), transient };
+            })
         });
     }
     return cells;
@@ -173,12 +262,13 @@ function selectLatestEvents(
 
 function buildCurves(
     records: readonly BookingCurveRawSourceRecord[],
-    roomGroupId: string
+    roomGroupId: string | null
 ): Map<string, Map<string, CurveValues>> {
+    const scope = roomGroupId === null ? "hotel" : "roomGroup";
     const curves = new Map<string, Map<string, CurveValues>>();
     for (const record of records) {
         const stayDate = toCompactDateKey(record.stayDate);
-        if (record.scope !== "roomGroup" || record.roomGroupId !== roomGroupId || stayDate === null) {
+        if (record.scope !== scope || record.roomGroupId !== roomGroupId || stayDate === null) {
             continue;
         }
         const points = new Map<string, CurveValues>();

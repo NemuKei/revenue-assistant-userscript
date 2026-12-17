@@ -8,21 +8,27 @@ import {
 } from "../bookingCurve/bookingCurveSourceStore";
 import type {
     LiveCalendarReviewContext,
-    LiveCalendarSummaryDataSource
+    LiveCalendarSummaryDataSource,
+    LiveCalendarSummarySnapshot
 } from "../live/liveCalendarSummaryDataSource";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
-import { collectBulkRankCalendarDom } from "./bulkRankCalendarDom";
+import {
+    collectBulkRankCalendarDom,
+    readBulkRankCalendarPalette,
+    type BulkRankCalendarDomSnapshot
+} from "./bulkRankCalendarDom";
 import {
     buildBulkRankCalendarCells,
-    buildBulkRankCalendarSourceStayDates,
-    type BulkRankCalendarCell
+    buildBulkRankCalendarOverviewCells,
+    buildBulkRankCalendarSourceStayDates
 } from "./bulkRankCalendarModel";
 import { createBulkRankCalendarTooltipController } from "./bulkRankCalendarTooltip";
 import {
     BULK_RANK_CALENDAR_BADGE_ATTRIBUTE,
     BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE,
     formatBulkRankCalendarBadge,
+    formatBulkRankCalendarOverviewBadge,
     formatMissingBulkRankCalendarBadge,
     removeBulkRankCalendarArtifacts,
     renderBulkRankCalendar,
@@ -32,6 +38,7 @@ import {
 
 const BULK_RANK_CALENDAR_READ_BATCH_SIZE = 32;
 const BULK_RANK_CALENDAR_STORED_REFRESH_DELAY_MS = 500;
+const BULK_RANK_CALENDAR_APPLY_LABEL = "一括反映する";
 
 export interface BulkRankCalendarRuntimeHandle {
     reconcile(): void;
@@ -43,7 +50,7 @@ interface BulkRankCalendarTarget {
     pendingSourceKeys: Set<string>;
     ready: boolean;
     records: Map<string, NextBookingCurveSourceRecord>;
-    roomGroupId: string;
+    roomGroupId: string | null;
     sourceKeyByStayDate: ReadonlyMap<string, string>;
 }
 
@@ -59,8 +66,10 @@ export function startBulkRankCalendarRuntime(
     const tooltip = createBulkRankCalendarTooltipController(documentHost, windowHost, {
         triggerSelector: `:is([${BULK_RANK_CALENDAR_BADGE_ATTRIBUTE}], [${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}])`
     });
-    let cells: ReadonlyMap<string, BulkRankCalendarCell> | null = null;
+    let badges: ReadonlyMap<string, BulkRankCalendarBadge> | null = null;
     let mounted = false;
+    /** Set by the standard apply action and cleared once the page context is read again. */
+    let ranksStale = false;
     let reconcileTimer: number | null = null;
     let refreshTimer: number | null = null;
     let stopped = false;
@@ -71,7 +80,10 @@ export function startBulkRankCalendarRuntime(
         }
     });
     const unsubscribeSummary = options.calendarSummary.subscribe(() => {
-        cells = null;
+        badges = null;
+        if (options.calendarSummary.getSnapshot().contextKey === null) {
+            ranksStale = false;
+        }
         scheduleReconcile();
     });
     const unsubscribeStored = options.acquisition.subscribeStored?.(handleStoredSource)
@@ -79,6 +91,11 @@ export function startBulkRankCalendarRuntime(
 
     documentHost.addEventListener("change", scheduleReconcile, {
         capture: true,
+        signal: abortController.signal
+    });
+    documentHost.addEventListener("click", handleClick, {
+        capture: true,
+        passive: true,
         signal: abortController.signal
     });
     observer.observe(documentHost.body, { characterData: true, childList: true, subtree: true });
@@ -99,7 +116,10 @@ export function startBulkRankCalendarRuntime(
         const context = summary.reviewContext;
         if (
             context === null
-            || !context.rooms.some((room) => room.roomGroupId === dom.roomGroupId)
+            || (
+                dom.roomGroupId !== null
+                && !context.rooms.some((room) => room.roomGroupId === dom.roomGroupId)
+            )
         ) {
             clear();
             return;
@@ -108,32 +128,89 @@ export function startBulkRankCalendarRuntime(
             .map((cell) => cell.stayDate)
             .filter((stayDate) => stayDate >= context.asOfDate);
         const currentTarget = selectTarget(context, dom.roomGroupId, stayDates);
-        cells ??= buildBulkRankCalendarCells({
-            asOfDate: context.asOfDate,
-            events: summary.adjustmentEvents,
-            records: Array.from(currentTarget.records.values()),
-            roomGroupId: dom.roomGroupId,
-            stayDates
-        });
-        const visibleStayDates = new Set(context.visibleStayDates);
-        const badges = new Map<string, BulkRankCalendarBadge>();
-        for (const stayDate of stayDates) {
-            const cell = cells.get(stayDate);
-            badges.set(stayDate, cell === undefined
-                ? formatMissingBulkRankCalendarBadge(stayDate, resolveMissingReason(
-                    summary.rankStatus,
-                    visibleStayDates.has(stayDate)
-                ))
-                : formatBulkRankCalendarBadge(cell, currentTarget.ready));
-        }
+        badges ??= dom.roomGroupId === null
+            ? buildOverviewBadges(dom, summary, context, currentTarget, stayDates)
+            : buildRoomBadges(dom.roomGroupId, summary, context, currentTarget, stayDates);
         mounted = true;
         renderBulkRankCalendar(dom, badges);
         tooltip.refresh();
     }
 
+    function buildRoomBadges(
+        roomGroupId: string,
+        summary: LiveCalendarSummarySnapshot,
+        context: LiveCalendarReviewContext,
+        currentTarget: BulkRankCalendarTarget,
+        stayDates: readonly string[]
+    ): Map<string, BulkRankCalendarBadge> {
+        const cells = buildBulkRankCalendarCells({
+            asOfDate: context.asOfDate,
+            events: summary.adjustmentEvents,
+            records: Array.from(currentTarget.records.values()),
+            roomGroupId,
+            stayDates
+        });
+        const visibleStayDates = new Set(context.visibleStayDates);
+        return new Map(stayDates.map((stayDate) => {
+            const cell = cells.get(stayDate);
+            return [stayDate, cell === undefined
+                ? formatMissingBulkRankCalendarBadge(stayDate, resolveMissingReason(
+                    summary.rankStatus,
+                    visibleStayDates.has(stayDate)
+                ))
+                : formatBulkRankCalendarBadge(cell, currentTarget.ready)];
+        }));
+    }
+
+    function buildOverviewBadges(
+        dom: BulkRankCalendarDomSnapshot,
+        summary: LiveCalendarSummarySnapshot,
+        context: LiveCalendarReviewContext,
+        currentTarget: BulkRankCalendarTarget,
+        stayDates: readonly string[]
+    ): Map<string, BulkRankCalendarBadge> {
+        const nameByRoomGroupId = new Map(context.rooms.map((room) => (
+            [room.roomGroupId, room.roomGroupName]
+        )));
+        const cells = buildBulkRankCalendarOverviewCells({
+            asOfDate: context.asOfDate,
+            currentRanks: context.currentRanks ?? [],
+            events: summary.adjustmentEvents,
+            records: Array.from(currentTarget.records.values()),
+            roomGroups: dom.roomGroupIds.map((roomGroupId) => ({
+                roomGroupId,
+                roomGroupName: nameByRoomGroupId.get(roomGroupId) ?? "部屋タイプ不明"
+            })),
+            stayDates
+        });
+        const palette = readBulkRankCalendarPalette(documentHost);
+        const visibleStayDates = new Set(context.visibleStayDates);
+        return new Map(Array.from(cells, ([stayDate, cell]) => {
+            const missingReason = resolveMissingReason(
+                summary.rankStatus,
+                visibleStayDates.has(stayDate)
+            );
+            return [stayDate, formatBulkRankCalendarOverviewBadge(cell, {
+                curvesReady: currentTarget.ready,
+                missingReason: missingReason === "no-event" ? null : missingReason,
+                palette,
+                ranksStale
+            })];
+        }));
+    }
+
+    function handleClick(event: MouseEvent): void {
+        const button = event.target instanceof Element ? event.target.closest("button") : null;
+        if (mounted && button?.textContent?.trim() === BULK_RANK_CALENDAR_APPLY_LABEL) {
+            ranksStale = true;
+            badges = null;
+            scheduleReconcile();
+        }
+    }
+
     function selectTarget(
         context: LiveCalendarReviewContext,
-        roomGroupId: string,
+        roomGroupId: string | null,
         stayDates: readonly string[]
     ): BulkRankCalendarTarget {
         const key = JSON.stringify([context.facilityId, context.asOfDate, roomGroupId, stayDates]);
@@ -146,7 +223,7 @@ export function startBulkRankCalendarRuntime(
                 buildNextBookingCurveSourceKey({
                     facilityId: context.facilityId,
                     roomGroupId,
-                    scope: "roomGroup",
+                    scope: roomGroupId === null ? "hotel" : "roomGroup",
                     stayDate
                 })
             ])
@@ -160,7 +237,7 @@ export function startBulkRankCalendarRuntime(
             sourceKeyByStayDate
         };
         target = nextTarget;
-        cells = null;
+        badges = null;
         void readSources(nextTarget, Array.from(sourceKeyByStayDate.values()));
         return nextTarget;
     }
@@ -181,12 +258,13 @@ export function startBulkRankCalendarRuntime(
             }
         }
         requestedTarget.ready = true;
-        cells = null;
+        badges = null;
         scheduleReconcile();
     }
 
     function handleStoredSource(event: NextBookingCurveStoredSourceEvent): void {
-        const sourceKey = target !== null && event.scopeKey === `room:${target.roomGroupId}`
+        const scopeKey = target?.roomGroupId === null ? "hotel" : `room:${target?.roomGroupId ?? ""}`;
+        const sourceKey = target !== null && event.scopeKey === scopeKey
             ? target.sourceKeyByStayDate.get(event.stayDate)
             : undefined;
         if (stopped || target === null || sourceKey === undefined) {
@@ -215,7 +293,7 @@ export function startBulkRankCalendarRuntime(
 
     function clear(): void {
         target = null;
-        cells = null;
+        badges = null;
         if (mounted) {
             mounted = false;
             tooltip.hide();

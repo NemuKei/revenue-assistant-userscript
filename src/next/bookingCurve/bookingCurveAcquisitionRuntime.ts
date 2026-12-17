@@ -18,6 +18,7 @@ import {
 } from "../live/liveSimilarityLensTransport";
 import type { LiveCalendarSummaryDataSource } from "../live/liveCalendarSummaryDataSource";
 import {
+    createNextBookingCurveCurrentRanks,
     createNextBookingCurveReviewRooms,
     createNextBookingCurveScopes,
     type NextBookingCurveAcquisitionContext
@@ -237,6 +238,7 @@ export function startBookingCurveAcquisitionRuntime(
         }
         return {
             asOfDate: loadOptions.asOfDate,
+            currentRanks: createNextBookingCurveCurrentRanks(currentSettings),
             facilityId: facility.facilityId,
             reviewRooms: createNextBookingCurveReviewRooms(currentSettings),
             roomScopes: createNextBookingCurveScopes(currentSettings),

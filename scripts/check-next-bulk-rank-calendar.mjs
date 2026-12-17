@@ -11,6 +11,10 @@ const tooltipApi = await importBundledTypeScript(
     "../src/next/bulkRankCalendar/bulkRankCalendarTooltip.ts",
     import.meta.url
 );
+const acquisitionApi = await importBundledTypeScript(
+    "../src/next/bookingCurve/bookingCurveAcquisitionModel.ts",
+    import.meta.url
+);
 const modelApi = await importBundledTypeScript(
     "../src/next/bulkRankCalendar/bulkRankCalendarModel.ts",
     import.meta.url
@@ -25,6 +29,7 @@ const viewApi = await importBundledTypeScript(
 );
 
 verifyModel();
+verifyOverviewModel();
 verifyFormatting();
 await verifyRuntime();
 console.log("Next bulk rank calendar checks passed");
@@ -97,6 +102,67 @@ function verifyModel() {
     assert.deepEqual(today.transient, { average: null, growth: null });
 }
 
+function verifyOverviewModel() {
+    assert.deepEqual(acquisitionApi.createNextBookingCurveCurrentRanks({
+        suggest_output_current_settings: [{
+            rm_room_groups: [
+                { latest_current: { price_rank_code: "c", price_rank_name: "12" }, rm_room_group_id: "room-a" },
+                { latest_current: null, rm_room_group_id: "room-b" }
+            ],
+            stay_date: "2026-12-20"
+        }]
+    }), [{ rankName: "12", roomGroupId: "room-a", stayDate: "20261220" }]);
+
+    const hotel = (week) => ({
+        ...record(shift("20261220", -7 * week), {
+            [shift("20261117", -7 * week)]: [5, 5],
+            [shift("20261210", -7 * week)]: [week === 0 ? 20 : 12, 30],
+            [shift("20261217", -7 * week)]: [week === 0 ? 24 : 18, 33]
+        }),
+        roomGroupId: null,
+        scope: "hotel"
+    });
+    const build = (ranks, records = Array.from({ length: 13 }, (_, week) => hotel(week))) => (
+        modelApi.buildBulkRankCalendarOverviewCells({
+            asOfDate: "20261217",
+            currentRanks: ranks.map(([roomGroupId, rankName]) => ({ rankName, roomGroupId, stayDate: "20261220" })),
+            events: [
+                event("20261220", "20261206", "2026-12-06T01:00:00.000Z"),
+                { ...event("20261220", "20261211", "2026-12-11T01:00:00.000Z"), roomGroupId: "room-b" }
+            ],
+            records,
+            roomGroups: [
+                { roomGroupId: "room-a", roomGroupName: "A" },
+                { roomGroupId: "room-b", roomGroupName: "B" }
+            ],
+            stayDates: ["20261216", "20261220"]
+        })
+    );
+    const cells = build([["room-a", "12"], ["room-b", "11"]]);
+    assert.deepEqual([...cells.keys()], ["20261220"]);
+    const cell = cells.get("20261220");
+    assert.equal(cell.leadRankName, "12");
+    assert.equal(cell.hasDifferentRank, true);
+    assert.equal(cell.shortestDaysAgo, 6, "the most recent adjustment across room groups must win");
+    assert.deepEqual(cell.windows.map((window) => window.days), [7, 30]);
+    assert.deepEqual(cell.windows[0].transient, { average: { sampleCount: 12, value: 6 }, growth: 4 });
+    assert.equal(cell.windows[0].tone, "weaker");
+    assert.equal(cell.windows[0].all.growth, 3);
+    assert.deepEqual(cell.windows[1].transient, { average: { sampleCount: 12, value: 13 }, growth: 19 });
+    assert.equal(cell.windows[1].tone, "stronger");
+    assert.equal(build([["room-a", "12"], ["room-b", "12"]]).get("20261220").hasDifferentRank, false);
+    assert.equal(
+        build([["room-a", "12"]]).get("20261220").hasDifferentRank,
+        false,
+        "a missing rank must not be reported as a different rank"
+    );
+    assert.equal(
+        build([], [record("20261220", { 20261210: [1, 1], 20261217: [2, 2] })]).get("20261220").windows[0].transient.growth,
+        null,
+        "room-group records must not stand in for hotel records"
+    );
+}
+
 function verifyFormatting() {
     const cell = {
         afterRankName: "10",
@@ -109,8 +175,9 @@ function verifyFormatting() {
         transient: { average: { sampleCount: 12, value: -0.3 }, growth: 8 }
     };
     const badge = viewApi.formatBulkRankCalendarBadge(cell, true);
-    assert.equal(badge.days, "6日前");
-    assert.equal(badge.growth, "+8/0", "rounded zero must not keep a sign");
+    const readPart = (value, name) => value.parts.find((part) => part.name === name)?.text;
+    assert.equal(readPart(badge, "days"), "6日前");
+    assert.equal(readPart(badge, "growth"), "+8/0", "rounded zero must not keep a sign");
     assert.match(badge.detail, /前回調整: 6日前（12\/11、ランク 11→10）/u);
     assert.match(badge.detail, /個人の伸び: \+8室 \/ 同曜日平均 -0\.3室（12件）/u);
     assert.match(badge.detail, /団体込みの伸び: \+8室 \/ 同曜日平均 \+3\.2室（12件）/u);
@@ -124,9 +191,9 @@ function verifyFormatting() {
     assert.equal(verdict(4, null), "平均を出せる件数がありません");
     assert.equal(verdict(null, 4), "伸びのデータが未取得です");
     assert.equal(tooltipApi.formatStayDate("20261220"), "12/20（日）");
-    assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true).days, "112日");
-    assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true).days, "今日");
-    assert.equal(viewApi.formatBulkRankCalendarBadge(cell, false).growth, "…");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true), "days"), "112日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true), "days"), "今日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge(cell, false), "growth"), "…");
     assert.doesNotMatch(
         viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event").detail,
         /調整なし/u,
@@ -166,7 +233,7 @@ async function verifyRuntime() {
             const badge = anchor?.querySelector("[data-ra-next-bulk-rank-calendar-badge]");
             return badge === null || badge === undefined
                 ? null
-                : { parts: Array.from(badge.children, (part) => part.textContent), tone: badge.dataset.tone };
+                : { parts: Array.from(badge.children, (part) => part.textContent), tone: badge.querySelector('[data-part="growth"]')?.dataset.tone };
         }, day);
         const waitForBadge = (day, text) => page.waitForFunction(([expected, value]) => (
             Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
@@ -174,9 +241,8 @@ async function verifyRuntime() {
                 ?.querySelector('[data-part="growth"]')?.textContent === value
         ), [day, text]);
 
-        assert.equal(await page.locator(badgeSelector).count(), 0, "all-room selection must stay undecorated");
-        assert.equal(await page.evaluate(() => globalThis.fixture.readCount), 0);
-        const nativeHeight = await page.evaluate(() => globalThis.fixture.cellHeight());
+        await verifyOverview(page);
+        assert.equal(await page.evaluate(() => globalThis.fixture.maxBatch <= 32), true);
 
         await page.evaluate(() => globalThis.fixture.selectRoom("room-a"));
         await waitForBadge(20, "+8/+4");
@@ -238,15 +304,19 @@ async function verifyRuntime() {
         await waitForBadge(20, "+10/+4");
 
         await page.evaluate(() => globalThis.fixture.selectRoom(""));
+        await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="growth-long"]').length === 15);
+        assert.equal(await page.locator('[data-part="growth"]').count(), 0, "room cells must be replaced");
+        await page.evaluate(() => globalThis.fixture.setContext(false));
         await page.waitForFunction((selector) => (
             globalThis.document.querySelectorAll(selector).length === 0
         ), badgeSelector);
-        assert.equal(await page.evaluate(() => globalThis.fixture.cellHeight()), nativeHeight);
+        assert.equal(await page.evaluate(() => globalThis.fixture.cellHeight()), 76);
         assert.equal(await page.evaluate(() => (
             Array.from(globalThis.document.querySelectorAll("*")).some((element) => (
                 element.getAttributeNames().some((name) => name.startsWith("data-ra-next-bulk-rank-calendar"))
             ))
-        )), false, "returning to all rooms must remove every artifact");
+        )), false, "losing the page context must remove every artifact");
+        await page.evaluate(() => globalThis.fixture.setContext(true));
 
         await page.evaluate(() => globalThis.fixture.selectRoom("room-a"));
         await waitForBadge(20, "+10/+4");
@@ -260,6 +330,66 @@ async function verifyRuntime() {
     } finally {
         await browser.close();
     }
+}
+
+async function verifyOverview(page) {
+    const readDay = (day) => page.evaluate((expected) => {
+        const anchor = Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
+            .find((item) => item.querySelector('[data-testid="day"]')?.textContent === String(expected));
+        const badge = anchor.querySelector("[data-ra-next-bulk-rank-calendar-badge]");
+        const visible = (part) => globalThis.getComputedStyle(part).display !== "none";
+        return Object.fromEntries(Array.from(badge.children).filter(visible).map((part) => [
+            part.dataset.part,
+            part.dataset.part === "fill" ? part.style.backgroundColor : `${part.textContent}|${part.dataset.tone ?? ""}`
+        ]));
+    }, day);
+    await page.waitForFunction(() => (
+        globalThis.document.querySelectorAll('[data-part="growth-long"]').length === 15
+        && !globalThis.document.querySelector("#sales-settings-calendar").textContent.includes("…")
+    ));
+    assert.deepEqual(await readDay(20), {
+        alert: "!|",
+        days: "6日前|",
+        fill: "rgb(254, 192, 101)",
+        "growth-long": "30日+19|stronger",
+        "growth-short": "7日+4|weaker",
+        rank: "12|"
+    });
+    const same = await readDay(21);
+    assert.equal(same.alert, undefined);
+    assert.equal(same.days, undefined);
+    assert.equal(same.rank, "11|");
+    assert.equal(await page.evaluate(() => {
+        const calendar = globalThis.document.querySelector("#sales-settings-calendar");
+        return calendar.scrollHeight <= calendar.clientHeight;
+    }), true);
+
+    const tooltip = page.locator("[data-ra-next-bulk-rank-calendar-tooltip]");
+    await page.locator('#sales-settings-calendar a:has([data-part="alert"])').hover();
+    const text = await tooltip.innerText();
+    for (const expected of ["12/20（日）", "最短 6日前に調整", "Room A", "Room B", "7日間", "+4", "平均 +6.0", "2.0室少ない", "30日間", "6.0室多い"]) {
+        assert.equal(text.includes(expected), true, `overview tooltip must include ${expected}`);
+    }
+    if (process.env.BULK_RANK_OVERVIEW_SCREENSHOT !== undefined) {
+        await page.screenshot({ path: process.env.BULK_RANK_OVERVIEW_SCREENSHOT });
+    }
+    await page.mouse.move(1200, 880);
+
+    await page.evaluate(() => globalThis.fixture.showNativeRank(20, "3"));
+    const native = await readDay(20);
+    assert.equal(native.fill, undefined, "a standard pending rank must take precedence");
+    assert.equal(native.rank, undefined);
+    await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
+
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="alert"]').length === 1);
+    await page.locator("#apply").click();
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="rank"]').length === 0);
+    const stale = await readDay(20);
+    assert.deepEqual(Object.keys(stale), ["growth-short", "growth-long"], "possibly stale ranks must be hidden after applying");
+    assert.equal(await page.evaluate(() => globalThis.fixture.applyCount), 1, "the standard apply action must not be blocked");
+    await page.evaluate(() => globalThis.fixture.setContext(false));
+    await page.evaluate(() => globalThis.fixture.setContext(true));
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="rank"]').length > 0);
 }
 
 async function verifyTooltip(page) {
@@ -331,9 +461,11 @@ function buildFixtureHtml() {
 #sales-settings-calendar a > span { font-size: 10px; line-height: 14px; }
 #sales-settings-calendar a > [data-testid="day"], #sales-settings-calendar a > [data-testid="total-sales-num-room"] { font-size: 14px; line-height: 20px; }
 </style></head><body><div id="dialog">
-<div data-testid="rm-room-group-radios-pane"><input type="radio" name="room" value="" checked><input type="radio" name="room" value="room-a"></div>
+<div data-testid="rm-room-group-radios-pane"><input type="radio" name="room" value="" checked><input type="radio" name="room" value="room-a"><input type="radio" name="room" value="room-b"></div>
 <div data-testid="price-ranks-bulk-update-modal-year-month-select-wrapper"><div data-testid="form-dropdown-button"><span></span></div></div>
 <div data-testid="sales-settings-calendar-pane"><p>カレンダーの見方</p><div id="sales-settings-calendar"></div></div>
+<menu id="rank-colors-menu-pane"><button style="background:rgb(255, 233, 236)">11</button><button style="background:rgb(254, 192, 101)">12</button></menu>
+<button id="apply">一括反映する</button>
 </div></body></html>`;
 }
 
@@ -346,6 +478,7 @@ function installFixture() {
     const summaryListeners = new Set();
     const storedListeners = new Set();
     let currentRooms = 18;
+    let hasContext = true;
     let rankStatus = "ready";
     const point = (date, rooms) => ({
         all: { this_year_room_sum: rooms },
@@ -353,23 +486,37 @@ function installFixture() {
         transient: { this_year_room_sum: rooms }
     });
     const fixture = {
+        applyCount: 0,
         clickedDays: [],
         maxBatch: 0,
         readCount: 0,
         cellHeight: () => globalThis.document.querySelector(
-            '#sales-settings-calendar > div:has([data-testid="line-clamp"])'
+            '#sales-settings-calendar > div:has([data-testid="day"])'
         ).getBoundingClientRect().height,
         closeDialog: () => globalThis.document.querySelector("#dialog").remove(),
         selectRoom(value) {
             const input = globalThis.document.querySelector(`input[value="${value}"]`);
             input.checked = true;
+            fixture.showMonth(...fixture.month);
             input.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+        },
+        setContext(value) {
+            hasContext = value;
+            summaryListeners.forEach((listener) => listener());
+        },
+        showNativeRank(day, rank) {
+            const anchor = Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
+                .find((item) => item.querySelector('[data-testid="day"]').textContent === String(day));
+            const node = globalThis.document.createElement("span");
+            node.innerHTML = `<span data-testid="line-clamp">${rank}</span>`;
+            anchor.append(node);
         },
         setRankStatus(value) {
             rankStatus = value;
             summaryListeners.forEach((listener) => listener());
         },
         showMonth(year, month) {
+            fixture.month = [year, month];
             globalThis.document.querySelector('[data-testid="form-dropdown-button"] span').textContent = `${year}年 ${month}月`;
             const calendar = globalThis.document.querySelector("#sales-settings-calendar");
             calendar.replaceChildren(...["日", "月", "火", "水", "木", "金", "土"].map((label) => {
@@ -386,7 +533,7 @@ function installFixture() {
                 const stayDate = `${year}${String(month).padStart(2, "0")}${String(value).padStart(2, "0")}`;
                 const cell = globalThis.document.createElement("div");
                 cell.innerHTML = `<a role="button"><span data-testid="day">${value}</span><span data-testid="total-sales-num-room">100</span>${
-                    stayDate >= asOfDate ? '<span>18/61</span><span><span data-testid="line-clamp">10</span></span>' : ""
+                    stayDate >= asOfDate && selectedRoom() !== "" ? '<span>18/61</span><span><span data-testid="line-clamp">10</span></span>' : ""
                 }</a>`;
                 cell.firstElementChild.addEventListener("click", () => fixture.clickedDays.push(String(value)));
                 calendar.append(cell);
@@ -398,6 +545,8 @@ function installFixture() {
         }
     };
     globalThis.fixture = fixture;
+    const selectedRoom = () => globalThis.document.querySelector('input[name="room"]:checked').value;
+    globalThis.document.querySelector("#apply").addEventListener("click", () => { fixture.applyCount += 1; });
     fixture.showMonth(2026, 12);
     const visibleStayDates = Array.from({ length: 90 }, (_, index) => shiftKey("20261201", index));
     fixture.handle = globalThis.BulkRankCalendarFixture.startBulkRankCalendarRuntime(
@@ -413,6 +562,22 @@ function installFixture() {
                         const offset = (toTime(stayDate) - toTime("20261220")) / day;
                         if (offset % 7 !== 0 || offset > 0) {
                             return [];
+                        }
+                        if (sourceKey.includes("scope:hotel")) {
+                            return [{
+                                response: {
+                                    booking_curve: [
+                                        point(shiftKey("20261117", offset), 5),
+                                        point(shiftKey("20261210", offset), offset === 0 ? 20 : 12),
+                                        point(shiftKey(asOfDate, offset), offset === 0 ? 24 : 18)
+                                    ],
+                                    stay_date: stayDate
+                                },
+                                roomGroupId: null,
+                                scope: "hotel",
+                                sourceKey,
+                                stayDate
+                            }];
                         }
                         return [{
                             response: {
@@ -444,11 +609,21 @@ function installFixture() {
                         roomGroupId: "room-a",
                         stayDate: "20261220"
                     }],
+                    contextKey: hasContext ? "fixture" : null,
                     rankStatus,
-                    reviewContext: {
+                    reviewContext: !hasContext ? null : {
                         asOfDate,
+                        currentRanks: [
+                            { rankName: "12", roomGroupId: "room-a", stayDate: "20261220" },
+                            { rankName: "11", roomGroupId: "room-b", stayDate: "20261220" },
+                            { rankName: "11", roomGroupId: "room-a", stayDate: "20261221" },
+                            { rankName: "11", roomGroupId: "room-b", stayDate: "20261221" }
+                        ],
                         facilityId: "facility:fixture",
-                        rooms: [{ order: 0, roomGroupId: "room-a", roomGroupName: "Room A" }],
+                        rooms: [
+                            { order: 0, roomGroupId: "room-a", roomGroupName: "Room A" },
+                            { order: 1, roomGroupId: "room-b", roomGroupName: "Room B" }
+                        ],
                         visibleStayDates
                     }
                 }),

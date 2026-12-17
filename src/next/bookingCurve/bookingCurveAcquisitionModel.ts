@@ -39,10 +39,17 @@ export interface NextBookingCurveScope {
 
 export interface NextBookingCurveAcquisitionContext {
     asOfDate: string;
+    currentRanks?: readonly NextBookingCurveCurrentRank[];
     facilityId: string;
     reviewRooms?: readonly NextBookingCurveReviewRoom[];
     roomScopes: readonly NextBookingCurveScope[];
     visibleStayDates: readonly string[];
+}
+
+export interface NextBookingCurveCurrentRank {
+    rankName: string;
+    roomGroupId: string;
+    stayDate: string;
 }
 
 export interface NextBookingCurveReviewRoom {
@@ -109,6 +116,19 @@ export function createNextBookingCurveReviewRooms(
         }
     }
     return rooms;
+}
+
+export function createNextBookingCurveCurrentRanks(
+    currentSettings: RankRecommendationCurrentSettingsResponse
+): NextBookingCurveCurrentRank[] {
+    return (currentSettings.suggest_output_current_settings ?? []).flatMap((setting) => {
+        const stayDate = toCompactDateKey(setting.stay_date ?? "");
+        return stayDate === null ? [] : (setting.rm_room_groups ?? []).flatMap((roomGroup) => {
+            const roomGroupId = roomGroup.rm_room_group_id?.trim() ?? "";
+            const rankName = roomGroup.latest_current?.price_rank_name?.trim() ?? "";
+            return roomGroupId === "" || rankName === "" ? [] : [{ rankName, roomGroupId, stayDate }];
+        });
+    });
 }
 
 export function buildNextBookingCurveBackgroundTasks(

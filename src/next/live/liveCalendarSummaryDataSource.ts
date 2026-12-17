@@ -18,7 +18,10 @@ import {
     type NextReadTransport
 } from "./liveSimilarityLensTransport";
 import type { RankLearningCaptureWriter } from "../rankLearning/rankLearningCaptureWriter";
-import type { NextBookingCurveReviewRoom } from "../bookingCurve/bookingCurveAcquisitionModel";
+import type {
+    NextBookingCurveCurrentRank,
+    NextBookingCurveReviewRoom
+} from "../bookingCurve/bookingCurveAcquisitionModel";
 import {
     parseAdjustmentReviewEvents,
     type AdjustmentReviewEvent
@@ -39,6 +42,7 @@ export interface LiveCalendarLatestChange {
 
 export interface LiveCalendarSummaryContext {
     asOfDate: string;
+    currentRanks?: readonly NextBookingCurveCurrentRank[];
     facilityId: string;
     reviewRooms?: readonly NextBookingCurveReviewRoom[];
     visibleStayDates: readonly string[];
@@ -46,6 +50,8 @@ export interface LiveCalendarSummaryContext {
 
 export interface LiveCalendarReviewContext {
     asOfDate: string;
+    /** Page-memory values from the context's existing current-settings read. */
+    currentRanks?: readonly NextBookingCurveCurrentRank[];
     facilityId: string;
     rooms: readonly NextBookingCurveReviewRoom[];
     visibleStayDates: readonly string[];
@@ -163,6 +169,7 @@ export function createLiveCalendarSummaryDataSource(options: {
             rankStatusError: null,
             reviewContext: {
                 asOfDate: normalized.asOfDate,
+                currentRanks: normalized.currentRanks,
                 facilityId: normalized.facilityId,
                 rooms: normalized.reviewRooms,
                 visibleStayDates: normalized.visibleStayDates
@@ -370,6 +377,7 @@ export function createLiveCalendarSummaryDataSource(options: {
 
 interface NormalizedLiveCalendarSummaryContext extends LiveCalendarSummaryContext {
     contextKey: string;
+    currentRanks: readonly NextBookingCurveCurrentRank[];
     reviewRooms: readonly NextBookingCurveReviewRoom[];
     visibleStayDates: readonly string[];
 }
@@ -442,6 +450,7 @@ function normalizeContext(
     return {
         asOfDate,
         contextKey: [facilityId, asOfDate, visibleStayDates.join(",")].join("|"),
+        currentRanks: [...(context.currentRanks ?? [])],
         facilityId,
         reviewRooms: normalizeReviewRooms(context.reviewRooms ?? []),
         visibleStayDates

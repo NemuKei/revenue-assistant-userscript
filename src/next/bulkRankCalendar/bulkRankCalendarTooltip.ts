@@ -4,7 +4,8 @@ import { BULK_RANK_CALENDAR_NATIVE_ID } from "./bulkRankCalendarDom";
 import {
     BULK_RANK_CALENDAR_AVERAGE_WEEKS,
     type BulkRankCalendarCell,
-    type BulkRankCalendarMetric
+    type BulkRankCalendarMetric,
+    type BulkRankCalendarOverviewCell
 } from "./bulkRankCalendarModel";
 
 export const BULK_RANK_CALENDAR_TOOLTIP_ATTRIBUTE = "data-ra-next-bulk-rank-calendar-tooltip";
@@ -15,7 +16,14 @@ const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 
 export type BulkRankCalendarTooltipContent =
     | { cell: BulkRankCalendarCell; curvesReady: boolean; kind: "cell" }
-    | { heading: string; kind: "message"; message: string };
+    | { heading: string; kind: "message"; message: string }
+    | {
+        cell: BulkRankCalendarOverviewCell;
+        curvesReady: boolean;
+        kind: "overview";
+        notice: string | null;
+        showsRooms: boolean;
+    };
 
 const contentByTrigger = new WeakMap<Element, BulkRankCalendarTooltipContent>();
 
@@ -178,6 +186,9 @@ function createContent(
             element("message", content.message)
         ];
     }
+    if (content.kind === "overview") {
+        return createOverviewContent(element, content);
+    }
     const { cell } = content;
     const header = element(
         "header",
@@ -247,6 +258,85 @@ function createContent(
     ];
 }
 
+function createOverviewContent(
+    element: (part: string, text?: string, ...children: Element[]) => HTMLElement,
+    content: Extract<BulkRankCalendarTooltipContent, { kind: "overview" }>
+): HTMLElement[] {
+    const { cell } = content;
+    const nodes = [element(
+        "header",
+        "",
+        element("date", formatStayDate(cell.stayDate)),
+        element("elapsed", !content.showsRooms || cell.shortestDaysAgo === null
+            ? ""
+            : cell.shortestDaysAgo === 0 ? "最短 今日調整" : `最短 ${cell.shortestDaysAgo}日前に調整`)
+    )];
+    if (content.notice !== null) {
+        nodes.push(element("message", content.notice));
+    }
+    if (content.showsRooms && cell.rooms.some((room) => room.rankName !== null || room.daysAgo !== null)) {
+        nodes.push(element("rooms", "", ...cell.rooms.map((room) => {
+            const rank = element("rank-name", room.rankName ?? MISSING_VALUE);
+            if (room.rankName !== null && cell.leadRankName !== null && room.rankName !== cell.leadRankName) {
+                rank.setAttribute("data-different", "");
+            }
+            return element(
+                "room",
+                "",
+                element("label", room.roomGroupName),
+                element("value", room.daysAgo === null
+                    ? MISSING_VALUE
+                    : room.daysAgo === 0 ? "今日" : `${room.daysAgo}日前`),
+                rank
+            );
+        })));
+    }
+    if (!content.curvesReady) {
+        return [...nodes, element("message", "予約の伸びを読み込んでいます")];
+    }
+    return [
+        ...nodes,
+        element(
+            "comparison",
+            "",
+            element("caption", "全部屋の個人予約の伸び（室） / 同曜日平均"),
+            ...cell.windows.map((window) => {
+                const verdict = element("verdict", formatShortVerdict(window.transient));
+                verdict.setAttribute("data-tone", window.tone);
+                return element(
+                    "window",
+                    "",
+                    element("label", `${window.days}日間`),
+                    element("value", formatBulkRankCalendarRooms(window.transient.growth, 0)),
+                    element("average", `平均 ${
+                        formatBulkRankCalendarRooms(window.transient.average?.value ?? null, 1)
+                    }`),
+                    verdict
+                );
+            })
+        ),
+        element(
+            "group",
+            "",
+            element("label", "団体込み"),
+            element("value", cell.windows.map((window) => (
+                `${window.days}日 ${formatBulkRankCalendarRooms(window.all.growth, 0)}`
+            )).join("　"))
+        ),
+        element("note", `平均は直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週・同じ残り日数で計算`)
+    ];
+}
+
+function formatShortVerdict(metric: BulkRankCalendarMetric): string {
+    if (metric.growth === null || metric.average === null) {
+        return "比較不可";
+    }
+    const difference = metric.growth - metric.average.value;
+    return Math.abs(difference) < 1
+        ? "平均並み"
+        : `${Math.abs(difference).toFixed(1)}室${difference > 0 ? "多い" : "少ない"}`;
+}
+
 export function formatBulkRankCalendarVerdict(metric: BulkRankCalendarMetric): string {
     if (metric.growth === null) {
         return "伸びのデータが未取得です";
@@ -311,6 +401,15 @@ ${part("track")} > b { position: absolute; top: -4px; bottom: -4px; width: 1px; 
 ${part("verdict")} { margin-top: 6px; padding: 4px 8px; border-radius: 5px; background: #eef2f6; color: #33475b; font-weight: 700; text-align: center; }
 ${part("verdict")}[data-tone="stronger"] { background: #e3effb; color: #0c447c; }
 ${part("verdict")}[data-tone="weaker"] { background: #fcebdf; color: #82370f; }
+${part("rooms")} { margin-top: 10px; padding-top: 8px; border-top: 1px solid #e1e8ef; }
+${part("room")} { display: grid; grid-template-columns: minmax(0, 1fr) auto 34px; align-items: center; gap: 10px; min-height: 23px; }
+${part("room")} > [data-part="label"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+${part("room")} > [data-part="value"] { color: #3c5166; font-variant-numeric: tabular-nums; }
+${part("rank-name")}[data-different] { background: #fbe3e1; color: #8c1d18; }
+${part("window")} { display: grid; grid-template-columns: 40px 40px minmax(0, 1fr) 76px; align-items: center; gap: 6px; min-height: 30px; }
+${part("window")} > [data-part="value"] { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+${part("window")} > [data-part="average"] { color: #3c5166; font-variant-numeric: tabular-nums; white-space: nowrap; }
+${part("window")} > [data-part="verdict"] { margin: 0; box-sizing: border-box; padding: 2px 4px; font-size: 12px; white-space: nowrap; }
 ${part("group")} { display: flex; justify-content: space-between; margin-top: 8px; color: #3c5166; font-variant-numeric: tabular-nums; }
 ${part("note")} { margin-top: 4px; color: #566a7d; font-size: 11px; }
 `;
