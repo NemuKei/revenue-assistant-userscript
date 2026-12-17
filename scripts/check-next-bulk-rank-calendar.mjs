@@ -1,0 +1,434 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright-core";
+import { importBundledTypeScript } from "./import-typescript-module.mjs";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const modelApi = await importBundledTypeScript(
+    "../src/next/bulkRankCalendar/bulkRankCalendarModel.ts",
+    import.meta.url
+);
+const domApi = await importBundledTypeScript(
+    "../src/next/bulkRankCalendar/bulkRankCalendarDom.ts",
+    import.meta.url
+);
+const viewApi = await importBundledTypeScript(
+    "../src/next/bulkRankCalendar/bulkRankCalendarView.ts",
+    import.meta.url
+);
+
+verifyModel();
+verifyFormatting();
+await verifyRuntime();
+console.log("Next bulk rank calendar checks passed");
+
+function verifyModel() {
+    assert.equal(domApi.parseBulkRankCalendarMonth("2026年 12月"), "202612");
+    assert.equal(domApi.parseBulkRankCalendarMonth("2027年1月"), "202701");
+    assert.equal(domApi.parseBulkRankCalendarMonth("2026年 13月"), null);
+    assert.equal(domApi.parseBulkRankCalendarMonth("2026年 12月2027年 1月"), null);
+
+    const sourceDates = modelApi.buildBulkRankCalendarSourceStayDates(["20261220", "20261227"]);
+    assert.equal(sourceDates.length, 14, "overlapping weekly samples must be read once");
+    assert.equal(sourceDates[0], "20260927");
+
+    const build = (records, events = [event("20261220", "20261211", "2026-12-11T01:00:00.000Z")]) => (
+        modelApi.buildBulkRankCalendarCells({
+            asOfDate: "20261217",
+            events,
+            records,
+            roomGroupId: "room-a",
+            stayDates: ["20261210", "20261220", "20261221"]
+        })
+    );
+    const own = record("20261220", { 20261211: [10, 12], 20261217: [18, 15] });
+    const samples = (count, growth) => Array.from({ length: count }, (_, index) => (
+        record(shift("20261220", -7 * (index + 1)), {
+            [shift("20261211", -7 * (index + 1))]: [5, 5],
+            [shift("20261217", -7 * (index + 1))]: [5 + growth, 5 + growth * 2]
+        })
+    ));
+
+    const cells = build([own, ...samples(12, 4)]);
+    assert.deepEqual([...cells.keys()], ["20261220"], "missing events and past dates must stay absent");
+    const cell = cells.get("20261220");
+    assert.equal(cell.daysAgo, 6);
+    assert.deepEqual(cell.transient, { average: { sampleCount: 12, value: 4 }, growth: 8 });
+    assert.deepEqual(cell.all, { average: { sampleCount: 12, value: 8 }, growth: 3 });
+    assert.equal(cell.tone, "stronger", "tone must follow individual bookings, not group-inclusive rooms");
+    assert.equal(build([own, ...samples(12, 8)]).get("20261220").tone, "neutral");
+    assert.equal(build([own, ...samples(12, 9)]).get("20261220").tone, "weaker");
+    assert.equal(
+        build([own, ...samples(3, 4)]).get("20261220").transient.average,
+        null,
+        "fewer than four samples must not produce an average"
+    );
+    assert.equal(build([own, ...samples(4, 4)]).get("20261220").transient.average.sampleCount, 4);
+    const missingPoint = build([record("20261220", { 20261211: [10, 12] }), ...samples(12, 4)]).get("20261220");
+    assert.equal(missingPoint.transient.growth, null, "a missing exact point must not be interpolated");
+    assert.equal(missingPoint.tone, "neutral");
+    assert.equal(
+        build([record("20261220", { 20261211: [10, 12], 20261217: [7, 9] })]).get("20261220").transient.growth,
+        -3,
+        "cancellations must keep their sign"
+    );
+    assert.equal(
+        build([{ ...own, roomGroupId: "room-b" }]).get("20261220").transient.growth,
+        null,
+        "another room group must not be used as a substitute"
+    );
+
+    const latest = build([own], [
+        event("20261220", "20261214", "2026-12-14T01:00:00.000Z"),
+        event("20261220", "20261211", "2026-12-11T01:00:00.000Z"),
+        { ...event("20261220", "20261216", "2026-12-16T01:00:00.000Z"), roomGroupId: "room-b" }
+    ]).get("20261220");
+    assert.equal(latest.daysAgo, 3, "only the newest event of the selected room group may be used");
+    const today = build([own, ...samples(12, 4)], [
+        event("20261220", "20261217", "2026-12-17T01:00:00.000Z")
+    ]).get("20261220");
+    assert.deepEqual(today.transient, { average: null, growth: null });
+}
+
+function verifyFormatting() {
+    const cell = {
+        afterRankName: "10",
+        all: { average: { sampleCount: 12, value: 3.24 }, growth: 8 },
+        beforeRankName: "11",
+        daysAgo: 6,
+        reflectedDate: "20261211",
+        stayDate: "20261220",
+        tone: "stronger",
+        transient: { average: { sampleCount: 12, value: -0.3 }, growth: 8 }
+    };
+    const badge = viewApi.formatBulkRankCalendarBadge(cell, true);
+    assert.equal(badge.days, "6日前");
+    assert.equal(badge.growth, "+8/0", "rounded zero must not keep a sign");
+    assert.match(badge.detail, /前回調整: 6日前（12\/11、ランク 11→10）/u);
+    assert.match(badge.detail, /個人の伸び: \+8室 \/ 同曜日平均 -0\.3室（12件）/u);
+    assert.match(badge.detail, /団体込みの伸び: \+8室 \/ 同曜日平均 \+3\.2室（12件）/u);
+    assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true).days, "112日");
+    assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true).days, "今日");
+    assert.equal(viewApi.formatBulkRankCalendarBadge(cell, false).growth, "…");
+    assert.doesNotMatch(
+        viewApi.formatMissingBulkRankCalendarBadge("no-event").detail,
+        /調整なし/u,
+        "a missing event must not be claimed as no adjustment"
+    );
+}
+
+async function verifyRuntime() {
+    const bundle = await build({
+        bundle: true,
+        format: "iife",
+        globalName: "BulkRankCalendarFixture",
+        platform: "browser",
+        stdin: {
+            contents: 'export * from "./src/next/bulkRankCalendar/bulkRankCalendarRuntime.ts";',
+            loader: "ts",
+            resolveDir: repoRoot
+        },
+        target: "es2022",
+        write: false
+    });
+    const browser = await launchBrowser();
+    try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+        const pageErrors = [];
+        const requests = [];
+        page.on("pageerror", (error) => pageErrors.push(error.message));
+        page.on("request", (request) => requests.push(request.url()));
+        await page.setContent(buildFixtureHtml());
+        await page.addScriptTag({ content: bundle.outputFiles[0].text });
+        await page.evaluate(installFixture);
+
+        const badgeSelector = "[data-ra-next-bulk-rank-calendar-badge]";
+        const readDay = (day) => page.evaluate((expected) => {
+            const anchor = Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
+                .find((item) => item.querySelector('[data-testid="day"]')?.textContent === String(expected));
+            const badge = anchor?.querySelector("[data-ra-next-bulk-rank-calendar-badge]");
+            return badge === null || badge === undefined
+                ? null
+                : { detail: badge.title, parts: Array.from(badge.children, (part) => part.textContent), tone: badge.dataset.tone };
+        }, day);
+        const waitForBadge = (day, text) => page.waitForFunction(([expected, value]) => (
+            Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
+                .find((item) => item.querySelector('[data-testid="day"]')?.textContent === String(expected))
+                ?.querySelector('[data-part="growth"]')?.textContent === value
+        ), [day, text]);
+
+        assert.equal(await page.locator(badgeSelector).count(), 0, "all-room selection must stay undecorated");
+        assert.equal(await page.evaluate(() => globalThis.fixture.readCount), 0);
+        const nativeHeight = await page.evaluate(() => globalThis.fixture.cellHeight());
+
+        await page.evaluate(() => globalThis.fixture.selectRoom("room-a"));
+        await waitForBadge(20, "+8/+4");
+        assert.deepEqual((await readDay(20)).parts, ["6日前", "+8/+4"]);
+        assert.equal((await readDay(20)).tone, "stronger");
+        assert.equal((await readDay(21)).parts[1], "−");
+        assert.equal(await readDay(16), null, "past stay dates must stay undecorated");
+        assert.equal(await page.locator(badgeSelector).count(), 15);
+        assert.equal(await page.evaluate(() => globalThis.fixture.maxBatch <= 32), true);
+        assert.equal(await page.evaluate(() => {
+            const calendar = globalThis.document.querySelector("#sales-settings-calendar");
+            return calendar.scrollHeight <= calendar.clientHeight;
+        }), true, "a five-week month must fit without extra scrolling");
+        assert.equal(await page.evaluate(() => {
+            const cell = Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar > div"))
+                .find((item) => item.querySelector('[data-testid="day"]')?.textContent === "20");
+            const box = cell.getBoundingClientRect();
+            return Array.from(cell.querySelectorAll("[data-part]")).every((part) => {
+                const rect = part.getBoundingClientRect();
+                return rect.left >= box.left && rect.right <= box.right && rect.bottom <= box.bottom;
+            });
+        }), true, "cell values must stay inside the standard cell");
+
+        const mutations = await page.evaluate(async () => {
+            let count = 0;
+            const observer = new globalThis.MutationObserver((records) => { count += records.length; });
+            observer.observe(globalThis.document.body, { attributes: true, childList: true, subtree: true });
+            await new Promise((resolve) => globalThis.setTimeout(resolve, 250));
+            observer.disconnect();
+            return count;
+        });
+        assert.equal(mutations, 0, "settled rendering must not loop");
+
+        await page.locator('#sales-settings-calendar a:has([data-testid="line-clamp"])').nth(3).click();
+        assert.deepEqual(
+            await page.evaluate(() => globalThis.fixture.clickedDays),
+            ["20"],
+            "the overlay must keep the native date action"
+        );
+
+        await page.evaluate(() => globalThis.fixture.store("20261220", 20));
+        await waitForBadge(20, "+10/+4");
+
+        await page.evaluate(() => globalThis.fixture.showMonth(2027, 3));
+        await page.waitForFunction(() => globalThis.document.querySelector(
+            "[data-ra-next-bulk-rank-calendar-badge]"
+        )?.title.includes("期間外"));
+        assert.equal(await page.locator(badgeSelector).count(), 31);
+        await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
+        await waitForBadge(20, "+10/+4");
+
+        await page.evaluate(() => globalThis.fixture.setRankStatus("error"));
+        await page.waitForFunction(() => Array.from(globalThis.document.querySelectorAll(
+            "[data-ra-next-bulk-rank-calendar-badge]"
+        )).every((badge) => badge.title.includes("取得できませんでした")));
+        await page.evaluate(() => globalThis.fixture.setRankStatus("ready"));
+        await waitForBadge(20, "+10/+4");
+
+        await page.evaluate(() => globalThis.fixture.selectRoom(""));
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelectorAll(selector).length === 0
+        ), badgeSelector);
+        assert.equal(await page.evaluate(() => globalThis.fixture.cellHeight()), nativeHeight);
+        assert.equal(await page.evaluate(() => (
+            Array.from(globalThis.document.querySelectorAll("*")).some((element) => (
+                element.getAttributeNames().some((name) => name.startsWith("data-ra-next-bulk-rank-calendar"))
+            ))
+        )), false, "returning to all rooms must remove every artifact");
+
+        await page.evaluate(() => globalThis.fixture.selectRoom("room-a"));
+        await waitForBadge(20, "+10/+4");
+        await page.evaluate(() => globalThis.fixture.closeDialog());
+        await page.waitForFunction(() => (
+            globalThis.document.querySelector("[data-ra-next-bulk-rank-calendar-style]") === null
+        ));
+        assert.deepEqual(requests.filter((url) => url.startsWith("http")), [], "the runtime must not send requests");
+        assert.deepEqual(pageErrors, []);
+        await page.evaluate(() => globalThis.fixture.handle.stop());
+    } finally {
+        await browser.close();
+    }
+}
+
+function buildFixtureHtml() {
+    return `<!doctype html><html><head><style>
+#sales-settings-calendar { display: grid; grid-template-columns: repeat(7, 49px); grid-template-rows: 32px; grid-auto-rows: 76px; box-sizing: border-box; min-height: 437px; height: 437px; overflow: auto; padding-bottom: 16px; width: 344px; }
+#sales-settings-calendar > div { height: 76px; }
+#sales-settings-calendar > div:nth-child(-n+7) { height: 32px; }
+#sales-settings-calendar a { box-sizing: border-box; display: flex; flex-direction: column; height: 75px; padding: 2px 5px; position: relative; text-align: right; }
+#sales-settings-calendar a > span { font-size: 10px; line-height: 14px; }
+#sales-settings-calendar a > [data-testid="day"], #sales-settings-calendar a > [data-testid="total-sales-num-room"] { font-size: 14px; line-height: 20px; }
+</style></head><body><div id="dialog">
+<div data-testid="rm-room-group-radios-pane"><input type="radio" name="room" value="" checked><input type="radio" name="room" value="room-a"></div>
+<div data-testid="price-ranks-bulk-update-modal-year-month-select-wrapper"><div data-testid="form-dropdown-button"><span></span></div></div>
+<div data-testid="sales-settings-calendar-pane"><p>カレンダーの見方</p><div id="sales-settings-calendar"></div></div>
+</div></body></html>`;
+}
+
+function installFixture() {
+    const day = 86_400_000;
+    const toTime = (value) => Date.UTC(Number(value.slice(0, 4)), Number(value.slice(4, 6)) - 1, Number(value.slice(6)));
+    const toKey = (time) => new Date(time).toISOString().slice(0, 10).replaceAll("-", "");
+    const shiftKey = (value, days) => toKey(toTime(value) + days * day);
+    const asOfDate = "20261217";
+    const summaryListeners = new Set();
+    const storedListeners = new Set();
+    let currentRooms = 18;
+    let rankStatus = "ready";
+    const point = (date, rooms) => ({
+        all: { this_year_room_sum: rooms },
+        date,
+        transient: { this_year_room_sum: rooms }
+    });
+    const fixture = {
+        clickedDays: [],
+        maxBatch: 0,
+        readCount: 0,
+        cellHeight: () => globalThis.document.querySelector(
+            '#sales-settings-calendar > div:has([data-testid="line-clamp"])'
+        ).getBoundingClientRect().height,
+        closeDialog: () => globalThis.document.querySelector("#dialog").remove(),
+        selectRoom(value) {
+            const input = globalThis.document.querySelector(`input[value="${value}"]`);
+            input.checked = true;
+            input.dispatchEvent(new globalThis.Event("change", { bubbles: true }));
+        },
+        setRankStatus(value) {
+            rankStatus = value;
+            summaryListeners.forEach((listener) => listener());
+        },
+        showMonth(year, month) {
+            globalThis.document.querySelector('[data-testid="form-dropdown-button"] span').textContent = `${year}年 ${month}月`;
+            const calendar = globalThis.document.querySelector("#sales-settings-calendar");
+            calendar.replaceChildren(...["日", "月", "火", "水", "木", "金", "土"].map((label) => {
+                const cell = globalThis.document.createElement("div");
+                cell.textContent = label;
+                return cell;
+            }));
+            const first = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+            for (let index = 0; index < first; index += 1) {
+                calendar.append(globalThis.document.createElement("div"));
+            }
+            const count = new Date(Date.UTC(year, month, 0)).getUTCDate();
+            for (let value = 1; value <= count; value += 1) {
+                const stayDate = `${year}${String(month).padStart(2, "0")}${String(value).padStart(2, "0")}`;
+                const cell = globalThis.document.createElement("div");
+                cell.innerHTML = `<a role="button"><span data-testid="day">${value}</span><span data-testid="total-sales-num-room">100</span>${
+                    stayDate >= asOfDate ? '<span>18/61</span><span><span data-testid="line-clamp">10</span></span>' : ""
+                }</a>`;
+                cell.firstElementChild.addEventListener("click", () => fixture.clickedDays.push(String(value)));
+                calendar.append(cell);
+            }
+        },
+        store(stayDate, rooms) {
+            currentRooms = rooms;
+            storedListeners.forEach((listener) => listener({ scopeKey: "room:room-a", stayDate }));
+        }
+    };
+    globalThis.fixture = fixture;
+    fixture.showMonth(2026, 12);
+    const visibleStayDates = Array.from({ length: 90 }, (_, index) => shiftKey("20261201", index));
+    fixture.handle = globalThis.BulkRankCalendarFixture.startBulkRankCalendarRuntime(
+        globalThis.document,
+        globalThis.window,
+        {
+            acquisition: {
+                async readLatest(sourceKeys) {
+                    fixture.readCount += 1;
+                    fixture.maxBatch = Math.max(fixture.maxBatch, sourceKeys.length);
+                    return sourceKeys.flatMap((sourceKey) => {
+                        const stayDate = /stayDate:(\d{8})/u.exec(sourceKey)[1];
+                        const offset = (toTime(stayDate) - toTime("20261220")) / day;
+                        if (offset % 7 !== 0 || offset > 0) {
+                            return [];
+                        }
+                        return [{
+                            response: {
+                                booking_curve: [
+                                    point(shiftKey("20261211", offset), 10),
+                                    point(shiftKey(asOfDate, offset), offset === 0 ? currentRooms : 14)
+                                ],
+                                stay_date: stayDate
+                            },
+                            roomGroupId: "room-a",
+                            scope: "roomGroup",
+                            sourceKey,
+                            stayDate
+                        }];
+                    });
+                },
+                subscribeStored(listener) {
+                    storedListeners.add(listener);
+                    return () => storedListeners.delete(listener);
+                }
+            },
+            calendarSummary: {
+                getSnapshot: () => ({
+                    adjustmentEvents: rankStatus !== "ready" ? [] : [{
+                        afterRankName: "10",
+                        beforeRankName: "11",
+                        reflectedAt: "2026-12-11T01:00:00.000Z",
+                        reflectedDate: "20261211",
+                        roomGroupId: "room-a",
+                        stayDate: "20261220"
+                    }],
+                    rankStatus,
+                    reviewContext: {
+                        asOfDate,
+                        facilityId: "facility:fixture",
+                        rooms: [{ order: 0, roomGroupId: "room-a", roomGroupName: "Room A" }],
+                        visibleStayDates
+                    }
+                }),
+                subscribe(listener) {
+                    summaryListeners.add(listener);
+                    return () => summaryListeners.delete(listener);
+                }
+            }
+        }
+    );
+}
+
+function event(stayDate, reflectedDate, reflectedAt) {
+    return {
+        afterRankName: "10",
+        beforeRankName: "11",
+        reflectedAt,
+        reflectedDate,
+        roomGroupId: "room-a",
+        stayDate
+    };
+}
+
+function record(stayDate, values) {
+    return {
+        response: {
+            booking_curve: Object.entries(values).map(([date, [transient, all]]) => ({
+                all: { this_year_room_sum: all },
+                date,
+                transient: { this_year_room_sum: transient }
+            })),
+            stay_date: stayDate
+        },
+        roomGroupId: "room-a",
+        scope: "roomGroup",
+        stayDate
+    };
+}
+
+function shift(value, days) {
+    const time = Date.UTC(Number(value.slice(0, 4)), Number(value.slice(4, 6)) - 1, Number(value.slice(6)));
+    return new Date(time + days * 86_400_000).toISOString().slice(0, 10).replaceAll("-", "");
+}
+
+async function launchBrowser() {
+    const executablePaths = [
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+        chromium.executablePath(),
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/opt/google/chrome/chrome"
+    ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
+    assert.notEqual(executablePaths.length, 0, "no Chromium or Chrome executable found");
+    return chromium.launch({ args: ["--no-sandbox"], executablePath: executablePaths[0], headless: true });
+}

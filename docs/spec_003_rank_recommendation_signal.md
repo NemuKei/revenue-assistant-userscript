@@ -725,6 +725,16 @@ Analyze試験表示の廃止 (`RAU-RR-64`, `RAU-UX-169`):
 - shellと保存済みsummaryまたは不足理由は既存Topの3,000ms explanation / decision-ready境界内で返す。可視range全eventを1つの同期処理で再計算せず、bounded batchでmain threadへ制御を返し、同じDOM mutationやsource通知で全行を繰り返し再構築しない。Long Task、calendar cue、Analyze foreground、request / stop、Revenue Assistant write 0を実装時のfixtureとlive gateで確認する。
 - rendererは既存TypeScript / DOM / CSSをownerとし、新しいchart dependencyを追加しない。Topにroot 1件、初期最大10親行とし、追加行と履歴は明示展開する。filter / sort / horizon / 展開状態はpage memoryだけに置き、URL、IndexedDB、localStorageへ保存しない。390pxでは親行summaryとdetailを縦積みにし、barがなくても符号付き数値と状態textで同じ内容を読めるようにする。
 
+#### 標準の料金ランク一括反映calendarの補助表示 (`RAU-RR-69`)
+
+- 目的は、Topの標準dialog `料金ランク一括反映`で部屋グループを選んだとき、日付ごとのrankとOH室数に加えて「前回調整から何日か」「その後に何室伸びたか」「同じ曜日は同じLT区間で平均何室伸びるか」を、dialogを離れずに比較できるようにすることである。表示だけを追加し、rankの選択、日付の選択、`最初からやり直す`、`続けて反映する`、`一括反映する`、送信内容、確認promptには関与しない。推奨rank / 金額、自動反映、RAUからの一括反映は追加しない。
+- 対象は、部屋グループを1つ選択中で、as-of当日以降の宿泊日だけとする。`すべて`は部屋グループごとに調整日が異なるため表示しない。過去日、空セル、標準要素を一意に解決できない状態、facility contextが未確定の状態でも表示しない。
+- 前回調整は、既存Top calendarが可視範囲へ最大1 GETするrank statusのvalidated eventから、`stayDate x roomGroup`の最新1件を使う。経過日数はas-of日付と反映日（JST）の差とし、当日は`今日`とする。eventがない日は`−`とし、`調整なし`とは断定しない。Topの可視範囲外の月、取得中、取得失敗も`−`とし、理由を詳細へ示す。dialogで反映した直後の調整は、既存のrank status取得が次に行われるまで反映しない。この表示のためのGETは追加しない。
+- 伸びは`rooms(as-of) - rooms(反映日)`で、個人予約（`transient`）を主指標、団体込み（`all`）を詳細の補助値とする。同曜日平均は、宿泊日を`D`として`D - 7k日`（`k = 1..12`）の同じ部屋グループについて、同じLT区間の`rooms(as-of - 7k日) - rooms(反映日 - 7k日)`を平均する。各点は保存済みsourceのexactな日付だけを使い、欠損補間、別room / hotel代用、負値の0丸めを行わない。有効sampleが4件未満なら平均を出さない。反映当日は伸びの区間がないため、伸びと平均を出さない。
+- toneは、丸め前の`伸び - 平均`が+1室以上なら平均より強い（blue系）、-1室以下なら平均より弱い（orange系）、それ以外または片方が欠ける場合は中立（gray系）とする。符号付き数値を必ず併記し、色だけで意味を伝えない。調整の効果、成功 / 失敗、因果を主張しない。
+- cellには`n日前`と`伸び/平均`（整数表示）だけを置き、反映日、rank遷移、個人と団体込みの値、平均の小数1桁、sample件数はcellの詳細（title / accessible label）へ置く。標準の日付、ホテル全体の販売室数、`部屋グループの販売室数 / 定員`、rank、背景色の値は変更しない。表示中だけcalendarの行高を76pxから81pxへ広げ、rank表示を数px上へ寄せ、下余白を詰めて5週の月が追加scrollなしで収まるようにする。対象外へ戻った時とdialogを閉じた時は元のgeometryへ戻す。
+- 保存済みbooking curve sourceは選択中の部屋グループと表示月に必要なkeyだけを32件ずつ読み、同じ対象のsourceが新しく保存された場合だけ再計算する。新規storage、保存形式変更、background取得、Revenue Assistant writeは追加しない。rollbackはentryからruntime起動を外すだけとする。
+
 #### Next Decision Workspace Design Evidence (Unpublished, 2026-07-20)
 
 以下は Next の未公開設計証拠であり、Classic の現公開 layout 契約ではない。既存カレンダーを空間的な基準として残し、`今日の判断` rail と選択中候補の詳細を組み合わせる案を記録する。表示中の 3 か月それぞれに読み取り可能な幅を残せない標準 desktop では、カレンダーを全幅のまま先に置き、rail と詳細をその後ろへ縦に積む。カレンダー 1 か月あたり 560px、rail 最大 356px、workspace gap 14px を同時に確保できる十分な横幅だけで横 2 列を許容する。Revenue Assistant の期間切替、表示切替、標準操作領域を押し下げたり、標準要素へ global style を当てたりしない。
