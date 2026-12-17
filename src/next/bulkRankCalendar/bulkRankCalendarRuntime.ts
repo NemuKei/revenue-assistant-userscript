@@ -15,6 +15,7 @@ import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
 import {
     collectBulkRankCalendarDom,
+    isBulkRankDialogOpen,
     readBulkRankCalendarPalette,
     type BulkRankCalendarDomSnapshot
 } from "./bulkRankCalendarDom";
@@ -76,8 +77,10 @@ export function startBulkRankCalendarRuntime(
     });
     let badges: ReadonlyMap<string, BulkRankCalendarBadge> | null = null;
     let mounted = false;
-    /** Set by the standard apply action and cleared once the page context is read again. */
-    let ranksStale = false;
+    /** Room and date pairs clicked in the open dialog but not applied yet. */
+    const selectedEntries = new Set<string>();
+    /** Applied pairs whose ranks are outdated until the page context is read again. */
+    const appliedEntries = new Set<string>();
     let reconcileTimer: number | null = null;
     let refreshTimer: number | null = null;
     let stopped = false;
@@ -98,7 +101,7 @@ export function startBulkRankCalendarRuntime(
         summaryKey = nextKey;
         badges = null;
         if (summary.contextKey === null) {
-            ranksStale = false;
+            appliedEntries.clear();
         }
         scheduleReconcile();
     });
@@ -181,6 +184,7 @@ export function startBulkRankCalendarRuntime(
         });
         const visibleStayDates = new Set(context.visibleStayDates);
         return new Map(stayDates.map((stayDate) => {
+            const ranksStale = isRankStale(roomGroupId, stayDate);
             const cell = ranksStale ? undefined : cells.get(stayDate);
             const windows = windowsByStayDate.get(stayDate) ?? [];
             const curvesReady = isCurveReady(currentTarget, stayDate);
@@ -230,18 +234,38 @@ export function startBulkRankCalendarRuntime(
                 curvesReady: isCurveReady(currentTarget, stayDate),
                 missingReason: missingReason === "no-event" ? null : missingReason,
                 palette,
-                ranksStale
+                ranksStale: isRankStale(null, stayDate)
             })];
         }));
     }
 
     function handleClick(event: MouseEvent): void {
-        const button = event.target instanceof Element ? event.target.closest("button") : null;
-        if (mounted && button?.textContent?.trim() === BULK_RANK_CALENDAR_APPLY_LABEL) {
-            ranksStale = true;
+        if (!mounted || !(event.target instanceof Element)) {
+            return;
+        }
+        if (event.target.closest("button")?.textContent?.trim() === BULK_RANK_CALENDAR_APPLY_LABEL) {
+            for (const entry of selectedEntries) {
+                appliedEntries.add(entry);
+            }
+            selectedEntries.clear();
             badges = null;
             scheduleReconcile();
+            return;
         }
+        // The standard dialog selects dates only through these anchors.
+        const anchor = event.target.closest("a");
+        const dom = anchor === null ? null : collectBulkRankCalendarDom(documentHost);
+        const stayDate = dom?.cells.find((cell) => cell.anchor === anchor)?.stayDate;
+        if (dom !== null && stayDate !== undefined) {
+            selectedEntries.add(buildEntryKey(dom.roomGroupId, stayDate));
+        }
+    }
+
+    function isRankStale(roomGroupId: string | null, stayDate: string): boolean {
+        return roomGroupId === null
+            ? Array.from(appliedEntries).some((entry) => entry.endsWith(`|${stayDate}`))
+            : appliedEntries.has(buildEntryKey(roomGroupId, stayDate))
+                || appliedEntries.has(buildEntryKey(null, stayDate));
     }
 
     function selectTarget(
@@ -380,6 +404,9 @@ export function startBulkRankCalendarRuntime(
     function clear(): void {
         target = null;
         badges = null;
+        if (!isBulkRankDialogOpen(documentHost)) {
+            selectedEntries.clear();
+        }
         if (mounted) {
             mounted = false;
             tooltip.hide();
@@ -412,6 +439,11 @@ function getScopeKey(roomGroupId: string | null): string {
 
 function isCurveReady(target: BulkRankCalendarTarget, stayDate: string): boolean {
     return target.ready && !target.acquiringStayDates.has(stayDate);
+}
+
+/** A selection of all room groups applies to every room of that date. */
+function buildEntryKey(roomGroupId: string | null, stayDate: string): string {
+    return `${roomGroupId ?? "*"}|${stayDate}`;
 }
 
 function resolveMissingReason(

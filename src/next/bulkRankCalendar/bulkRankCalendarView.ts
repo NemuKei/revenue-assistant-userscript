@@ -369,7 +369,7 @@ function formatMissingReason(reason: BulkRankCalendarMissingReason): string {
         case "outside-range": return "トップ画面に表示中の期間外のため、ランクと調整履歴がありません";
         case "rank-error": return "調整履歴を取得できませんでした";
         case "rank-loading": return "調整履歴を読み込んでいます";
-        case "ranks-stale": return "一括反映後の最新のランクと調整日は、ページを再読み込みすると表示します";
+        case "ranks-stale": return "反映の操作をした日です。最新のランクと調整日は、ページを再読み込みすると表示します";
     }
 }
 

@@ -359,6 +359,17 @@ async function verifyRuntime() {
         assert.equal(staleRoom[0], "−", "the previous adjustment date must be hidden after applying");
         assert.match(staleRoom[1], /再読み込み/u);
         assert.doesNotMatch(staleRoom[1], /ランク 11→10/u);
+
+        await page.evaluate(() => globalThis.fixture.selectRoom("room-b"));
+        await page.waitForFunction(() => globalThis.document.querySelectorAll(
+            '[data-part="growth"]'
+        ).length === 15 && !globalThis.document.querySelector("#sales-settings-calendar").textContent.includes("…"));
+        assert.equal(await page.evaluate(() => Array.from(globalThis.document.querySelectorAll(
+            "[data-ra-next-bulk-rank-calendar-badge]"
+        )).some((badge) => badge.getAttribute("aria-label").includes("再読み込み"))), false,
+        "applying one room group must not hide another one");
+        await page.evaluate(() => globalThis.fixture.selectRoom("room-a"));
+        await waitForBadge(20, "−");
         await page.evaluate(() => globalThis.fixture.setContext(false));
         await page.evaluate(() => globalThis.fixture.setContext(true));
         await waitForBadge(20, "+10/+4");
@@ -491,11 +502,23 @@ async function verifyOverview(page) {
     await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
 
     await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="alert"]').length === 1);
+    const settle = () => page.evaluate(() => new Promise((resolve) => globalThis.setTimeout(resolve, 40)));
     await page.locator("#apply").click();
-    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="rank"]').length === 0);
-    const stale = await readDay(20);
-    assert.deepEqual(Object.keys(stale), ["growth-short", "growth-long"], "possibly stale ranks must be hidden after applying");
-    assert.equal(await page.evaluate(() => globalThis.fixture.applyCount), 1, "the standard apply action must not be blocked");
+    await settle();
+    assert.equal((await readDay(20)).rank, "12|", "applying without a selected date must keep every value");
+    await page.locator('#sales-settings-calendar a:has([data-part="alert"])').click();
+    await settle();
+    assert.equal((await readDay(20)).rank, "12|", "a selected date must keep its values until it is applied");
+    await page.locator("#apply").click();
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="alert"]').length === 0);
+    assert.deepEqual(
+        Object.keys(await readDay(20)),
+        ["growth-short", "growth-long"],
+        "possibly stale ranks must be hidden after applying"
+    );
+    assert.equal((await readDay(21)).rank, "11|", "dates that were not applied must keep their rank");
+    assert.equal(await page.evaluate(() => globalThis.fixture.applyCount), 2, "the standard apply action must not be blocked");
+    await page.evaluate(() => { globalThis.fixture.clickedDays = []; });
     await page.evaluate(() => globalThis.fixture.setContext(false));
     await page.evaluate(() => globalThis.fixture.setContext(true));
     await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="rank"]').length > 0);

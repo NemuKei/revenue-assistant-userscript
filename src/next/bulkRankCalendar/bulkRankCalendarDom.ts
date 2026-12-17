@@ -81,6 +81,11 @@ export function collectBulkRankCalendarDom(
         : null;
 }
 
+/** The room list stays mounted while the calendar is replaced for another month. */
+export function isBulkRankDialogOpen(documentHost: Document): boolean {
+    return documentHost.querySelector(ROOM_GROUPS_SELECTOR) !== null;
+}
+
 /** Reuses the colours of the standard rank palette instead of owning a second mapping. */
 export function readBulkRankCalendarPalette(documentHost: Document): Map<string, string> {
     const palette = new Map<string, string>();
