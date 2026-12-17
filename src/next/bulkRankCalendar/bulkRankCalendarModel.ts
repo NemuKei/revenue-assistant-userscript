@@ -10,6 +10,7 @@ import type { AdjustmentReviewEvent } from "../adjustmentReview/adjustmentReview
 export const BULK_RANK_CALENDAR_AVERAGE_WEEKS = 12;
 export const BULK_RANK_CALENDAR_MINIMUM_SAMPLES = 4;
 export const BULK_RANK_CALENDAR_OVERVIEW_WINDOWS = [7, 30] as const;
+export const BULK_RANK_CALENDAR_ROOM_WINDOWS = [1, 7, 30] as const;
 const BULK_RANK_CALENDAR_TONE_THRESHOLD = 1;
 
 export type BulkRankCalendarTone = "neutral" | "stronger" | "weaker";
@@ -42,7 +43,7 @@ export interface BulkRankCalendarOverviewRoom {
     roomGroupName: string;
 }
 
-export interface BulkRankCalendarOverviewWindow {
+export interface BulkRankCalendarWindow {
     all: BulkRankCalendarMetric;
     days: number;
     tone: BulkRankCalendarTone;
@@ -55,7 +56,7 @@ export interface BulkRankCalendarOverviewCell {
     rooms: readonly BulkRankCalendarOverviewRoom[];
     shortestDaysAgo: number | null;
     stayDate: string;
-    windows: readonly BulkRankCalendarOverviewWindow[];
+    windows: readonly BulkRankCalendarWindow[];
 }
 
 type CurveSegment = "all" | "transient";
@@ -174,20 +175,46 @@ export function buildBulkRankCalendarOverviewCells(options: {
             rooms,
             shortestDaysAgo: elapsedDays.length === 0 ? null : Math.min(...elapsedDays),
             stayDate,
-            windows: BULK_RANK_CALENDAR_OVERVIEW_WINDOWS.map((days) => {
-                const fromDate = shiftCompactDate(asOfDate, -days);
-                const readMetric = (segment: CurveSegment): BulkRankCalendarMetric => fromDate === null
-                    ? { average: null, growth: null }
-                    : {
-                        average: averageSameWeekdayGrowth(curves, stayDate, fromDate, asOfDate, segment),
-                        growth: readGrowth(curves, stayDate, fromDate, asOfDate, segment)
-                    };
-                const transient = readMetric("transient");
-                return { all: readMetric("all"), days, tone: resolveTone(transient), transient };
-            })
+            windows: buildWindows(curves, stayDate, asOfDate, BULK_RANK_CALENDAR_OVERVIEW_WINDOWS)
         });
     }
     return cells;
+}
+
+/** Fixed-period changes for one room group, independent of whether an adjustment exists. */
+export function buildBulkRankCalendarRoomWindows(options: {
+    asOfDate: string;
+    records: readonly BookingCurveRawSourceRecord[];
+    roomGroupId: string;
+    stayDates: readonly string[];
+}): Map<string, readonly BulkRankCalendarWindow[]> {
+    const asOfDate = toCompactDateKey(options.asOfDate);
+    const curves = buildCurves(options.records, options.roomGroupId);
+    return new Map(options.stayDates.flatMap((value) => {
+        const stayDate = toCompactDateKey(value);
+        return asOfDate === null || stayDate === null || stayDate < asOfDate
+            ? []
+            : [[stayDate, buildWindows(curves, stayDate, asOfDate, BULK_RANK_CALENDAR_ROOM_WINDOWS)] as const];
+    }));
+}
+
+function buildWindows(
+    curves: ReadonlyMap<string, ReadonlyMap<string, CurveValues>>,
+    stayDate: string,
+    asOfDate: string,
+    periods: readonly number[]
+): BulkRankCalendarWindow[] {
+    return periods.map((days) => {
+        const fromDate = shiftCompactDate(asOfDate, -days);
+        const readMetric = (segment: CurveSegment): BulkRankCalendarMetric => fromDate === null
+            ? { average: null, growth: null }
+            : {
+                average: averageSameWeekdayGrowth(curves, stayDate, fromDate, asOfDate, segment),
+                growth: readGrowth(curves, stayDate, fromDate, asOfDate, segment)
+            };
+        const transient = readMetric("transient");
+        return { all: readMetric("all"), days, tone: resolveTone(transient), transient };
+    });
 }
 
 function averageSameWeekdayGrowth(

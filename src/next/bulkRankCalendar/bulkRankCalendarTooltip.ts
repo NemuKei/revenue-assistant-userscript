@@ -5,7 +5,8 @@ import {
     BULK_RANK_CALENDAR_AVERAGE_WEEKS,
     type BulkRankCalendarCell,
     type BulkRankCalendarMetric,
-    type BulkRankCalendarOverviewCell
+    type BulkRankCalendarOverviewCell,
+    type BulkRankCalendarWindow
 } from "./bulkRankCalendarModel";
 
 export const BULK_RANK_CALENDAR_TOOLTIP_ATTRIBUTE = "data-ra-next-bulk-rank-calendar-tooltip";
@@ -15,8 +16,18 @@ const MISSING_VALUE = "−";
 const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 
 export type BulkRankCalendarTooltipContent =
-    | { cell: BulkRankCalendarCell; curvesReady: boolean; kind: "cell" }
-    | { heading: string; kind: "message"; message: string }
+    | {
+        cell: BulkRankCalendarCell;
+        curvesReady: boolean;
+        kind: "cell";
+        windows: readonly BulkRankCalendarWindow[];
+    }
+    | {
+        heading: string;
+        kind: "message";
+        message: string;
+        windows?: readonly BulkRankCalendarWindow[];
+    }
     | {
         cell: BulkRankCalendarOverviewCell;
         curvesReady: boolean;
@@ -183,7 +194,11 @@ function createContent(
     if (content.kind === "message") {
         return [
             element("header", "", element("date", content.heading)),
-            element("message", content.message)
+            element("message", content.message),
+            ...(content.windows === undefined ? [] : [
+                ...createWindowSections(element, "個人予約の増減（室） / 同曜日平均", content.windows),
+                createAverageNote(element)
+            ])
         ];
     }
     if (content.kind === "overview") {
@@ -205,11 +220,22 @@ function createContent(
         element("rank-name", cell.afterRankName ?? MISSING_VALUE),
         element("adjusted-on", formatMonthDay(cell.reflectedDate))
     );
-    if (cell.daysAgo === 0) {
-        return [header, rank, element("message", "今日の調整のため、伸びはまだ比較できません")];
-    }
     if (!content.curvesReady) {
         return [header, rank, element("message", "予約の伸びを読み込んでいます")];
+    }
+    const windowSections = createWindowSections(
+        element,
+        "個人予約の増減（室） / 同曜日平均",
+        content.windows
+    );
+    if (cell.daysAgo === 0) {
+        return [
+            header,
+            rank,
+            element("message", "今日の調整のため、調整後の伸びはまだ比較できません"),
+            ...windowSections,
+            createAverageNote(element)
+        ];
     }
     const verdict = element("verdict", formatBulkRankCalendarVerdict(cell.transient));
     verdict.setAttribute("data-tone", cell.tone);
@@ -239,7 +265,7 @@ function createContent(
         element(
             "comparison",
             "",
-            element("caption", "個人予約の伸び（室）"),
+            element("caption", "調整後の個人予約の伸び（室）"),
             createBarRow("growth", "調整後", cell.transient.growth),
             createBarRow("average", "同曜日平均", cell.transient.average?.value ?? null),
             verdict
@@ -252,14 +278,55 @@ function createContent(
                 formatBulkRankCalendarRooms(cell.all.average?.value ?? null, 1)
             }）`)
         ),
-        element("note", cell.transient.average === null
-            ? `平均は直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週・同じ残り日数で計算`
-            : `直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週の${cell.transient.average.sampleCount}日分を同じ残り日数で平均`)
+        ...windowSections,
+        createAverageNote(element)
     ];
 }
 
+type ElementFactory = (part: string, text?: string, ...children: Element[]) => HTMLElement;
+
+function createWindowSections(
+    element: ElementFactory,
+    caption: string,
+    windows: readonly BulkRankCalendarWindow[]
+): HTMLElement[] {
+    return [
+        element(
+            "comparison",
+            "",
+            element("caption", caption),
+            ...windows.map((window) => {
+                const verdict = element("verdict", formatShortVerdict(window.transient));
+                verdict.setAttribute("data-tone", window.tone);
+                return element(
+                    "window",
+                    "",
+                    element("label", `${window.days}日前`),
+                    element("value", formatBulkRankCalendarRooms(window.transient.growth, 0)),
+                    element("average", `平均 ${
+                        formatBulkRankCalendarRooms(window.transient.average?.value ?? null, 1)
+                    }`),
+                    verdict
+                );
+            })
+        ),
+        element(
+            "group",
+            "",
+            element("label", "団体込み"),
+            element("value", windows.map((window) => (
+                `${window.days}日 ${formatBulkRankCalendarRooms(window.all.growth, 0)}`
+            )).join("　"))
+        )
+    ];
+}
+
+function createAverageNote(element: ElementFactory): HTMLElement {
+    return element("note", `平均は直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週・同じ残り日数で計算`);
+}
+
 function createOverviewContent(
-    element: (part: string, text?: string, ...children: Element[]) => HTMLElement,
+    element: ElementFactory,
     content: Extract<BulkRankCalendarTooltipContent, { kind: "overview" }>
 ): HTMLElement[] {
     const { cell } = content;
@@ -296,34 +363,8 @@ function createOverviewContent(
     }
     return [
         ...nodes,
-        element(
-            "comparison",
-            "",
-            element("caption", "全部屋の個人予約の伸び（室） / 同曜日平均"),
-            ...cell.windows.map((window) => {
-                const verdict = element("verdict", formatShortVerdict(window.transient));
-                verdict.setAttribute("data-tone", window.tone);
-                return element(
-                    "window",
-                    "",
-                    element("label", `${window.days}日間`),
-                    element("value", formatBulkRankCalendarRooms(window.transient.growth, 0)),
-                    element("average", `平均 ${
-                        formatBulkRankCalendarRooms(window.transient.average?.value ?? null, 1)
-                    }`),
-                    verdict
-                );
-            })
-        ),
-        element(
-            "group",
-            "",
-            element("label", "団体込み"),
-            element("value", cell.windows.map((window) => (
-                `${window.days}日 ${formatBulkRankCalendarRooms(window.all.growth, 0)}`
-            )).join("　"))
-        ),
-        element("note", `平均は直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週・同じ残り日数で計算`)
+        ...createWindowSections(element, "全部屋の個人予約の増減（室） / 同曜日平均", cell.windows),
+        createAverageNote(element)
     ];
 }
 
@@ -406,7 +447,7 @@ ${part("room")} { display: grid; grid-template-columns: minmax(0, 1fr) auto 34px
 ${part("room")} > [data-part="label"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ${part("room")} > [data-part="value"] { color: #3c5166; font-variant-numeric: tabular-nums; }
 ${part("rank-name")}[data-different] { background: #fbe3e1; color: #8c1d18; }
-${part("window")} { display: grid; grid-template-columns: 40px 40px minmax(0, 1fr) 76px; align-items: center; gap: 6px; min-height: 30px; }
+${part("window")} { display: grid; grid-template-columns: 40px 40px minmax(0, 1fr) 76px; align-items: center; gap: 6px; min-height: 27px; }
 ${part("window")} > [data-part="value"] { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 ${part("window")} > [data-part="average"] { color: #3c5166; font-variant-numeric: tabular-nums; white-space: nowrap; }
 ${part("window")} > [data-part="verdict"] { margin: 0; box-sizing: border-box; padding: 2px 4px; font-size: 12px; white-space: nowrap; }

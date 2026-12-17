@@ -2,7 +2,8 @@ import type {
     BulkRankCalendarCell,
     BulkRankCalendarMetric,
     BulkRankCalendarOverviewCell,
-    BulkRankCalendarTone
+    BulkRankCalendarTone,
+    BulkRankCalendarWindow
 } from "./bulkRankCalendarModel";
 import { BULK_RANK_CALENDAR_AVERAGE_WEEKS } from "./bulkRankCalendarModel";
 import type { BulkRankCalendarDomSnapshot } from "./bulkRankCalendarDom";
@@ -50,25 +51,30 @@ export type BulkRankCalendarMissingReason =
 
 export function formatBulkRankCalendarBadge(
     cell: BulkRankCalendarCell,
-    curvesReady: boolean
+    curvesReady: boolean,
+    windows: readonly BulkRankCalendarWindow[]
 ): BulkRankCalendarBadge {
-    const tooltip: BulkRankCalendarTooltipContent = { cell, curvesReady, kind: "cell" };
+    const tooltip: BulkRankCalendarTooltipContent = { cell, curvesReady, kind: "cell", windows };
     const transition = `${cell.beforeRankName ?? MISSING_VALUE}→${cell.afterRankName ?? MISSING_VALUE}`;
     const elapsed = cell.daysAgo === 0 ? "今日" : `${cell.daysAgo}日前`;
     const heading = `前回調整: ${elapsed}（${formatMonthDay(cell.reflectedDate)}、ランク ${transition}）`;
     const usesCompactDays = cell.daysAgo >= 100 || (cell.afterRankName?.length ?? 0) > 2;
     const days = cell.daysAgo > 0 && usesCompactDays ? `${cell.daysAgo}日` : elapsed;
-    if (cell.daysAgo === 0) {
-        return {
-            detail: `${heading}\n今日の調整のため、伸びはまだ比較できません`,
-            parts: createRoomParts(days, MISSING_VALUE, "neutral"),
-            tooltip
-        };
-    }
     if (!curvesReady) {
         return {
             detail: `${heading}\n${formatMissingReason("curve-loading")}`,
-            parts: createRoomParts(days, "…", "neutral"),
+            parts: createRoomParts(days, cell.daysAgo === 0 ? MISSING_VALUE : "…", "neutral"),
+            tooltip
+        };
+    }
+    if (cell.daysAgo === 0) {
+        return {
+            detail: [
+                heading,
+                "今日の調整のため、調整後の伸びはまだ比較できません",
+                ...formatWindowDetails(windows)
+            ].join("\n"),
+            parts: createRoomParts(days, MISSING_VALUE, "neutral"),
             tooltip
         };
     }
@@ -80,6 +86,7 @@ export function formatBulkRankCalendarBadge(
             heading,
             `個人の伸び: ${formatMetricDetail(cell.transient)}`,
             `団体込みの伸び: ${formatMetricDetail(cell.all)}`,
+            ...formatWindowDetails(windows),
             `同曜日平均は直近${BULK_RANK_CALENDAR_AVERAGE_WEEKS}週の同じ残り日数の区間`
         ].join("\n"),
         parts: createRoomParts(days, growth, cell.tone),
@@ -89,13 +96,20 @@ export function formatBulkRankCalendarBadge(
 
 export function formatMissingBulkRankCalendarBadge(
     stayDate: string,
-    reason: BulkRankCalendarMissingReason
+    reason: BulkRankCalendarMissingReason,
+    /** Null while the stored curves are still being read. */
+    windows: readonly BulkRankCalendarWindow[] | null
 ): BulkRankCalendarBadge {
-    const detail = formatMissingReason(reason);
+    const message = formatMissingReason(reason);
     return {
-        detail,
+        detail: [message, ...formatWindowDetails(windows ?? [])].join("\n"),
         parts: createRoomParts("", reason === "rank-loading" ? "…" : MISSING_VALUE, "neutral"),
-        tooltip: { heading: formatStayDate(stayDate), kind: "message", message: detail }
+        tooltip: {
+            heading: formatStayDate(stayDate),
+            kind: "message",
+            message,
+            ...(windows === null ? {} : { windows })
+        }
     };
 }
 
@@ -148,7 +162,7 @@ export function formatBulkRankCalendarOverviewBadge(
                 }`
             ))),
             ...(options.curvesReady
-                ? cell.windows.map((window) => `${window.days}日間の個人の伸び: ${formatMetricDetail(window.transient)}`)
+                ? formatWindowDetails(cell.windows)
                 : [formatMissingReason("curve-loading")])
         ].join("\n"),
         parts,
@@ -308,6 +322,10 @@ ${badge}[${BULK_RANK_CALENDAR_TOOLTIP_ACTIVE_ATTRIBUTE}] { box-shadow: inset 0 0
 [${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}] { position: absolute; top: 8px; left: 32px; color: #555; font-size: 10px; line-height: 16px; white-space: nowrap; cursor: help; }
 ${getBulkRankCalendarTooltipStyles()}`;
     documentHost.head.append(style);
+}
+
+function formatWindowDetails(windows: readonly BulkRankCalendarWindow[]): string[] {
+    return windows.map((window) => `${window.days}日前からの個人の増減: ${formatMetricDetail(window.transient)}`);
 }
 
 function formatMetricDetail(metric: BulkRankCalendarMetric): string {

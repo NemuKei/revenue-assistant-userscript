@@ -90,6 +90,26 @@ function verifyModel() {
         "another room group must not be used as a substitute"
     );
 
+    const roomWindows = modelApi.buildBulkRankCalendarRoomWindows({
+        asOfDate: "20261217",
+        records: [
+            record("20261220", { 20261117: [2, 2], 20261210: [9, 9], 20261216: [17, 14], 20261217: [18, 15] }),
+            ...Array.from({ length: 12 }, (_, index) => record(shift("20261220", -7 * (index + 1)), {
+                [shift("20261216", -7 * (index + 1))]: [5, 5],
+                [shift("20261217", -7 * (index + 1))]: [8, 8]
+            }))
+        ],
+        roomGroupId: "room-a",
+        stayDates: ["20261216", "20261220"]
+    });
+    assert.deepEqual([...roomWindows.keys()], ["20261220"]);
+    assert.deepEqual(roomWindows.get("20261220").map((window) => [window.days, window.transient.growth]), [
+        [1, 1], [7, 9], [30, 16]
+    ]);
+    assert.deepEqual(roomWindows.get("20261220")[0].transient.average, { sampleCount: 12, value: 3 });
+    assert.equal(roomWindows.get("20261220")[0].tone, "weaker");
+    assert.equal(roomWindows.get("20261220")[1].transient.average, null);
+
     const latest = build([own], [
         event("20261220", "20261214", "2026-12-14T01:00:00.000Z"),
         event("20261220", "20261211", "2026-12-11T01:00:00.000Z"),
@@ -174,7 +194,20 @@ function verifyFormatting() {
         tone: "stronger",
         transient: { average: { sampleCount: 12, value: -0.3 }, growth: 8 }
     };
-    const badge = viewApi.formatBulkRankCalendarBadge(cell, true);
+    const windows = [1, 7, 30].map((days) => ({
+        all: { average: null, growth: days },
+        days,
+        tone: "neutral",
+        transient: { average: { sampleCount: 12, value: 1.5 }, growth: days }
+    }));
+    const badge = viewApi.formatBulkRankCalendarBadge(cell, true, windows);
+    assert.match(badge.detail, /1日前からの個人の増減: \+1室 \/ 同曜日平均 \+1\.5室（12件）/u);
+    assert.match(badge.detail, /30日前からの個人の増減: \+30室/u);
+    assert.match(
+        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", windows).detail,
+        /7日前からの個人の増減: \+7室/u,
+        "recent changes must stay available without an adjustment event"
+    );
     const readPart = (value, name) => value.parts.find((part) => part.name === name)?.text;
     assert.equal(readPart(badge, "days"), "6日前");
     assert.equal(readPart(badge, "growth"), "+8/0", "rounded zero must not keep a sign");
@@ -191,11 +224,11 @@ function verifyFormatting() {
     assert.equal(verdict(4, null), "平均を出せる件数がありません");
     assert.equal(verdict(null, 4), "伸びのデータが未取得です");
     assert.equal(tooltipApi.formatStayDate("20261220"), "12/20（日）");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true), "days"), "112日");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true), "days"), "今日");
-    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge(cell, false), "growth"), "…");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true, windows), "days"), "112日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true, windows), "days"), "今日");
+    assert.equal(readPart(viewApi.formatBulkRankCalendarBadge(cell, false, []), "growth"), "…");
     assert.doesNotMatch(
-        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event").detail,
+        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event", null).detail,
         /調整なし/u,
         "a missing event must not be claimed as no adjustment"
     );
@@ -367,7 +400,7 @@ async function verifyOverview(page) {
     const tooltip = page.locator("[data-ra-next-bulk-rank-calendar-tooltip]");
     await page.locator('#sales-settings-calendar a:has([data-part="alert"])').hover();
     const text = await tooltip.innerText();
-    for (const expected of ["12/20（日）", "最短 6日前に調整", "Room A", "Room B", "7日間", "+4", "平均 +6.0", "2.0室少ない", "30日間", "6.0室多い"]) {
+    for (const expected of ["12/20（日）", "最短 6日前に調整", "Room A", "Room B", "7日前", "+4", "平均 +6.0", "2.0室少ない", "30日前", "6.0室多い"]) {
         assert.equal(text.includes(expected), true, `overview tooltip must include ${expected}`);
     }
     if (process.env.BULK_RANK_OVERVIEW_SCREENSHOT !== undefined) {
@@ -450,7 +483,7 @@ async function verifyTooltip(page) {
     await cell.hover();
     assert.equal(await tooltip.isVisible(), true, "the tooltip must open without a native title delay");
     const text = await tooltip.innerText();
-    for (const expected of ["12/20（日）", "6日前に調整", "12/11", "+8", "+4.0", "平均より4.0室多い", "12日分"]) {
+    for (const expected of ["12/20（日）", "6日前に調整", "12/11", "+8", "+4.0", "平均より4.0室多い", "1日前", "+2", "7日前", "+7", "30日前", "+12"]) {
         assert.equal(text.includes(expected), true, `tooltip must include ${expected}`);
     }
     const wide = await readGeometry();
@@ -473,6 +506,10 @@ async function verifyTooltip(page) {
     ).textContent.includes("平均より4.0室多い"));
     await page.keyboard.press("Escape");
     assert.equal(await tooltip.isVisible(), false);
+    await page.locator('#sales-settings-calendar a:has([data-testid="line-clamp"])').nth(4).hover();
+    const missingText = await tooltip.innerText();
+    assert.match(missingText, /調整履歴がありません/u);
+    assert.match(missingText, /1日前/u, "recent changes must also appear on dates without an adjustment");
 
     await page.locator("[data-ra-next-bulk-rank-calendar-legend]").hover();
     assert.match(await tooltip.innerText(), /白枠の見方/u);
@@ -617,7 +654,10 @@ function installFixture() {
                         return [{
                             response: {
                                 booking_curve: [
+                                    point(shiftKey("20261117", offset), offset === 0 ? 6 : 8),
+                                    point(shiftKey("20261210", offset), offset === 0 ? 11 : 9),
                                     point(shiftKey("20261211", offset), 10),
+                                    point(shiftKey("20261216", offset), offset === 0 ? 16 : 13),
                                     point(shiftKey(asOfDate, offset), offset === 0 ? currentRooms : 14)
                                 ],
                                 stay_date: stayDate

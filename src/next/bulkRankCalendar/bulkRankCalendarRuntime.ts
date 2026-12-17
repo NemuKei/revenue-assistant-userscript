@@ -21,6 +21,7 @@ import {
 import {
     buildBulkRankCalendarCells,
     buildBulkRankCalendarOverviewCells,
+    buildBulkRankCalendarRoomWindows,
     buildBulkRankCalendarSourceStayDates
 } from "./bulkRankCalendarModel";
 import { createBulkRankCalendarTooltipController } from "./bulkRankCalendarTooltip";
@@ -143,22 +144,31 @@ export function startBulkRankCalendarRuntime(
         currentTarget: BulkRankCalendarTarget,
         stayDates: readonly string[]
     ): Map<string, BulkRankCalendarBadge> {
+        const records = Array.from(currentTarget.records.values());
         const cells = buildBulkRankCalendarCells({
             asOfDate: context.asOfDate,
             events: summary.adjustmentEvents,
-            records: Array.from(currentTarget.records.values()),
+            records,
+            roomGroupId,
+            stayDates
+        });
+        const windowsByStayDate = buildBulkRankCalendarRoomWindows({
+            asOfDate: context.asOfDate,
+            records,
             roomGroupId,
             stayDates
         });
         const visibleStayDates = new Set(context.visibleStayDates);
         return new Map(stayDates.map((stayDate) => {
             const cell = cells.get(stayDate);
+            const windows = windowsByStayDate.get(stayDate) ?? [];
             return [stayDate, cell === undefined
-                ? formatMissingBulkRankCalendarBadge(stayDate, resolveMissingReason(
-                    summary.rankStatus,
-                    visibleStayDates.has(stayDate)
-                ))
-                : formatBulkRankCalendarBadge(cell, currentTarget.ready)];
+                ? formatMissingBulkRankCalendarBadge(
+                    stayDate,
+                    resolveMissingReason(summary.rankStatus, visibleStayDates.has(stayDate)),
+                    currentTarget.ready ? windows : null
+                )
+                : formatBulkRankCalendarBadge(cell, currentTarget.ready, windows)];
         }));
     }
 
