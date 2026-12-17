@@ -1,6 +1,17 @@
 import type { BulkRankCalendarCell, BulkRankCalendarMetric, BulkRankCalendarTone } from "./bulkRankCalendarModel";
 import { BULK_RANK_CALENDAR_AVERAGE_WEEKS } from "./bulkRankCalendarModel";
 import type { BulkRankCalendarDomSnapshot } from "./bulkRankCalendarDom";
+import {
+    BULK_RANK_CALENDAR_TOOLTIP_ACTIVE_ATTRIBUTE,
+    BULK_RANK_CALENDAR_TOOLTIP_ATTRIBUTE,
+    ensureBulkRankCalendarTooltip,
+    formatBulkRankCalendarRooms,
+    formatMonthDay,
+    formatStayDate,
+    getBulkRankCalendarTooltipStyles,
+    setBulkRankCalendarTooltipContent,
+    type BulkRankCalendarTooltipContent
+} from "./bulkRankCalendarTooltip";
 
 export const BULK_RANK_CALENDAR_ATTRIBUTE = "data-ra-next-bulk-rank-calendar";
 export const BULK_RANK_CALENDAR_BADGE_ATTRIBUTE = "data-ra-next-bulk-rank-calendar-badge";
@@ -14,6 +25,7 @@ export interface BulkRankCalendarBadge {
     detail: string;
     growth: string;
     tone: BulkRankCalendarTone;
+    tooltip: BulkRankCalendarTooltipContent;
 }
 
 export type BulkRankCalendarMissingReason =
@@ -27,17 +39,17 @@ export function formatBulkRankCalendarBadge(
     cell: BulkRankCalendarCell,
     curvesReady: boolean
 ): BulkRankCalendarBadge {
-    const reflectedDate = `${Number(cell.reflectedDate.slice(4, 6))}/${Number(cell.reflectedDate.slice(6, 8))}`;
+    const tooltip: BulkRankCalendarTooltipContent = { cell, curvesReady, kind: "cell" };
     const transition = `${cell.beforeRankName ?? MISSING_VALUE}→${cell.afterRankName ?? MISSING_VALUE}`;
     const elapsed = cell.daysAgo === 0 ? "今日" : `${cell.daysAgo}日前`;
-    const heading = `前回調整: ${elapsed}（${reflectedDate}、ランク ${transition}）`;
+    const heading = `前回調整: ${elapsed}（${formatMonthDay(cell.reflectedDate)}、ランク ${transition}）`;
     const usesCompactDays = cell.daysAgo >= 100 || (cell.afterRankName?.length ?? 0) > 2;
     const days = cell.daysAgo > 0 && usesCompactDays ? `${cell.daysAgo}日` : elapsed;
     if (cell.daysAgo === 0) {
-        return { days, detail: `${heading}\n今日の調整のため、伸びはまだ比較できません`, growth: MISSING_VALUE, tone: "neutral" };
+        return { days, detail: `${heading}\n今日の調整のため、伸びはまだ比較できません`, growth: MISSING_VALUE, tone: "neutral", tooltip };
     }
     if (!curvesReady) {
-        return { days, detail: `${heading}\n${formatMissingReason("curve-loading")}`, growth: "…", tone: "neutral" };
+        return { days, detail: `${heading}\n${formatMissingReason("curve-loading")}`, growth: "…", tone: "neutral", tooltip };
     }
     return {
         days,
@@ -49,19 +61,23 @@ export function formatBulkRankCalendarBadge(
         ].join("\n"),
         growth: cell.transient.growth === null && cell.transient.average === null
             ? MISSING_VALUE
-            : `${formatSignedRooms(cell.transient.growth, 0)}/${formatSignedRooms(cell.transient.average?.value ?? null, 0)}`,
-        tone: cell.tone
+            : `${formatBulkRankCalendarRooms(cell.transient.growth, 0)}/${formatBulkRankCalendarRooms(cell.transient.average?.value ?? null, 0)}`,
+        tone: cell.tone,
+        tooltip
     };
 }
 
 export function formatMissingBulkRankCalendarBadge(
+    stayDate: string,
     reason: BulkRankCalendarMissingReason
 ): BulkRankCalendarBadge {
+    const detail = formatMissingReason(reason);
     return {
         days: "",
-        detail: formatMissingReason(reason),
+        detail,
         growth: reason === "rank-loading" ? "…" : MISSING_VALUE,
-        tone: "neutral"
+        tone: "neutral",
+        tooltip: { heading: formatStayDate(stayDate), kind: "message", message: detail }
     };
 }
 
@@ -74,6 +90,7 @@ export function renderBulkRankCalendar(
     setAttribute(dom.calendar, BULK_RANK_CALENDAR_ATTRIBUTE, "");
     setAttribute(dom.pane, BULK_RANK_CALENDAR_PANE_ATTRIBUTE, "");
     ensureLegend(dom.pane);
+    ensureBulkRankCalendarTooltip(documentHost);
     const activeAnchors = new Set<Element>();
     for (const cell of dom.cells) {
         const badge = badges.get(cell.stayDate);
@@ -93,6 +110,7 @@ export function removeBulkRankCalendarArtifacts(documentHost: Document): void {
     for (const element of documentHost.querySelectorAll([
         `[${BULK_RANK_CALENDAR_BADGE_ATTRIBUTE}]`,
         `[${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}]`,
+        `[${BULK_RANK_CALENDAR_TOOLTIP_ATTRIBUTE}]`,
         `[${BULK_RANK_CALENDAR_STYLE_ATTRIBUTE}]`
     ].join(", "))) {
         element.remove();
@@ -104,13 +122,15 @@ export function removeBulkRankCalendarArtifacts(documentHost: Document): void {
 
 function renderBadge(anchor: HTMLElement, badge: BulkRankCalendarBadge): void {
     const existing = anchor.querySelector<HTMLElement>(`:scope > [${BULK_RANK_CALENDAR_BADGE_ATTRIBUTE}]`);
+    const accessibleLabel = badge.detail.replaceAll("\n", "、");
     if (
         existing !== null
-        && existing.title === badge.detail
+        && existing.getAttribute("aria-label") === accessibleLabel
         && existing.getAttribute("data-tone") === badge.tone
         && existing.children[0]?.textContent === badge.days
         && existing.children[1]?.textContent === badge.growth
     ) {
+        setBulkRankCalendarTooltipContent(existing, badge.tooltip);
         return;
     }
     const documentHost = anchor.ownerDocument;
@@ -118,8 +138,8 @@ function renderBadge(anchor: HTMLElement, badge: BulkRankCalendarBadge): void {
     element.setAttribute(BULK_RANK_CALENDAR_BADGE_ATTRIBUTE, "");
     element.setAttribute("data-tone", badge.tone);
     element.setAttribute("role", "img");
-    element.setAttribute("aria-label", badge.detail.replaceAll("\n", "、"));
-    element.title = badge.detail;
+    element.setAttribute("aria-label", accessibleLabel);
+    setBulkRankCalendarTooltipContent(element, badge.tooltip);
     const days = documentHost.createElement("span");
     days.setAttribute("data-part", "days");
     days.textContent = badge.days;
@@ -141,7 +161,11 @@ function ensureLegend(pane: HTMLElement): void {
     const legend = pane.ownerDocument.createElement("span");
     legend.setAttribute(BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE, "");
     legend.textContent = "白枠: 調整後の伸び/同曜日平均";
-    legend.title = "前回調整からの個人予約の伸びと、同じ曜日・同じ残り日数の区間の平均です。青は平均より強い、橙は平均より弱い状態です。";
+    setBulkRankCalendarTooltipContent(legend, {
+        heading: "白枠の見方",
+        kind: "message",
+        message: "左は前回調整からの個人予約の伸び、右は同じ曜日・同じ残り日数の期間の平均です。青は平均より1室以上多く、橙は1室以上少ない日です。"
+    });
     pane.append(legend);
 }
 
@@ -163,29 +187,19 @@ ${badge} > [data-part="days"] { position: absolute; bottom: 15px; left: 3px; col
 ${badge} > [data-part="growth"] { position: absolute; right: 2px; bottom: 1px; left: 2px; overflow: hidden; border-radius: 3px; background: #fff; color: #444; font-size: 10px; font-weight: 700; line-height: 12px; text-align: center; }
 ${badge}[data-tone="stronger"] > [data-part="growth"] { color: #0c447c; }
 ${badge}[data-tone="weaker"] > [data-part="growth"] { color: #8a3b12; }
+${badge}[${BULK_RANK_CALENDAR_TOOLTIP_ACTIVE_ATTRIBUTE}] { box-shadow: inset 0 0 0 2px #1d5f9f; }
 [${BULK_RANK_CALENDAR_PANE_ATTRIBUTE}] { position: relative; }
-[${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}] { position: absolute; top: 8px; left: 32px; color: #555; font-size: 10px; line-height: 16px; white-space: nowrap; }
-`;
+[${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}] { position: absolute; top: 8px; left: 32px; color: #555; font-size: 10px; line-height: 16px; white-space: nowrap; cursor: help; }
+${getBulkRankCalendarTooltipStyles()}`;
     documentHost.head.append(style);
 }
 
 function formatMetricDetail(metric: BulkRankCalendarMetric): string {
-    const growth = metric.growth === null ? "データ未取得" : `${formatSignedRooms(metric.growth, 0)}室`;
+    const growth = metric.growth === null ? "データ未取得" : `${formatBulkRankCalendarRooms(metric.growth, 0)}室`;
     const average = metric.average === null
         ? "件数不足"
-        : `${formatSignedRooms(metric.average.value, 1)}室（${metric.average.sampleCount}件）`;
+        : `${formatBulkRankCalendarRooms(metric.average.value, 1)}室（${metric.average.sampleCount}件）`;
     return `${growth} / 同曜日平均 ${average}`;
-}
-
-function formatSignedRooms(value: number | null, fractionDigits: number): string {
-    if (value === null) {
-        return MISSING_VALUE;
-    }
-    const text = Math.abs(value).toFixed(fractionDigits);
-    if (Number(text) === 0) {
-        return text;
-    }
-    return `${value > 0 ? "+" : "-"}${text}`;
 }
 
 function formatMissingReason(reason: BulkRankCalendarMissingReason): string {

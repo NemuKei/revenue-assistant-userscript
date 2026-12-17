@@ -68,6 +68,7 @@ const expectedSources = [
     "src/next/bulkRankCalendar/bulkRankCalendarDom.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarModel.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarRuntime.ts",
+    "src/next/bulkRankCalendar/bulkRankCalendarTooltip.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarView.ts",
     "src/next/entry.ts",
     "src/next/facilityContext.ts",

@@ -9,7 +9,8 @@ const NEXT_RUNTIME_OWNED_SELECTOR = [
     "[data-ra-next-price-trend-comparison-root]",
     "[data-ra-next-booking-curve-acquisition-root]",
     "[data-ra-next-monthly-progress-root]",
-    "[data-ra-next-bulk-rank-calendar-badge]"
+    "[data-ra-next-bulk-rank-calendar-badge]",
+    "[data-ra-next-bulk-rank-calendar-tooltip]"
 ].join(", ");
 
 type MutationTarget = Pick<Node, "parentElement"> & Partial<Pick<Element, "closest">>;

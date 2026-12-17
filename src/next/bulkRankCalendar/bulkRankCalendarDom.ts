@@ -1,6 +1,6 @@
 import { getUtcWeekday, toCompactDateKey } from "../../curveCore";
 
-const CALENDAR_ID = "sales-settings-calendar";
+export const BULK_RANK_CALENDAR_NATIVE_ID = "sales-settings-calendar";
 const CALENDAR_PANE_SELECTOR = '[data-testid="sales-settings-calendar-pane"]';
 const MONTH_SELECTOR = '[data-testid="price-ranks-bulk-update-modal-year-month-select-wrapper"]'
     + ' [data-testid="form-dropdown-button"]';
@@ -26,7 +26,7 @@ export interface BulkRankCalendarDomSnapshot {
 export function collectBulkRankCalendarDom(
     documentHost: Document
 ): BulkRankCalendarDomSnapshot | null {
-    const calendar = documentHost.getElementById(CALENDAR_ID);
+    const calendar = documentHost.getElementById(BULK_RANK_CALENDAR_NATIVE_ID);
     const pane = calendar?.closest<HTMLElement>(CALENDAR_PANE_SELECTOR) ?? null;
     if (calendar === null || pane === null) {
         return null;

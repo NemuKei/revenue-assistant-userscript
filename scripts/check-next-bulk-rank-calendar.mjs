@@ -7,6 +7,10 @@ import { chromium } from "playwright-core";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const tooltipApi = await importBundledTypeScript(
+    "../src/next/bulkRankCalendar/bulkRankCalendarTooltip.ts",
+    import.meta.url
+);
 const modelApi = await importBundledTypeScript(
     "../src/next/bulkRankCalendar/bulkRankCalendarModel.ts",
     import.meta.url
@@ -110,11 +114,21 @@ function verifyFormatting() {
     assert.match(badge.detail, /前回調整: 6日前（12\/11、ランク 11→10）/u);
     assert.match(badge.detail, /個人の伸び: \+8室 \/ 同曜日平均 -0\.3室（12件）/u);
     assert.match(badge.detail, /団体込みの伸び: \+8室 \/ 同曜日平均 \+3\.2室（12件）/u);
+    const verdict = (growth, value) => tooltipApi.formatBulkRankCalendarVerdict({
+        average: value === null ? null : { sampleCount: 12, value },
+        growth
+    });
+    assert.equal(verdict(8, 4), "平均より4.0室多い");
+    assert.equal(verdict(-2, 1.5), "平均より3.5室少ない");
+    assert.equal(verdict(4, 4.5), "平均並み（差は1室未満）");
+    assert.equal(verdict(4, null), "平均を出せる件数がありません");
+    assert.equal(verdict(null, 4), "伸びのデータが未取得です");
+    assert.equal(tooltipApi.formatStayDate("20261220"), "12/20（日）");
     assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 112 }, true).days, "112日");
     assert.equal(viewApi.formatBulkRankCalendarBadge({ ...cell, daysAgo: 0 }, true).days, "今日");
     assert.equal(viewApi.formatBulkRankCalendarBadge(cell, false).growth, "…");
     assert.doesNotMatch(
-        viewApi.formatMissingBulkRankCalendarBadge("no-event").detail,
+        viewApi.formatMissingBulkRankCalendarBadge("20261220", "no-event").detail,
         /調整なし/u,
         "a missing event must not be claimed as no adjustment"
     );
@@ -152,7 +166,7 @@ async function verifyRuntime() {
             const badge = anchor?.querySelector("[data-ra-next-bulk-rank-calendar-badge]");
             return badge === null || badge === undefined
                 ? null
-                : { detail: badge.title, parts: Array.from(badge.children, (part) => part.textContent), tone: badge.dataset.tone };
+                : { parts: Array.from(badge.children, (part) => part.textContent), tone: badge.dataset.tone };
         }, day);
         const waitForBadge = (day, text) => page.waitForFunction(([expected, value]) => (
             Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
@@ -203,13 +217,15 @@ async function verifyRuntime() {
             "the overlay must keep the native date action"
         );
 
+        await verifyTooltip(page);
+
         await page.evaluate(() => globalThis.fixture.store("20261220", 20));
         await waitForBadge(20, "+10/+4");
 
         await page.evaluate(() => globalThis.fixture.showMonth(2027, 3));
         await page.waitForFunction(() => globalThis.document.querySelector(
             "[data-ra-next-bulk-rank-calendar-badge]"
-        )?.title.includes("期間外"));
+        )?.getAttribute("aria-label").includes("期間外"));
         assert.equal(await page.locator(badgeSelector).count(), 31);
         await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
         await waitForBadge(20, "+10/+4");
@@ -217,7 +233,7 @@ async function verifyRuntime() {
         await page.evaluate(() => globalThis.fixture.setRankStatus("error"));
         await page.waitForFunction(() => Array.from(globalThis.document.querySelectorAll(
             "[data-ra-next-bulk-rank-calendar-badge]"
-        )).every((badge) => badge.title.includes("取得できませんでした")));
+        )).every((badge) => badge.getAttribute("aria-label").includes("取得できませんでした")));
         await page.evaluate(() => globalThis.fixture.setRankStatus("ready"));
         await waitForBadge(20, "+10/+4");
 
@@ -244,6 +260,66 @@ async function verifyRuntime() {
     } finally {
         await browser.close();
     }
+}
+
+async function verifyTooltip(page) {
+    const tooltip = page.locator("[data-ra-next-bulk-rank-calendar-tooltip]");
+    const cell = page.locator('#sales-settings-calendar a:has([data-testid="line-clamp"])').nth(3);
+    const readGeometry = () => page.evaluate(() => {
+        const rect = (selector) => {
+            const { bottom, left, right, top } = globalThis.document.querySelector(selector).getBoundingClientRect();
+            return { bottom, left, right, top };
+        };
+        return {
+            calendar: rect("#sales-settings-calendar"),
+            tooltip: rect("[data-ra-next-bulk-rank-calendar-tooltip]"),
+            viewport: [globalThis.innerWidth, globalThis.innerHeight]
+        };
+    });
+    const assertInsideViewport = ({ tooltip: box, viewport }) => {
+        assert.equal(box.left >= 0 && box.top >= 0 && box.right <= viewport[0] && box.bottom <= viewport[1], true);
+    };
+
+    assert.equal(await page.locator("[data-ra-next-bulk-rank-calendar-badge][title]").count(), 0);
+    await page.mouse.move(1200, 880);
+    assert.equal(await tooltip.isVisible(), false);
+    await cell.hover();
+    assert.equal(await tooltip.isVisible(), true, "the tooltip must open without a native title delay");
+    const text = await tooltip.innerText();
+    for (const expected of ["12/20（日）", "6日前に調整", "12/11", "+8", "+4.0", "平均より4.0室多い", "12日分"]) {
+        assert.equal(text.includes(expected), true, `tooltip must include ${expected}`);
+    }
+    const wide = await readGeometry();
+    assertInsideViewport(wide);
+    assert.equal(
+        wide.tooltip.left >= wide.calendar.right || wide.tooltip.right <= wide.calendar.left,
+        true,
+        "the tooltip must not cover neighbouring dates when side space exists"
+    );
+    if (process.env.BULK_RANK_CALENDAR_SCREENSHOT !== undefined) {
+        await page.screenshot({ path: process.env.BULK_RANK_CALENDAR_SCREENSHOT });
+    }
+    await page.evaluate(() => globalThis.fixture.store("20261220", 7));
+    await page.waitForFunction(() => globalThis.document.querySelector(
+        "[data-ra-next-bulk-rank-calendar-tooltip]"
+    ).textContent.includes("平均より7.0室少ない"));
+    await page.evaluate(() => globalThis.fixture.store("20261220", 18));
+    await page.waitForFunction(() => globalThis.document.querySelector(
+        "[data-ra-next-bulk-rank-calendar-tooltip]"
+    ).textContent.includes("平均より4.0室多い"));
+    await page.keyboard.press("Escape");
+    assert.equal(await tooltip.isVisible(), false);
+
+    await page.locator("[data-ra-next-bulk-rank-calendar-legend]").hover();
+    assert.match(await tooltip.innerText(), /白枠の見方/u);
+    await page.mouse.move(1200, 880);
+    assert.equal(await tooltip.isVisible(), false);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await cell.hover();
+    assertInsideViewport(await readGeometry());
+    await page.mouse.move(380, 840);
+    await page.setViewportSize({ width: 1280, height: 900 });
 }
 
 function buildFixtureHtml() {

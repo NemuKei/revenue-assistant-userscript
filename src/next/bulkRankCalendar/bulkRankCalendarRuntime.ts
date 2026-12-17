@@ -18,7 +18,10 @@ import {
     buildBulkRankCalendarSourceStayDates,
     type BulkRankCalendarCell
 } from "./bulkRankCalendarModel";
+import { createBulkRankCalendarTooltipController } from "./bulkRankCalendarTooltip";
 import {
+    BULK_RANK_CALENDAR_BADGE_ATTRIBUTE,
+    BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE,
     formatBulkRankCalendarBadge,
     formatMissingBulkRankCalendarBadge,
     removeBulkRankCalendarArtifacts,
@@ -53,6 +56,9 @@ export function startBulkRankCalendarRuntime(
     }
 ): BulkRankCalendarRuntimeHandle {
     const abortController = new AbortController();
+    const tooltip = createBulkRankCalendarTooltipController(documentHost, windowHost, {
+        triggerSelector: `:is([${BULK_RANK_CALENDAR_BADGE_ATTRIBUTE}], [${BULK_RANK_CALENDAR_LEGEND_ATTRIBUTE}])`
+    });
     let cells: ReadonlyMap<string, BulkRankCalendarCell> | null = null;
     let mounted = false;
     let reconcileTimer: number | null = null;
@@ -114,7 +120,7 @@ export function startBulkRankCalendarRuntime(
         for (const stayDate of stayDates) {
             const cell = cells.get(stayDate);
             badges.set(stayDate, cell === undefined
-                ? formatMissingBulkRankCalendarBadge(resolveMissingReason(
+                ? formatMissingBulkRankCalendarBadge(stayDate, resolveMissingReason(
                     summary.rankStatus,
                     visibleStayDates.has(stayDate)
                 ))
@@ -122,6 +128,7 @@ export function startBulkRankCalendarRuntime(
         }
         mounted = true;
         renderBulkRankCalendar(dom, badges);
+        tooltip.refresh();
     }
 
     function selectTarget(
@@ -211,6 +218,7 @@ export function startBulkRankCalendarRuntime(
         cells = null;
         if (mounted) {
             mounted = false;
+            tooltip.hide();
             removeBulkRankCalendarArtifacts(documentHost);
         }
     }
@@ -230,6 +238,7 @@ export function startBulkRankCalendarRuntime(
             }
         }
         clear();
+        tooltip.stop();
     }
 }
 
