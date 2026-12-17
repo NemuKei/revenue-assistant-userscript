@@ -35,7 +35,7 @@ assert.match(
 );
 assert.match(
     acquisitionRuntimeSource,
-    /surface\.kind === "calendar"[\s\S]*?calendarSummary\?\.setContext\(context\)[\s\S]*?ensureVisibleHotelCurrent\([\s\S]*?startBackground\(context\)/u,
+    /surface\.kind === "analyze"[\s\S]*?return;[\s\S]*?calendarSummary\?\.setContext\(context\)[\s\S]*?ensureVisibleHotelCurrent\([\s\S]*?startBackground\(context\)/u,
     "the verified visible calendar context must paint before visible hotel admission and background planning"
 );
 

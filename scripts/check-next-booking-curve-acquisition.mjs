@@ -57,8 +57,8 @@ assert.match(
 );
 assert.match(
     runtimeSource,
-    /if \(surface\.kind === "calendar"\) \{[\s\S]*calendarSummary\?\.setContext\(context\)[\s\S]*ensureVisibleHotelCurrent\([\s\S]*await options\.coordinator\.startBackground\(context\);[\s\S]*return;[\s\S]*setRuntimeState\("foreground-only"\);/u,
-    "Analyze route context discovery must not start the Top background planner"
+    /if \(surface\.kind === "analyze"\) \{[\s\S]*?setRuntimeState\("foreground-only"\);\s*return;\s*\}[\s\S]*void loadContext\([\s\S]*calendarSummary\?\.setContext\(context\)[\s\S]*ensureVisibleHotelCurrent\([\s\S]*await options\.coordinator\.startBackground\(context\);/u,
+    "Analyze must neither repeat the context reads owned by its data source nor start the Top planner"
 );
 assert.equal(
     runtimeModule.NEXT_BOOKING_CURVE_ACQUISITION_OBSERVED_ATTRIBUTES.includes("data-testid"),

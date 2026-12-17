@@ -155,6 +155,13 @@ export function startBookingCurveAcquisitionRuntime(
         options.calendarSummary?.clear();
         activeFingerprint = fingerprint;
         activeLoadController?.abort();
+        if (surface.kind === "analyze") {
+            // Analyze resolves and guards its own facility context before requesting any source.
+            activeLoadController = null;
+            generation += 1;
+            setRuntimeState("foreground-only");
+            return;
+        }
         const controller = new AbortController();
         activeLoadController = controller;
         const currentGeneration = ++generation;
@@ -178,31 +185,27 @@ export function startBookingCurveAcquisitionRuntime(
                 setRuntimeState("suspended-context-mismatch");
                 return;
             }
-            if (surface.kind === "calendar") {
-                options.calendarSummary?.setContext(context);
-                const prioritizeVisibleHotelCurrent = shouldPrioritizeNextVisibleHotelCurrent(
-                    lastCalendarContext,
-                    context
-                );
-                lastCalendarContext = context;
-                if (prioritizeVisibleHotelCurrent) {
-                    await options.coordinator.ensureVisibleHotelCurrent({
-                        context,
-                        signal: controller.signal
-                    });
-                    if (
-                        stopped
-                        || controller.signal.aborted
-                        || currentGeneration !== generation
-                        || activeFingerprint !== fingerprint
-                    ) {
-                        return;
-                    }
+            options.calendarSummary?.setContext(context);
+            const prioritizeVisibleHotelCurrent = shouldPrioritizeNextVisibleHotelCurrent(
+                lastCalendarContext,
+                context
+            );
+            lastCalendarContext = context;
+            if (prioritizeVisibleHotelCurrent) {
+                await options.coordinator.ensureVisibleHotelCurrent({
+                    context,
+                    signal: controller.signal
+                });
+                if (
+                    stopped
+                    || controller.signal.aborted
+                    || currentGeneration !== generation
+                    || activeFingerprint !== fingerprint
+                ) {
+                    return;
                 }
-                await options.coordinator.startBackground(context);
-                return;
             }
-            setRuntimeState("foreground-only");
+            await options.coordinator.startBackground(context);
         }).catch(() => {
             if (!controller.signal.aborted) {
                 options.calendarSummary?.clear();
