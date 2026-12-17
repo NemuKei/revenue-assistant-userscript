@@ -47,7 +47,8 @@ export type BulkRankCalendarMissingReason =
     | "no-event"
     | "outside-range"
     | "rank-error"
-    | "rank-loading";
+    | "rank-loading"
+    | "ranks-stale";
 
 export function formatBulkRankCalendarBadge(
     cell: BulkRankCalendarCell,
@@ -123,7 +124,7 @@ export function formatBulkRankCalendarOverviewBadge(
     }
 ): BulkRankCalendarBadge {
     const notice = options.ranksStale
-        ? "一括反映後の最新のランクと調整日は、ページを再読み込みすると表示します"
+        ? formatMissingReason("ranks-stale")
         : options.missingReason === null ? null : formatMissingReason(options.missingReason);
     const rankName = options.ranksStale ? null : cell.leadRankName;
     const shortestDaysAgo = options.ranksStale ? null : cell.shortestDaysAgo;
@@ -343,6 +344,7 @@ function formatMissingReason(reason: BulkRankCalendarMissingReason): string {
         case "outside-range": return "トップ画面に表示中の期間外のため、ランクと調整履歴がありません";
         case "rank-error": return "調整履歴を取得できませんでした";
         case "rank-loading": return "調整履歴を読み込んでいます";
+        case "ranks-stale": return "一括反映後の最新のランクと調整日は、ページを再読み込みすると表示します";
     }
 }
 

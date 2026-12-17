@@ -164,9 +164,10 @@ function buildFixtureBookingRecords(
             : scenario === "tail-pending"
                 ? "20260721"
                 : FIXTURE_AS_OF_DATE;
+        const lastObservedDate = stayDate < asOfDate ? stayDate : asOfDate;
         const buildCurve = (transientPattern: number, groupPattern: number) => (
-            [120, 90, 75, 60, 45, 30, 21, 14, 7, 0].flatMap((leadDays, pointIndex) => {
-                const observedDate = shiftCompactDate(stayDate, -leadDays);
+            [120, 90, 75, 60, 45, 30, 21, 14, 7, 0].flatMap((daysBeforeLast, pointIndex) => {
+                const observedDate = shiftCompactDate(lastObservedDate, -daysBeforeLast);
                 if (observedDate === null) {
                     return [];
                 }

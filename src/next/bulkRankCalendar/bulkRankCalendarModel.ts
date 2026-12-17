@@ -65,6 +65,11 @@ export interface BulkRankCalendarOverviewCell {
 type CurveSegment = "all" | "transient";
 type CurvePoints = ReadonlyMap<string, BookingCurveApiPoint>;
 
+const curvesByRecords = new WeakMap<readonly BookingCurveRawSourceRecord[], {
+    curves: ReadonlyMap<string, CurvePoints>;
+    roomGroupId: string | null;
+}>();
+
 /** Stay dates whose stored curves are needed for the cells and their same-weekday averages. */
 export function buildBulkRankCalendarSourceStayDates(stayDates: readonly string[]): string[] {
     const result = new Set<string>();
@@ -309,7 +314,12 @@ function selectLatestEvents(
 function buildCurves(
     records: readonly BookingCurveRawSourceRecord[],
     roomGroupId: string | null
-): Map<string, CurvePoints> {
+): ReadonlyMap<string, CurvePoints> {
+    // One selection derives both its adjustment cells and its recent changes from the same records.
+    const cached = curvesByRecords.get(records);
+    if (cached?.roomGroupId === roomGroupId) {
+        return cached.curves;
+    }
     const scope = roomGroupId === null ? "hotel" : "roomGroup";
     const curves = new Map<string, CurvePoints>();
     for (const record of records) {
@@ -322,6 +332,7 @@ function buildCurves(
             point
         ])));
     }
+    curvesByRecords.set(records, { curves, roomGroupId });
     return curves;
 }
 

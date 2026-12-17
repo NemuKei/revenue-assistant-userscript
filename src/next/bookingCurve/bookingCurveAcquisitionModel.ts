@@ -257,6 +257,7 @@ export function selectNextBookingCurveDueTasks(options: {
         .filter((item) => item.due !== null)
         .sort((left, right) => (
             (left.due?.rank ?? 0) - (right.due?.rank ?? 0)
+            || (left.task.scope === "hotel" ? 0 : 1) - (right.task.scope === "hotel" ? 0 : 1)
             || (right.due?.ageDays ?? 0) - (left.due?.ageDays ?? 0)
             || compareTaskOrder(left.task, right.task)
         ))
@@ -402,6 +403,14 @@ export function createNextBookingCurveSourceRecord(options: {
     const asOfDate = toCompactDateKey(options.asOfDate);
     if (asOfDate === null) {
         throw new Error("Next booking curve source as-of date is invalid");
+    }
+    if (options.task.sourceKey !== buildNextBookingCurveSourceKey({
+        facilityId: options.facilityId,
+        roomGroupId: options.task.roomGroupId,
+        scope: options.task.scope,
+        stayDate: options.task.stayDate
+    })) {
+        throw new Error("Next booking curve source belongs to another facility");
     }
     const previousRecord = options.previousRecord !== undefined
         && options.previousRecord.sourceKey === options.task.sourceKey

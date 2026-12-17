@@ -80,6 +80,7 @@ export function startBulkRankCalendarRuntime(
     let reconcileTimer: number | null = null;
     let refreshTimer: number | null = null;
     let stopped = false;
+    let summaryKey: string | null = null;
     let target: BulkRankCalendarTarget | null = null;
     const observer = new MutationObserver((records) => {
         if (shouldReconcileForDomMutations(records)) {
@@ -87,14 +88,20 @@ export function startBulkRankCalendarRuntime(
         }
     });
     const unsubscribeSummary = options.calendarSummary.subscribe(() => {
+        const summary = options.calendarSummary.getSnapshot();
+        const nextKey = `${summary.contextKey ?? ""}|${summary.rankStatus}`;
+        if (nextKey === summaryKey) {
+            // Calendar group updates share this feed but do not affect the dialog.
+            return;
+        }
+        summaryKey = nextKey;
         badges = null;
-        if (options.calendarSummary.getSnapshot().contextKey === null) {
+        if (summary.contextKey === null) {
             ranksStale = false;
         }
         scheduleReconcile();
     });
-    const unsubscribeStored = options.acquisition.subscribeStored?.(handleStoredSource)
-        ?? (() => undefined);
+    const unsubscribeStored = options.acquisition.subscribeStored(handleStoredSource);
 
     documentHost.addEventListener("change", scheduleReconcile, {
         capture: true,
@@ -167,12 +174,14 @@ export function startBulkRankCalendarRuntime(
         });
         const visibleStayDates = new Set(context.visibleStayDates);
         return new Map(stayDates.map((stayDate) => {
-            const cell = cells.get(stayDate);
+            const cell = ranksStale ? undefined : cells.get(stayDate);
             const windows = windowsByStayDate.get(stayDate) ?? [];
             return [stayDate, cell === undefined
                 ? formatMissingBulkRankCalendarBadge(
                     stayDate,
-                    resolveMissingReason(summary.rankStatus, visibleStayDates.has(stayDate)),
+                    ranksStale
+                        ? "ranks-stale"
+                        : resolveMissingReason(summary.rankStatus, visibleStayDates.has(stayDate)),
                     isCurveReady(currentTarget, stayDate) ? windows : null
                 )
                 : formatBulkRankCalendarBadge(cell, isCurveReady(currentTarget, stayDate), windows)];

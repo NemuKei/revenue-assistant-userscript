@@ -274,7 +274,7 @@ BCL-tuned first wave の定義:
 
 - 取得を開始できるのは、可視なcalendarまたは`/analyze/YYYY-MM-DD`、document visible、現在の`as_of_date`、`/api/v2/yad/info`とvisible headerのfacility label一致、`current_settings`で確認できたroom groupが揃う場合だけとする。
 - 初回bootstrapは、表示中stay dateのホテル全体と全room groupのcurrent source、およびホテル全体の直近型reference coreが各lead-time目盛りに必要とするsourceを対象にする。現在の360〜0日前目盛りでは`as_of_date - 90日`から最大`as_of_date + 360日`のうちcoreが返すtarget weekdayだけであり、任意の連続日prefetchではない。同じsourceは1 taskへdedupeする。
-- Top backgroundのcurrentは、日付ごとにhotel / roomを揃える順ではなく、可視stay dateのhotel currentを全日分先に開始し、その後にroom group currentへ進む。青い団体cueはhotel sourceだけで描画できるため、room currentを待たせない。referenceは従来どおり全currentの後ろとする。
+- Top backgroundのcurrentは、日付ごとにhotel / roomを揃える順ではなく、可視stay dateのhotel currentを全日分先に開始し、その後にroom group currentへ進む。この順序は未保存か、保存済みで本日分だけ不足しているかより優先し、未保存のroom sourceが多くてもhotel currentがsession上限から漏れないようにする。青い団体cueはhotel sourceだけで描画できるため、room currentを待たせない。referenceは従来どおり全currentの後ろとする。
 - 標準calendarの月送りで可視stay date fingerprintが変わった場合は、最新の可視範囲のhotel currentだけを`visible-current`のfinite foregroundへ入れる。1 contextの候補は有効な可視stay dateごとに最大1件で、Top bootstrap 800 / daily 200 counterを消費しない。room group current、recent / seasonal reference、画面外stay dateは追加せず、保存済みsourceを先に読み、due / Classic seed / Next store / pending dedupe後の不足分だけを取得する。
 - 標準の料金ランク一括反映dialogで選んだ部屋グループ / 月のcurrent source、または選択中Analyze stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
 - Analyzeのホテル全体referenceは`visible-reference`として全currentの後ろ、backgroundの前へ置く。room group referenceはそのcardを開いたときだけ`selected-reference`として不足分を追加し、未選択room分を初期queueへ入れない。直近型はcoreが必要とする同曜日source、季節型は前年同月と2年前同月のtarget weekdayだけを対象とし、全部屋タイプ分を初回bootstrapで一括取得しない。
@@ -296,7 +296,7 @@ BCL-tuned first wave の定義:
 
 - Next storeに同じsource keyの有効recordがない場合だけ、Classic IndexedDB `revenue-assistant-booking-curve-sources` / `booking-curve-raw-sources`の`facility-asof` indexをreadonlyで確認する。対象施設の新しいrecordから最大4,096件に限定し、database作成、version upgrade、全件materialize、Classic recordの更新・削除を行わない。
 - 採用できるのは`booking_curve_raw_source:v2`で、facility、stay date、scope、room group、endpoint、query、現在以前のas-of、cache keyが今回taskと一致する最新recordだけとする。sales、ADR、過去年値、未確認fieldはNext seedへ持ち込まず、`max_room_count`と`all` / `transient` / `group`の`this_year_room_sum`だけへ再compactする。不一致、破損、上限外はseedにせず、通常の不足sourceとして扱う。
-- Classic seedは一括copyせず、現在runtimeのcoverage判定と表示でmemory再利用する。当日分まで揃っていれば同じsourceのGETを省略する。後日tailまたは新しいreference tickが必要になったsourceだけAPIから取得し、Classic prefixを保持したNext recordとして既存storeへ保存する。Next recordが存在するsourceではClassicを混ぜず、Nextを優先する。
+- Classic seedは一括copyせず、現在runtimeのcoverage判定と表示でmemory再利用する。当日分まで揃っていれば同じsourceのGETを省略する。後日tailまたは新しいreference tickが必要になったsourceだけAPIから取得し、Classic prefixを保持したNext recordとして既存storeへ保存する。保存前に行う既存recordの再読込が失敗した場合は、未保存とみなさずstorage errorとして扱い、保存と旧recordの整理を行わない。Next recordが存在するsourceではClassicを混ぜず、Nextを優先する。
 - 宿泊日後に初めて取得されたClassic seedは、response内のstay-date pointを真の`0日前`とみなさない。stay-date pointを除いた過去prefixと、宿泊後に確認できたlandingだけを分離して使う。
 
 ### `0日前`と`ACT`の分離
@@ -313,8 +313,8 @@ BCL-tuned first wave の定義:
 - `/api/v4/booking_curve`のTop自動backgroundはrequest開始間隔50ms以上、同時実行数20以下とする。AnalyzeとTopの明示操作に必要なfinite foreground taskは35ms以上、同時実行数20以下とする。Revenue Assistant本体の標準requestはこのcountへ含めない。総request数はClassic seed、Next store、due判定、Top session上限で先に抑える。
 - foreground profileは、Analyzeの有限due taskと標準月送り後の可視hotel currentに限定する。foreground queueが空になった時点でbackgroundの50ms / 20へ戻す。429またはabort response前に開始済みとなる件数は最大20まで増え得るため、planned / started / aborted、最大同時数、HTTP / stop分類をprofile別に測る。rollbackは月送りの可視hotel foreground admissionを外してbackground-onlyへ戻せ、storage migrationや削除を行わない。
 - coverage 80%未満のTop bounded bootstrapは最大800 request / session、coverage 80%以上のTop daily deltaは最大200 request / sessionとする。Topの内部欠損補修はこの同じcounterの残枠だけを使い、通常due taskより後に置く。Analyze foregroundと月送り後の可視hotel currentはこのcounterを消費せず、pure plannerが生成するfinite due taskだけを開始する。月送りforegroundはroom group / reference / 画面外日を含めず、次のvisible-range context変更で古いqueued / in-flightをabortする。選択中currentはqueued taskだけをqueue先頭へ上げるが、active request、各profileの同時実行数、開始間隔を迂回しない。
-- HTTP 401はログイン確認、403は権限 / 施設確認、429はrate limitとしてqueueを即停止する。同一run内の自動retryは行わない。その他のrequest / validation / storage errorは記録して次taskへ進められるが、連続3 errorで停止する。
-- document hidden、calendar / Analyze以外へのroute変更、facility label不一致、facility / as-of変更、runtime停止では未完了requestをabortし、次の安全な可視contextで保存済みsourceから再計画する。
+- HTTP 401はログイン確認、403は権限 / 施設確認、429はrate limitとしてqueueを即停止する。同一run内の自動retryは行わない。標準calendarの月送りでforeground計画が中断または停止した場合、同じ処理からbackgroundを開始しない。その他のrequest / validation / storage errorは記録して次taskへ進められるが、連続3 errorで停止する。
+- document hidden、calendar / Analyze以外へのroute変更、facility label不一致、facility / as-of変更、runtime停止では未完了requestをabortし、次の安全な可視contextで保存済みsourceから再計画する。施設名とas-ofは要素の差し替えだけでなく文字だけの変更も検知する。非同期の計画は保存済みsourceの読込後にもcontextを再確認し、別施設のsource keyを持つrecordは作成しない。
 - fixtureではwriterとnetwork acquisitionを完全に無効化する。
 
 ### Next専用保存契約

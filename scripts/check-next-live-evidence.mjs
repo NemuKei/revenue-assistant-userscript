@@ -19,6 +19,23 @@ const partial = readGroup([bookingRecord({})]);
 assert.equal(partial.status, "missing");
 assert.equal(partial.reason, "segment-points-missing");
 
+const missingToday = readGroup([{
+    ...bookingRecord({ group: null }),
+    response: {
+        booking_curve: [
+            { date: "2026-07-21", group: { this_year_room_sum: 12 } },
+            { date: "2026-07-22", group: { this_year_room_sum: null } }
+        ],
+        stay_date: stayDate
+    }
+}]);
+assert.equal(
+    missingToday.status,
+    "missing",
+    "yesterday's group rooms must not be shown as today's value when today's point is missing"
+);
+assert.equal(readGroup([bookingRecord({ date: "20260721", group: 5 })]).status, "missing");
+
 for (const pastAsOfDate of ["20260721", "20260707"]) {
     const pendingTail = readGroup([bookingRecord({ asOfDate: pastAsOfDate, group: 3 })]);
     assert.equal(
@@ -70,7 +87,7 @@ function bookingRecord(options) {
         query: `date=${stayDate}`,
         response: {
             booking_curve: [{
-                date: "20260720",
+                date: options.date ?? "20260722",
                 ...(options.group === undefined ? {} : {
                     group: { this_year_room_sum: options.group }
                 })

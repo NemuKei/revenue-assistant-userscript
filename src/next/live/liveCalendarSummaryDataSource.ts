@@ -114,7 +114,8 @@ export function createLiveCalendarSummaryDataSource(options: {
     let coordinatorState: NextBookingCurveAcquisitionState | null = null;
     let generation = 0;
     let groupRefreshTimer: number | null = null;
-    let lastGroupRefreshStoredCount = 0;
+    let hotelStoreRevision = 0;
+    let refreshedHotelStoreRevision = 0;
     let snapshot = createIdleLiveCalendarSummarySnapshot();
     let stopped = false;
     const unsubscribeAcquisition = options.acquisition.subscribe((state) => {
@@ -124,8 +125,14 @@ export function createLiveCalendarSummaryDataSource(options: {
             return;
         }
         const planningCompleted = previousStatus === "planning" && state.status !== "planning";
-        if (state.storedCount !== lastGroupRefreshStoredCount || planningCompleted) {
+        if (hotelStoreRevision !== refreshedHotelStoreRevision || planningCompleted) {
             scheduleGroupRefresh(state.status === "complete" || state.status === "stopped" ? 0 : refreshDelayMs);
+        }
+    });
+    const unsubscribeStored = options.acquisition.subscribeStored(({ scopeKey, stayDate }) => {
+        if (scopeKey === "hotel" && activeContext?.visibleStayDates.includes(stayDate) === true) {
+            hotelStoreRevision += 1;
+            scheduleGroupRefresh(refreshDelayMs);
         }
     });
 
@@ -159,7 +166,7 @@ export function createLiveCalendarSummaryDataSource(options: {
         const controller = new AbortController();
         activeContext = normalized;
         activeController = controller;
-        lastGroupRefreshStoredCount = coordinatorState?.storedCount ?? 0;
+        refreshedHotelStoreRevision = hotelStoreRevision;
         snapshot = {
             adjustmentEvents: [],
             calendarGroups: [],
@@ -205,6 +212,7 @@ export function createLiveCalendarSummaryDataSource(options: {
         clear();
         stopped = true;
         unsubscribeAcquisition();
+        unsubscribeStored();
         listeners.clear();
     }
 
@@ -234,7 +242,7 @@ export function createLiveCalendarSummaryDataSource(options: {
         expectedGeneration: number,
         context: NormalizedLiveCalendarSummaryContext
     ): Promise<void> {
-        const observedStoredCount = coordinatorState?.storedCount ?? 0;
+        const observedHotelStoreRevision = hotelStoreRevision;
         const sourceKeys = context.visibleStayDates.map((stayDate) => (
             buildNextBookingCurveSourceKey({
                 facilityId: context.facilityId,
@@ -251,7 +259,7 @@ export function createLiveCalendarSummaryDataSource(options: {
         ) {
             return;
         }
-        lastGroupRefreshStoredCount = observedStoredCount;
+        refreshedHotelStoreRevision = observedHotelStoreRevision;
         snapshot = {
             ...snapshot,
             calendarGroups: buildLiveCalendarGroupEvidence({
@@ -263,7 +271,7 @@ export function createLiveCalendarSummaryDataSource(options: {
             })
         };
         emit();
-        if ((coordinatorState?.storedCount ?? 0) !== lastGroupRefreshStoredCount) {
+        if (hotelStoreRevision !== refreshedHotelStoreRevision) {
             scheduleGroupRefresh(refreshDelayMs);
         }
     }

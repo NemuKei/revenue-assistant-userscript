@@ -99,6 +99,7 @@ export function startBookingCurveAcquisitionRuntime(
     observer.observe(documentHost.body, {
         attributeFilter: [...NEXT_BOOKING_CURVE_ACQUISITION_OBSERVED_ATTRIBUTES],
         attributes: true,
+        characterData: true,
         childList: true,
         subtree: true
     });
@@ -192,12 +193,14 @@ export function startBookingCurveAcquisitionRuntime(
             );
             lastCalendarContext = context;
             if (prioritizeVisibleHotelCurrent) {
-                await options.coordinator.ensureVisibleHotelCurrent({
+                const visibleHotel = await options.coordinator.ensureVisibleHotelCurrent({
                     context,
                     signal: controller.signal
                 });
                 if (
                     stopped
+                    || visibleHotel.outcome === "aborted"
+                    || state.status === "stopped"
                     || controller.signal.aborted
                     || currentGeneration !== generation
                     || activeFingerprint !== fingerprint

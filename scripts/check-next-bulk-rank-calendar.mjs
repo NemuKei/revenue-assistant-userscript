@@ -322,6 +322,20 @@ async function verifyRuntime() {
         await page.evaluate(() => globalThis.fixture.store("20261220", 20));
         await waitForBadge(20, "+10/+4");
 
+        await page.locator("#apply").click();
+        await waitForBadge(20, "−");
+        const staleRoom = await page.evaluate(() => (
+            Array.from(globalThis.document.querySelectorAll("[data-ra-next-bulk-rank-calendar-badge]"))
+                .map((badge) => [badge.textContent, badge.getAttribute("aria-label")])
+                .find(([, label]) => label.includes("7日前からの個人の増減: +9室"))
+        ));
+        assert.equal(staleRoom[0], "−", "the previous adjustment date must be hidden after applying");
+        assert.match(staleRoom[1], /再読み込み/u);
+        assert.doesNotMatch(staleRoom[1], /ランク 11→10/u);
+        await page.evaluate(() => globalThis.fixture.setContext(false));
+        await page.evaluate(() => globalThis.fixture.setContext(true));
+        await waitForBadge(20, "+10/+4");
+
         await page.evaluate(() => globalThis.fixture.showMonth(2027, 3));
         await page.waitForFunction(() => globalThis.document.querySelector(
             "[data-ra-next-bulk-rank-calendar-badge]"
@@ -530,6 +544,14 @@ async function verifyTooltip(page) {
         true,
         "the tooltip must not cover neighbouring dates when side space exists"
     );
+    const readCount = await page.evaluate(() => globalThis.fixture.snapshotCount);
+    await page.evaluate(() => globalThis.fixture.setRankStatus("ready"));
+    await page.evaluate(() => new Promise((resolve) => globalThis.setTimeout(resolve, 30)));
+    assert.equal(
+        await page.evaluate(() => globalThis.fixture.snapshotCount) - readCount,
+        1,
+        "a calendar-only summary update must not recalculate the open dialog"
+    );
     if (process.env.BULK_RANK_CALENDAR_SCREENSHOT !== undefined) {
         await page.screenshot({ path: process.env.BULK_RANK_CALENDAR_SCREENSHOT });
     }
@@ -599,6 +621,7 @@ function installFixture() {
         clickedDays: [],
         finishPrioritized: () => undefined,
         maxBatch: 0,
+        snapshotCount: 0,
         pendingStayDates: [],
         prioritized: [],
         readCount: 0,
@@ -731,6 +754,7 @@ function installFixture() {
             },
             calendarSummary: {
                 getSnapshot: () => ({
+                    snapshotCount: (fixture.snapshotCount += 1),
                     adjustmentEvents: rankStatus !== "ready" ? [] : [{
                         afterRankName: "10",
                         beforeRankName: "11",

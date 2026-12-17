@@ -292,21 +292,8 @@ export function createBookingCurveReferenceDataSource(
             if (options.acquisition === undefined) {
                 return () => undefined;
             }
-            if (options.acquisition.subscribeStored !== undefined) {
-                return options.acquisition.subscribeStored(({ scopeKey }) => {
-                    listener(scopeKey);
-                });
-            }
-            let storedCount = -1;
-            return options.acquisition.subscribe((nextState) => {
-                if (storedCount < 0) {
-                    storedCount = nextState.storedCount;
-                    return;
-                }
-                if (nextState.storedCount !== storedCount) {
-                    storedCount = nextState.storedCount;
-                    listener(undefined);
-                }
+            return options.acquisition.subscribeStored(({ scopeKey }) => {
+                listener(scopeKey);
             });
         },
         stop() {

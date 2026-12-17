@@ -114,7 +114,7 @@ export interface NextBookingCurveAcquisitionCoordinator {
         scopeKey: string;
         targetStayDate: string;
     }): Promise<NextBookingCurveAcquisitionDiagnostics>;
-    subscribeStored?(listener: (event: NextBookingCurveStoredSourceEvent) => void): () => void;
+    subscribeStored(listener: (event: NextBookingCurveStoredSourceEvent) => void): () => void;
     subscribe(listener: (state: NextBookingCurveAcquisitionState) => void): () => void;
     suspend(reason: NextBookingCurveAcquisitionStopReason): void;
     stop(): void;
@@ -191,6 +191,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
     let planningGeneration = 0;
     let backgroundRequestLimit = NEXT_BOOKING_CURVE_DAILY_REQUEST_LIMIT;
     let consecutiveErrorCount = 0;
+    let latestPrioritizedSelection = 0;
 
     return {
         async ensureCurrent({
@@ -231,6 +232,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             if (stopped || context === null) {
                 return null;
             }
+            const selection = ++latestPrioritizedSelection;
             const visibleStayDates = new Set(context.visibleStayDates);
             const tasks = stayDates
                 .filter((stayDate) => visibleStayDates.has(stayDate))
@@ -249,14 +251,19 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 limit: tasks.length,
                 tasks
             });
-            // The latest selection goes first; earlier selections keep their place behind it.
-            for (const queued of queue) {
-                if (queued.priority === "critical-current") {
-                    queued.priority = "visible-current";
+            // The latest selection goes first, even when an earlier one finishes reading later.
+            const isLatestSelection = selection === latestPrioritizedSelection;
+            if (isLatestSelection) {
+                for (const queued of queue) {
+                    if (queued.priority === "critical-current") {
+                        queued.priority = "visible-current";
+                    }
                 }
             }
-            const pending = dueTasks.map((task) => (
-                enqueueTask(task, "critical-current", "interactive")
+            const pending = dueTasks.map((task) => enqueueTask(
+                task,
+                isLatestSelection ? "critical-current" : "visible-current",
+                "interactive"
             ));
             if (pending.length > 0) {
                 emit();
@@ -376,6 +383,9 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 targetStayDate
             });
             const existing = await readExistingForTasks({ context, tasks });
+            if (stopped || !matchesContext(context)) {
+                return createAcquisitionDiagnostics(tasks.length, 0, "aborted");
+            }
             const dueTasks = selectNextBookingCurveDueTasks({
                 asOfDate: context.asOfDate,
                 existingSources: existing.map(toNextBookingCurveSourceHeader),
@@ -1128,7 +1138,9 @@ export function createNextBookingCurveAcquisitionCoordinator(
     async function readNextOrCachedLegacySeed(
         sourceKey: string
     ): Promise<NextBookingCurveSourceRecord[]> {
-        const nextRecords = await safeReadLatest([sourceKey]);
+        // A failed read must not look like an unsaved source, or the write would drop its history.
+        const nextRecords = (await store.readLatestBySourceKeys([sourceKey]))
+            .filter(isNextBookingCurveSourceRecord);
         if (nextRecords.length > 0) {
             return nextRecords;
         }

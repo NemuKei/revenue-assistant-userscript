@@ -85,6 +85,7 @@ assert.equal(rangeUrl.searchParams.get("from"), "20260801");
 assert.equal(rangeUrl.searchParams.get("to"), "20261031");
 
 const stateListeners = new Set();
+const storedListeners = new Set();
 const suspendedReasons = [];
 let storedCount = 0;
 let readLatestCount = 0;
@@ -94,6 +95,7 @@ const acquisition = createAcquisitionStub({
         return Promise.resolve([createHotelRecord("20260812", 3)]);
     },
     stateListeners,
+    storedListeners,
     suspendedReasons
 });
 const requests = [];
@@ -188,10 +190,21 @@ source.setContext({
 });
 await flushTasks();
 assert.equal(requests.length, 1, "the same visible context must not retry rank status");
-storedCount += 1;
-for (const listener of stateListeners) {
-    listener(createCoordinatorState({ status: "complete", storedCount }));
-}
+const notifyStored = (event) => {
+    storedCount += 1;
+    for (const listener of storedListeners) {
+        listener(event);
+    }
+    for (const listener of stateListeners) {
+        listener(createCoordinatorState({ status: "complete", storedCount }));
+    }
+};
+notifyStored({ scopeKey: "room:room-a", stayDate: "20260812" });
+notifyStored({ scopeKey: "hotel", stayDate: "20260930" });
+await flushTasks();
+await new Promise((resolve) => setTimeout(resolve, 20));
+assert.equal(readLatestCount, 1, "room or out-of-range sources must not reread every visible hotel source");
+notifyStored({ scopeKey: "hotel", stayDate: "20260812" });
 await waitFor(() => readLatestCount >= 2);
 assert.equal(requests.length, 1, "local booking-curve refresh must not add rank-status GETs");
 assert.equal(captureCalls.length, 1, "local booking-curve refresh must not duplicate learning capture");
@@ -402,6 +415,10 @@ function createAcquisitionStub(options) {
         readLatest: options.readLatest,
         startBackground: async () => undefined,
         startReference: async () => undefined,
+        subscribeStored(listener) {
+            options.storedListeners?.add(listener);
+            return () => options.storedListeners?.delete(listener);
+        },
         subscribe(listener) {
             options.stateListeners.add(listener);
             listener(initialState);

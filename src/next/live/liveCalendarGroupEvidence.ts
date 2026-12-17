@@ -232,6 +232,7 @@ function resolveGroupCurveEvidence(
             && Number.isFinite(value)
             && observedDate >= currentDate
             && observedDate <= lastObservableDate
+            && (stayDate < asOfDate || observedDate === asOfDate)
         ) {
             currentDate = observedDate;
             currentRooms = value;

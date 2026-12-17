@@ -997,6 +997,7 @@ try {
         2,
         "the real IndexedDB owner must reject a finite-value overwrite"
     );
+    await verifyAcquisitionRuntime(storeBrowser);
     const retentionResult = await page.evaluate(async ({ limit, template }) => {
         const store = globalThis.__createBookingCurveStore();
         const buildRecord = (stayDate, asOfDate) => {
@@ -2446,6 +2447,7 @@ assert.equal(
 rateLimitedCoordinator.stop();
 
 await verifyPrioritizedVisibleCurrent();
+await verifyContextAndStorageGuards();
 
 async function verifyPrioritizedVisibleCurrent() {
     const prioritizedContext = {
@@ -2528,6 +2530,178 @@ async function verifyPrioritizedVisibleCurrent() {
     prioritizedCoordinator.stop();
 }
 
+async function verifyContextAndStorageGuards() {
+    const roomScopes = [
+        { key: "hotel", kind: "hotel", roomGroupId: null },
+        { key: "room:a", kind: "roomGroup", roomGroupId: "a" },
+        { key: "room:b", kind: "roomGroup", roomGroupId: "b" }
+    ];
+    const contextFor = (facilityId) => ({
+        asOfDate: "20260722",
+        facilityId,
+        roomScopes,
+        visibleStayDates: ["20260801", "20260802", "20260803"]
+    });
+    const createHarness = ({ limits, overrides = () => ({}) } = {}) => {
+        const records = [];
+        const requested = [];
+        const store = {
+            async addAndPrune(nextRecords) {
+                records.push(...nextRecords);
+                return { addedCount: nextRecords.length, deletedCount: 0 };
+            },
+            async readLatestBySourceKeys(sourceKeys) {
+                return records.filter((record) => sourceKeys.includes(record.sourceKey));
+            }
+        };
+        Object.assign(store, overrides(records));
+        return {
+            coordinator: createCoordinator({
+                ...(limits === undefined ? {} : { backgroundRequestLimits: limits }),
+                legacySeedReader: { async readLatest() { return []; } },
+                now: () => new Date("2026-07-22T01:00:00.000Z"),
+                store,
+                transport: {
+                    async read(request) {
+                        requested.push(`${request.roomGroupId ?? "hotel"}:${request.stayDate}`);
+                        return { booking_curve: [], stay_date: request.stayDate };
+                    }
+                },
+                windowHost: fakeWindow
+            }),
+            records,
+            requested
+        };
+    };
+    const createGate = () => {
+        let release;
+        const promise = new Promise((resolve) => { release = resolve; });
+        return { promise, release };
+    };
+    const signal = new AbortController().signal;
+
+    const referenceGate = createGate();
+    let holdReference = true;
+    const reference = createHarness({
+        overrides: (records) => ({
+            async readLatestBySourceKeys(sourceKeys) {
+                if (holdReference && sourceKeys.length > 3) {
+                    holdReference = false;
+                    await referenceGate.promise;
+                }
+                return records.filter((record) => sourceKeys.includes(record.sourceKey));
+            }
+        })
+    });
+    const staleReference = reference.coordinator.startReference({
+        context: contextFor("A"),
+        scopeKey: "hotel",
+        targetStayDate: "20260801"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await reference.coordinator.ensureCurrent({
+        context: contextFor("B"),
+        scopeKeys: ["hotel"],
+        signal,
+        stayDate: "20260801"
+    });
+    referenceGate.release();
+    assert.equal((await staleReference).outcome, "aborted");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(
+        reference.records.filter((record) => !record.sourceKey.includes(`facility:${record.facilityId}|`)),
+        [],
+        "a reference plan of the previous facility must not be stored under the next one"
+    );
+    assert.deepEqual(reference.requested, ["hotel:20260801"]);
+    reference.coordinator.stop();
+    const taskOfFacilityA = model.buildNextBookingCurveCurrentTasks({
+        context: contextFor("A"),
+        scopeKeys: ["hotel"],
+        stayDate: "20260801"
+    })[0];
+    const buildRecord = (facilityId) => model.createNextBookingCurveSourceRecord({
+        asOfDate: "20260721",
+        facilityId,
+        fetchedAt: "2026-07-21T01:00:00.000Z",
+        response: {
+            booking_curve: [{ all: { this_year_room_sum: 7 }, date: "2026-07-01" }],
+            stay_date: "20260801"
+        },
+        task: taskOfFacilityA
+    });
+    assert.throws(() => buildRecord("B"), /another facility/u);
+
+    let readCount = 0;
+    const failingRead = createHarness({
+        overrides: (records) => ({
+            async readLatestBySourceKeys(sourceKeys) {
+                readCount += 1;
+                if (readCount === 2) {
+                    throw new Error("synthetic-transient-read-failure");
+                }
+                return records.filter((record) => sourceKeys.includes(record.sourceKey));
+            }
+        })
+    });
+    failingRead.records.push(buildRecord("A"));
+    await failingRead.coordinator.ensureCurrent({
+        context: contextFor("A"),
+        scopeKeys: ["hotel"],
+        signal,
+        stayDate: "20260801"
+    });
+    assert.equal(readCount, 2);
+    assert.equal(
+        failingRead.records.length,
+        1,
+        "a failed read before writing must keep the stored history instead of replacing it"
+    );
+    failingRead.coordinator.stop();
+
+    const gateByRoom = { a: createGate(), b: createGate() };
+    const reversed = createHarness({
+        limits: { bootstrap: 0, "daily-delta": 0 },
+        overrides: () => ({
+            async readLatestHeaders(_facilityId, sourceKeys) {
+                const room = /roomGroup:(a|b)$/u.exec(sourceKeys.length === 3 ? sourceKeys[0] : "")?.[1];
+                if (room !== undefined) {
+                    await gateByRoom[room].promise;
+                }
+                return [];
+            }
+        })
+    });
+    await reversed.coordinator.startBackground(contextFor("A"));
+    const stayDates = contextFor("A").visibleStayDates;
+    const earlier = reversed.coordinator.prioritizeVisibleCurrent({ scopeKey: "room:a", stayDates });
+    const latest = reversed.coordinator.prioritizeVisibleCurrent({ scopeKey: "room:b", stayDates });
+    gateByRoom.b.release();
+    const latestSources = await latest;
+    gateByRoom.a.release();
+    await Promise.all([latestSources.completion, (await earlier).completion]);
+    assert.deepEqual(
+        reversed.requested.map((entry) => entry.split(":")[0]),
+        ["b", "b", "b", "a", "a", "a"],
+        "the latest selection must stay first even when an earlier one finishes reading later"
+    );
+    reversed.coordinator.stop();
+
+    const backgroundTasks = model.buildNextBookingCurveBackgroundTasks(contextFor("A"));
+    assert.deepEqual(
+        selectDueTasks({
+            asOfDate: "20260722",
+            existingRecords: backgroundTasks
+                .filter((task) => task.role === "current" && task.scope === "hotel")
+                .map((task) => ({ asOfDate: "20260721", landing: null, sourceKey: task.sourceKey })),
+            limit: 5,
+            tasks: backgroundTasks
+        }).map((task) => task.roomGroupId ?? "hotel"),
+        ["hotel", "hotel", "hotel", "a", "b"],
+        "stale hotel sources must be refreshed before missing room sources"
+    );
+}
+
 /** In-memory stores expose the same headers that the browser store derives from record keys. */
 function createCoordinator(options) {
     return coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
@@ -2547,6 +2721,121 @@ function selectDueTasks({ existingRecords, ...options }) {
         ...options,
         existingSources: existingRecords.map(storeModule.toNextBookingCurveSourceHeader)
     });
+}
+
+async function verifyAcquisitionRuntime(browser) {
+    const runtimeBundle = await build({
+        bundle: true,
+        format: "iife",
+        globalName: "AcquisitionRuntimeFixture",
+        platform: "browser",
+        stdin: {
+            contents: 'export * from "./src/next/bookingCurve/bookingCurveAcquisitionRuntime.ts";',
+            loader: "ts",
+            resolveDir: projectRoot
+        },
+        target: "chrome120",
+        write: false
+    });
+    const page = await browser.newPage();
+    try {
+        await page.route("http://acquisition-runtime.test/", (route) => route.fulfill({
+            body: `<!doctype html><html><head><meta charset="utf-8"></head><body><header><button>施設A（mock）</button></header>
+<main><div id="strip"></div></main><p>最終データ更新: 2026年7月22日</p></body></html>`,
+            contentType: "text/html; charset=utf-8"
+        }));
+        await page.goto("http://acquisition-runtime.test/");
+        await page.addScriptTag({ content: runtimeBundle.outputFiles[0].text });
+        const result = await page.evaluate(async () => {
+            const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+            const renderMonths = (...months) => {
+                globalThis.document.querySelector("#strip").innerHTML = months.map((month) => (
+                    `<section data-testid="monthly-calendar">${Array.from({ length: 28 }, (_, index) => {
+                        const stayDate = `2026-${month}-${String(index + 1).padStart(2, "0")}`;
+                        return `<a data-testid="calendar-date-${stayDate}"><b data-testid="room-num-${stayDate}">1</b></a>`;
+                    }).join("")}</section>`
+                )).join("");
+            };
+            renderMonths("08", "09");
+            const calls = { background: 0, clear: 0, facilityReads: 0, visibleHotel: 0 };
+            let visibleHotelOutcome = "aborted";
+            const listeners = new Set();
+            const emitState = (status) => {
+                for (const listener of listeners) {
+                    listener({ errorCount: 0, mode: null, processedCount: 0, requestCount: 0, skippedCount: 0, status, stopReason: null, storedCount: 0, totalCount: 0 });
+                }
+            };
+            const handle = globalThis.AcquisitionRuntimeFixture.startBookingCurveAcquisitionRuntime(
+                globalThis.document,
+                globalThis.window,
+                {
+                    calendarSummary: {
+                        clear() { calls.clear += 1; },
+                        setContext() {},
+                        stop() {}
+                    },
+                    coordinator: {
+                        async ensureVisibleHotelCurrent() {
+                            calls.visibleHotel += 1;
+                            emitState("idle");
+                            return { candidateTaskCount: 1, dueTaskCount: 1, outcome: visibleHotelOutcome };
+                        },
+                        async startBackground() { calls.background += 1; },
+                        stop() {},
+                        subscribe(listener) {
+                            listeners.add(listener);
+                            emitState("idle");
+                            return () => listeners.delete(listener);
+                        },
+                        suspend() { emitState("stopped"); }
+                    },
+                    transport: {
+                        async read(request) {
+                            if (request.kind === "facility") {
+                                calls.facilityReads += 1;
+                                return { name: "施設A（mock）", yad_no: "fixture" };
+                            }
+                            return { suggest_output_current_settings: [] };
+                        }
+                    }
+                }
+            );
+            await wait(60);
+            const initial = { ...calls };
+            renderMonths("09", "10");
+            await wait(60);
+            const afterStoppedNavigation = { ...calls };
+            visibleHotelOutcome = "ready";
+            renderMonths("10", "11");
+            await wait(60);
+            const afterReadyNavigation = { ...calls };
+            globalThis.document.querySelector("header button").firstChild.data = "施設B（mock）";
+            await wait(60);
+            const afterFacilityText = {
+                ...calls,
+                state: globalThis.document.documentElement.getAttribute("data-ra-next-booking-curve-acquisition-state")
+            };
+            handle.stop();
+            return { afterFacilityText, afterReadyNavigation, afterStoppedNavigation, initial };
+        });
+        assert.equal(result.initial.background, 1);
+        assert.equal(result.afterStoppedNavigation.visibleHotel, 1);
+        assert.equal(
+            result.afterStoppedNavigation.background,
+            1,
+            "an aborted month-navigation plan must not continue into background acquisition"
+        );
+        assert.equal(result.afterReadyNavigation.background, 2);
+        assert.equal(
+            result.afterFacilityText.facilityReads,
+            result.afterReadyNavigation.facilityReads + 1,
+            "a text-only facility change must revalidate the page context"
+        );
+        assert.ok(result.afterFacilityText.clear > result.afterReadyNavigation.clear);
+        assert.equal(result.afterFacilityText.background, 2, "a mismatched facility must not start acquisition");
+    } finally {
+        await page.close();
+    }
 }
 
 async function launchStoreFixtureBrowser() {
