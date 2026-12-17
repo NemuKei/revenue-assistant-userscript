@@ -2445,6 +2445,89 @@ assert.equal(
 );
 rateLimitedCoordinator.stop();
 
+await verifyPrioritizedVisibleCurrent();
+
+async function verifyPrioritizedVisibleCurrent() {
+    const prioritizedContext = {
+        asOfDate: "20260722",
+        facilityId: "yad:fixture",
+        roomScopes: [
+            { key: "hotel", kind: "hotel", roomGroupId: null },
+            { key: "room:a", kind: "roomGroup", roomGroupId: "a" },
+            { key: "room:b", kind: "roomGroup", roomGroupId: "b" }
+        ],
+        visibleStayDates: ["20260801", "20260802", "20260803"]
+    };
+    const storedRecords = [];
+    const requested = [];
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const prioritizedCoordinator = createCoordinator({
+        backgroundRequestLimits: { bootstrap: 1, "daily-delta": 1 },
+        legacySeedReader: { async readLatest() { return []; } },
+        now: () => new Date("2026-07-22T01:00:00.000Z"),
+        store: {
+            async addAndPrune(records) {
+                storedRecords.push(...records);
+                return { addedCount: records.length, deletedCount: 0 };
+            },
+            async readLatestBySourceKeys(sourceKeys) {
+                return storedRecords.filter((record) => sourceKeys.includes(record.sourceKey));
+            }
+        },
+        transport: {
+            async read(request) {
+                requested.push(`${request.roomGroupId ?? "hotel"}:${request.stayDate}`);
+                if (requested.length === 1) {
+                    await firstGate;
+                }
+                return {
+                    booking_curve: [{
+                        all: { this_year_room_sum: 1 },
+                        date: "2026-07-22",
+                        group: { this_year_room_sum: 0 },
+                        transient: { this_year_room_sum: 1 }
+                    }],
+                    stay_date: request.stayDate
+                };
+            }
+        },
+        windowHost: fakeWindow
+    });
+    const stayDates = [...prioritizedContext.visibleStayDates, "20261231"];
+    assert.equal(
+        await prioritizedCoordinator.prioritizeVisibleCurrent({ scopeKey: "room:b", stayDates }),
+        null,
+        "a selection must not start requests before a verified page context exists"
+    );
+    await prioritizedCoordinator.startBackground(prioritizedContext);
+    const roomB = await prioritizedCoordinator.prioritizeVisibleCurrent({ scopeKey: "room:b", stayDates });
+    const roomA = await prioritizedCoordinator.prioritizeVisibleCurrent({ scopeKey: "room:a", stayDates });
+    assert.deepEqual(
+        roomB.pendingStayDates,
+        prioritizedContext.visibleStayDates,
+        "only due dates inside the visible calendar range may be requested"
+    );
+    releaseFirst();
+    await Promise.all([roomA.completion, roomB.completion]);
+    assert.equal(requested.length, 7, "prioritized sources must not consume the background session limit");
+    assert.equal(new Set(requested).size, 7, "each prioritized source must be requested once");
+    const afterSelection = requested.slice(2).map((entry) => entry.split(":")[0]);
+    assert.ok(
+        afterSelection.lastIndexOf("a") < afterSelection.lastIndexOf("b"),
+        "the latest room selection must finish before an earlier one"
+    );
+    const repeated = await prioritizedCoordinator.prioritizeVisibleCurrent({ scopeKey: "room:a", stayDates });
+    assert.deepEqual(repeated.pendingStayDates, [], "a source stored today must not be requested again");
+    prioritizedCoordinator.suspend("http-429");
+    assert.equal(
+        await prioritizedCoordinator.prioritizeVisibleCurrent({ scopeKey: "room:b", stayDates }),
+        null,
+        "a stop guard must also block prioritized requests"
+    );
+    prioritizedCoordinator.stop();
+}
+
 /** In-memory stores expose the same headers that the browser store derives from record keys. */
 function createCoordinator(options) {
     return coordinatorModule.createNextBookingCurveAcquisitionCoordinator({

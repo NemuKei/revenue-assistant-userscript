@@ -276,7 +276,7 @@ BCL-tuned first wave の定義:
 - 初回bootstrapは、表示中stay dateのホテル全体と全room groupのcurrent source、およびホテル全体の直近型reference coreが各lead-time目盛りに必要とするsourceを対象にする。現在の360〜0日前目盛りでは`as_of_date - 90日`から最大`as_of_date + 360日`のうちcoreが返すtarget weekdayだけであり、任意の連続日prefetchではない。同じsourceは1 taskへdedupeする。
 - Top backgroundのcurrentは、日付ごとにhotel / roomを揃える順ではなく、可視stay dateのhotel currentを全日分先に開始し、その後にroom group currentへ進む。青い団体cueはhotel sourceだけで描画できるため、room currentを待たせない。referenceは従来どおり全currentの後ろとする。
 - 標準calendarの月送りで可視stay date fingerprintが変わった場合は、最新の可視範囲のhotel currentだけを`visible-current`のfinite foregroundへ入れる。1 contextの候補は有効な可視stay dateごとに最大1件で、Top bootstrap 800 / daily 200 counterを消費しない。room group current、recent / seasonal reference、画面外stay dateは追加せず、保存済みsourceを先に読み、due / Classic seed / Next store / pending dedupe後の不足分だけを取得する。
-- 選択中Analyze stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
+- 標準の料金ランク一括反映dialogで選んだ部屋グループ / 月のcurrent source、または選択中Analyze stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
 - Analyzeのホテル全体referenceは`visible-reference`として全currentの後ろ、backgroundの前へ置く。room group referenceはそのcardを開いたときだけ`selected-reference`として不足分を追加し、未選択room分を初期queueへ入れない。直近型はcoreが必要とする同曜日source、季節型は前年同月と2年前同月のtarget weekdayだけを対象とし、全部屋タイプ分を初回bootstrapで一括取得しない。
 - 独立した`-14日 / -7日 / +7日 / +14日`同曜日補助線、表示中scope以外の季節型reference、表示範囲外の週 / 月 / 隣接日prefetchは対象外とする。直近型coreがtarget weekdayと同じsourceを選ぶ既存算出意味は維持するが、別の同曜日線や別queueは作らない。
 - current lineは選択日のcurrent sourceが保存できた時点で先に描画し、直近型referenceはsource coverageの増加に合わせて段階更新する。reference完了をcurrent描画のbarrierにしない。

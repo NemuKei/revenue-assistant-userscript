@@ -316,6 +316,7 @@ async function verifyRuntime() {
             "the overlay must keep the native date action"
         );
 
+        await verifyPrioritizedAcquisition(page);
         await verifyTooltip(page);
 
         await page.evaluate(() => globalThis.fixture.store("20261220", 20));
@@ -459,6 +460,42 @@ async function verifyOverview(page) {
     await page.waitForFunction(() => globalThis.document.querySelectorAll('[data-part="rank"]').length > 0);
 }
 
+async function verifyPrioritizedAcquisition(page) {
+    const readGrowth = () => page.evaluate(() => (
+        Array.from(globalThis.document.querySelectorAll("#sales-settings-calendar a"))
+            .find((item) => item.querySelector('[data-testid="day"]')?.textContent === "20")
+            ?.querySelector('[data-part="growth"]')?.textContent
+    ));
+    const requests = await page.evaluate(() => globalThis.fixture.prioritized.map((entry) => ({ ...entry })));
+    assert.deepEqual(
+        requests.map((entry) => entry.scopeKey),
+        ["hotel", "hotel", "hotel", "hotel", "room:room-a"],
+        "each room, month or page-context selection must be prioritized exactly once"
+    );
+    assert.equal(requests.at(-1).stayDates[0], "20261217", "past stay dates must not be requested");
+    assert.equal(requests.at(-1).stayDates.length, 15);
+
+    await page.evaluate(() => {
+        globalThis.fixture.pendingStayDates = ["20261220"];
+        globalThis.fixture.showMonth(2027, 1);
+    });
+    await page.waitForFunction(() => globalThis.fixture.prioritized.length === 6);
+    await page.evaluate(() => globalThis.fixture.showMonth(2026, 12));
+    await page.waitForFunction(() => globalThis.fixture.prioritized.length === 7);
+    await page.waitForFunction(() => globalThis.document.querySelectorAll(
+        '[data-part="growth"]'
+    ).length === 15 && Array.from(globalThis.document.querySelectorAll('[data-part="growth"]')).some(
+        (part) => part.textContent === "…"
+    ));
+    assert.equal(await readGrowth(), "…", "a source being fetched must not be shown as missing");
+    await page.evaluate(() => globalThis.fixture.finishPrioritized());
+    await page.waitForFunction(() => !globalThis.document.querySelector(
+        "#sales-settings-calendar"
+    ).textContent.includes("…"));
+    assert.equal(await readGrowth(), "+8/+4");
+    await page.evaluate(() => { globalThis.fixture.pendingStayDates = []; });
+}
+
 async function verifyTooltip(page) {
     const tooltip = page.locator("[data-ra-next-bulk-rank-calendar-tooltip]");
     const cell = page.locator('#sales-settings-calendar a:has([data-testid="line-clamp"])').nth(3);
@@ -560,7 +597,10 @@ function installFixture() {
     const fixture = {
         applyCount: 0,
         clickedDays: [],
+        finishPrioritized: () => undefined,
         maxBatch: 0,
+        pendingStayDates: [],
+        prioritized: [],
         readCount: 0,
         cellHeight: () => globalThis.document.querySelector(
             '#sales-settings-calendar > div:has([data-testid="day"])'
@@ -626,6 +666,21 @@ function installFixture() {
         globalThis.window,
         {
             acquisition: {
+                async prioritizeVisibleCurrent(request) {
+                    if (!hasContext) {
+                        return null;
+                    }
+                    fixture.prioritized.push(request);
+                    const pendingStayDates = fixture.pendingStayDates.filter(
+                        (stayDate) => request.stayDates.includes(stayDate)
+                    );
+                    return {
+                        completion: pendingStayDates.length === 0
+                            ? Promise.resolve()
+                            : new Promise((resolve) => { fixture.finishPrioritized = resolve; }),
+                        pendingStayDates
+                    };
+                },
                 async readLatest(sourceKeys) {
                     fixture.readCount += 1;
                     fixture.maxBatch = Math.max(fixture.maxBatch, sourceKeys.length);

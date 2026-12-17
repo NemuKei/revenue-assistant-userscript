@@ -47,8 +47,11 @@ export interface BulkRankCalendarRuntimeHandle {
 }
 
 interface BulkRankCalendarTarget {
+    /** Dates whose current source is being fetched for this selection. */
+    acquiringStayDates: Set<string>;
     key: string;
     pendingSourceKeys: Set<string>;
+    prioritization: "done" | "idle" | "running";
     ready: boolean;
     records: Map<string, NextBookingCurveSourceRecord>;
     roomGroupId: string | null;
@@ -59,7 +62,10 @@ export function startBulkRankCalendarRuntime(
     documentHost: Document,
     windowHost: Window,
     options: {
-        acquisition: Pick<NextBookingCurveAcquisitionCoordinator, "readLatest" | "subscribeStored">;
+        acquisition: Pick<
+            NextBookingCurveAcquisitionCoordinator,
+            "prioritizeVisibleCurrent" | "readLatest" | "subscribeStored"
+        >;
         calendarSummary: Pick<LiveCalendarSummaryDataSource, "getSnapshot" | "subscribe">;
     }
 ): BulkRankCalendarRuntimeHandle {
@@ -129,6 +135,7 @@ export function startBulkRankCalendarRuntime(
             .map((cell) => cell.stayDate)
             .filter((stayDate) => stayDate >= context.asOfDate);
         const currentTarget = selectTarget(context, dom.roomGroupId, stayDates);
+        void prioritizeSources(currentTarget, stayDates);
         badges ??= dom.roomGroupId === null
             ? buildOverviewBadges(dom, summary, context, currentTarget, stayDates)
             : buildRoomBadges(dom.roomGroupId, summary, context, currentTarget, stayDates);
@@ -166,9 +173,9 @@ export function startBulkRankCalendarRuntime(
                 ? formatMissingBulkRankCalendarBadge(
                     stayDate,
                     resolveMissingReason(summary.rankStatus, visibleStayDates.has(stayDate)),
-                    currentTarget.ready ? windows : null
+                    isCurveReady(currentTarget, stayDate) ? windows : null
                 )
-                : formatBulkRankCalendarBadge(cell, currentTarget.ready, windows)];
+                : formatBulkRankCalendarBadge(cell, isCurveReady(currentTarget, stayDate), windows)];
         }));
     }
 
@@ -201,7 +208,7 @@ export function startBulkRankCalendarRuntime(
                 visibleStayDates.has(stayDate)
             );
             return [stayDate, formatBulkRankCalendarOverviewBadge(cell, {
-                curvesReady: currentTarget.ready,
+                curvesReady: isCurveReady(currentTarget, stayDate),
                 missingReason: missingReason === "no-event" ? null : missingReason,
                 palette,
                 ranksStale
@@ -239,8 +246,10 @@ export function startBulkRankCalendarRuntime(
             ])
         );
         const nextTarget: BulkRankCalendarTarget = {
+            acquiringStayDates: new Set(),
             key,
             pendingSourceKeys: new Set(),
+            prioritization: "idle",
             ready: false,
             records: new Map(),
             roomGroupId,
@@ -250,6 +259,50 @@ export function startBulkRankCalendarRuntime(
         badges = null;
         void readSources(nextTarget, Array.from(sourceKeyByStayDate.values()));
         return nextTarget;
+    }
+
+    async function prioritizeSources(
+        requestedTarget: BulkRankCalendarTarget,
+        stayDates: readonly string[]
+    ): Promise<void> {
+        if (requestedTarget.prioritization !== "idle") {
+            return;
+        }
+        requestedTarget.prioritization = "running";
+        const prioritized = await options.acquisition.prioritizeVisibleCurrent({
+            scopeKey: getScopeKey(requestedTarget.roomGroupId),
+            stayDates
+        }).catch(() => null);
+        if (stopped || target !== requestedTarget) {
+            return;
+        }
+        if (prioritized === null) {
+            // The page context is not ready yet, so the next reconciliation may try again.
+            requestedTarget.prioritization = "idle";
+            return;
+        }
+        requestedTarget.prioritization = "done";
+        if (prioritized.pendingStayDates.length === 0) {
+            return;
+        }
+        for (const stayDate of prioritized.pendingStayDates) {
+            requestedTarget.acquiringStayDates.add(stayDate);
+        }
+        badges = null;
+        scheduleReconcile();
+        await prioritized.completion;
+        if (stopped || target !== requestedTarget) {
+            return;
+        }
+        // Stored dates leave this set after their curve is reread; the rest could not be fetched.
+        for (const stayDate of requestedTarget.acquiringStayDates) {
+            const sourceKey = requestedTarget.sourceKeyByStayDate.get(stayDate);
+            if (sourceKey === undefined || !requestedTarget.pendingSourceKeys.has(sourceKey)) {
+                requestedTarget.acquiringStayDates.delete(stayDate);
+            }
+        }
+        badges = null;
+        scheduleReconcile();
     }
 
     async function readSources(
@@ -266,6 +319,11 @@ export function startBulkRankCalendarRuntime(
             for (const record of records) {
                 requestedTarget.records.set(record.sourceKey, record);
             }
+            if (requestedTarget.ready) {
+                for (const record of records) {
+                    requestedTarget.acquiringStayDates.delete(record.stayDate);
+                }
+            }
         }
         requestedTarget.ready = true;
         badges = null;
@@ -273,8 +331,7 @@ export function startBulkRankCalendarRuntime(
     }
 
     function handleStoredSource(event: NextBookingCurveStoredSourceEvent): void {
-        const scopeKey = target?.roomGroupId === null ? "hotel" : `room:${target?.roomGroupId ?? ""}`;
-        const sourceKey = target !== null && event.scopeKey === scopeKey
+        const sourceKey = target !== null && event.scopeKey === getScopeKey(target.roomGroupId)
             ? target.sourceKeyByStayDate.get(event.stayDate)
             : undefined;
         if (stopped || target === null || sourceKey === undefined) {
@@ -328,6 +385,14 @@ export function startBulkRankCalendarRuntime(
         clear();
         tooltip.stop();
     }
+}
+
+function getScopeKey(roomGroupId: string | null): string {
+    return roomGroupId === null ? "hotel" : `room:${roomGroupId}`;
+}
+
+function isCurveReady(target: BulkRankCalendarTarget, stayDate: string): boolean {
+    return target.ready && !target.acquiringStayDates.has(stayDate);
 }
 
 function resolveMissingReason(

@@ -98,6 +98,14 @@ export interface NextBookingCurveAcquisitionCoordinator {
         context: NextBookingCurveAcquisitionContext;
         signal: AbortSignal;
     }): Promise<NextBookingCurveAcquisitionDiagnostics>;
+    /**
+     * Moves due current sources of the active visible context to the front of the queue.
+     * Returns null when no context is active, such as before startup or after a stop guard.
+     */
+    prioritizeVisibleCurrent(options: {
+        scopeKey: string;
+        stayDates: readonly string[];
+    }): Promise<NextBookingCurvePrioritizedSources | null>;
     readLatest(sourceKeys: readonly string[]): Promise<NextBookingCurveSourceRecord[]>;
     startBackground(context: NextBookingCurveAcquisitionContext): Promise<void>;
     startReference(options: {
@@ -110,6 +118,12 @@ export interface NextBookingCurveAcquisitionCoordinator {
     subscribe(listener: (state: NextBookingCurveAcquisitionState) => void): () => void;
     suspend(reason: NextBookingCurveAcquisitionStopReason): void;
     stop(): void;
+}
+
+export interface NextBookingCurvePrioritizedSources {
+    /** Settles after every prioritized source was stored, failed or aborted. */
+    completion: Promise<void>;
+    pendingStayDates: readonly string[];
 }
 
 export interface NextBookingCurveStoredSourceEvent {
@@ -167,6 +181,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
     let state: NextBookingCurveAcquisitionState = createInitialState();
     let activeController = new AbortController();
     let activeRequestCount = 0;
+    let currentContext: NextBookingCurveAcquisitionContext | null = null;
     let currentContextKey: string | null = null;
     let currentFacilityId: string | null = null;
     let backgroundRequestCount = 0;
@@ -210,6 +225,46 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 tasks: buildNextBookingCurveVisibleHotelCurrentTasks(context),
                 waitForCompletion: false
             });
+        },
+        async prioritizeVisibleCurrent({ scopeKey, stayDates }) {
+            const context = currentContext;
+            if (stopped || context === null) {
+                return null;
+            }
+            const visibleStayDates = new Set(context.visibleStayDates);
+            const tasks = stayDates
+                .filter((stayDate) => visibleStayDates.has(stayDate))
+                .flatMap((stayDate) => buildNextBookingCurveCurrentTasks({
+                    context,
+                    scopeKeys: [scopeKey],
+                    stayDate
+                }));
+            const existingSources = await readExistingHeadersForTasks({ context, tasks });
+            if (stopped || !matchesContext(context)) {
+                return null;
+            }
+            const dueTasks = selectNextBookingCurveDueTasks({
+                asOfDate: context.asOfDate,
+                existingSources,
+                limit: tasks.length,
+                tasks
+            });
+            // The latest selection goes first; earlier selections keep their place behind it.
+            for (const queued of queue) {
+                if (queued.priority === "critical-current") {
+                    queued.priority = "visible-current";
+                }
+            }
+            const pending = dueTasks.map((task) => (
+                enqueueTask(task, "critical-current", "interactive")
+            ));
+            if (pending.length > 0) {
+                emit();
+            }
+            return {
+                completion: Promise.allSettled(pending).then(() => undefined),
+                pendingStayDates: dueTasks.map((task) => task.stayDate)
+            };
         },
         async readLatest(sourceKeys) {
             const nextRecords = await safeReadLatest(sourceKeys);
@@ -445,6 +500,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
         planningGeneration += 1;
         abortPending("facility-context-changed");
         activeController = new AbortController();
+        currentContext = context;
         currentContextKey = contextKey;
         currentFacilityId = context.facilityId;
         legacySeedBySourceKey.clear();
@@ -798,6 +854,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             classification: mapStopClassification(reason),
             event: "stopped"
         });
+        currentContext = null;
         currentContextKey = null;
         state = {
             ...state,
