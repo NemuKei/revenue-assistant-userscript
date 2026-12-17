@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
 
 const runtime = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensRuntime.ts",
+    "../src/next/live/liveCalendarCueRuntime.ts",
     import.meta.url
 );
 const [
@@ -21,7 +21,7 @@ const [
 ] = await Promise.all([
     readFile(new URL("../src/main.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/live/liveSimilarityLensRuntime.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/next/live/liveCalendarCueRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/competitorHistoryRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/bookingCurveReferenceRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/bookingCurveRankStatusDataSource.ts", import.meta.url), "utf8"),
@@ -32,10 +32,10 @@ const [
     readFile(new URL("./run-distribution-smoke.mjs", import.meta.url), "utf8")
 ]);
 
-assert.equal(runtime.isLiveSimilarityLensCalendarRoute("/"), true);
-assert.equal(runtime.isLiveSimilarityLensCalendarRoute("/analyze/2026-08-01"), false);
-assert.match(nextRuntimeSource, /suspendForInactiveRoute\(\)/u);
-assert.match(nextRuntimeSource, /removeLiveSimilarityLensArtifacts\(documentHost\)/u);
+assert.equal(runtime.isLiveCalendarRoute("/"), true);
+assert.equal(runtime.isLiveCalendarRoute("/analyze/2026-08-01"), false);
+assert.match(nextRuntimeSource, /suspend\("suspended-route"\)/u);
+assert.match(nextRuntimeSource, /removeLiveCalendarCues\(documentHost\)/u);
 assert.match(nextRuntimeSource, /"suspended-route"/u);
 assert.doesNotMatch(
     nextEntrySource,

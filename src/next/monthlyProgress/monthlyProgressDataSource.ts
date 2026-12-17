@@ -3,7 +3,7 @@ import {
     NextReadHttpError,
     createBrowserNextReadTransport,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import { parseNextFacilityContext, type NextFacilityContext } from "../facilityContext";
 import {
     buildNextMonthlyProgressTargetYearMonths,

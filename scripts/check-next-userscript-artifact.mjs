@@ -70,13 +70,11 @@ const expectedSources = [
     "src/next/facilityContext.ts",
     "src/next/live/liveCalendarDomAdapter.ts",
     "src/next/live/liveCalendarSummaryDataSource.ts",
-    "src/next/live/liveSimilarityLensDataSource.ts",
-    "src/next/live/liveSimilarityLensEvidence.ts",
-    "src/next/live/liveSimilarityLensRuntime.ts",
-    "src/next/live/liveSimilarityLensState.ts",
-    "src/next/live/liveSimilarityLensTransport.ts",
-    "src/next/live/liveSimilarityLensView.ts",
-    "src/next/live/liveSimilarityLensViewModel.ts",
+    "src/next/live/liveCalendarCueRuntime.ts",
+    "src/next/live/liveCalendarCueView.ts",
+    "src/next/live/liveCalendarGroupEvidence.ts",
+    "src/next/live/liveTopPageContext.ts",
+    "src/next/live/nextReadTransport.ts",
     "src/next/monthlyProgress/monthlyProgressDataSource.ts",
     "src/next/monthlyProgress/monthlyProgressLegacySeedReader.ts",
     "src/next/monthlyProgress/monthlyProgressModel.ts",
@@ -93,7 +91,6 @@ const expectedSources = [
     "src/next/runtimeDomMutation.ts",
     "src/next/runtimeLease.ts",
     "src/next/runtimeMarker.ts",
-    "src/next/similarityLensModel.ts",
     "src/rankOrder.ts"
 ].sort();
 assert.equal(Array.isArray(sourceMap.sources), true, "Next source map must include sources");
@@ -153,7 +150,8 @@ assert.equal(metadata.has("require"), false, "Next candidate must not load remot
 assert.equal(metadata.has("resource"), false, "Next candidate must not load remote resources");
 assert.match(artifactText, /data-ra-next-runtime-state/u);
 assert.match(artifactText, /ready-read-only/u);
-assert.match(artifactText, /data-ra-next-similarity-lens-root/u);
+assert.match(artifactText, /data-ra-next-calendar-group-badge/u);
+assert.doesNotMatch(artifactText, /data-ra-next-(?:similarity-)?lens-/u, "the retired similarity lens must stay absent");
 assert.match(artifactText, /data-ra-next-competitor-history-root/u);
 assert.match(artifactText, /data-ra-next-booking-curve-reference-root/u);
 assert.match(artifactText, /data-ra-next-booking-curve-rank-marker/u);
@@ -192,8 +190,8 @@ assert.equal(
     true,
     "competitor endpoint contract must remain present for cache validation"
 );
-assert.equal(countMatches(artifactText, /\.transaction\s*\(/gu), 14);
-assert.equal(countMatches(artifactText, /\.getAll\s*\(/gu), 6);
+assert.equal(countMatches(artifactText, /\.transaction\s*\(/gu), 13);
+assert.equal(countMatches(artifactText, /\.getAll\s*\(/gu), 5);
 assert.equal(countMatches(artifactText, /\.openCursor\s*\(/gu), 2);
 assert.match(artifactText, /readonly/u);
 assert.match(artifactText, /readwrite/u);

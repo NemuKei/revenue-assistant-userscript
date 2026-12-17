@@ -230,7 +230,6 @@ function verifyRuntimeOwnedMutationsAreIgnored() {
         { target: externalElement }
     ]), true);
     for (const attribute of [
-        "data-ra-next-similarity-lens-root",
         "data-ra-next-sales-setting-classic-root",
         "data-ra-next-sales-setting-classic-supplement",
         "data-ra-next-booking-curve-reference-root",

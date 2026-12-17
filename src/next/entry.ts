@@ -3,8 +3,7 @@ import {
     startRevenueAssistantRuntime
 } from "./runtimeLease";
 import { resolveNextRuntimeMarker } from "./runtimeMarker";
-import { startLiveSimilarityLensRuntime } from "./live/liveSimilarityLensRuntime";
-import { createLiveSimilarityLensDataSource } from "./live/liveSimilarityLensDataSource";
+import { startLiveCalendarCueRuntime } from "./live/liveCalendarCueRuntime";
 import { startCompetitorHistoryRuntime } from "./analyze/competitorHistoryRuntime";
 import { startBookingCurveReferenceRuntime } from "./analyze/bookingCurveReferenceRuntime";
 import { createBookingCurveReferenceDataSource } from "./analyze/bookingCurveReferenceDataSource";
@@ -71,13 +70,8 @@ function startNextCandidateRuntime(): void {
         acquisition: bookingCurveAcquisition,
         calendarSummary: liveCalendarSummary
     });
-    startLiveSimilarityLensRuntime(document, window, {
+    startLiveCalendarCueRuntime(document, window, {
         calendarSummary: liveCalendarSummary,
-        dataSource: createLiveSimilarityLensDataSource({
-            acquisition: bookingCurveAcquisition,
-            documentHost: document,
-            windowHost: window
-        }),
         performanceRecorder
     });
     startCompetitorHistoryRuntime(document, window, { performanceRecorder });

@@ -19,7 +19,7 @@ const fixtureModule = await importBundledTypeScript(
     import.meta.url
 );
 const transportModule = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensTransport.ts",
+    "../src/next/live/nextReadTransport.ts",
     import.meta.url
 );
 const runtimeModule = await importBundledTypeScript(
@@ -533,7 +533,7 @@ const [
     readFile(new URL("../src/next/runtimeDomMutation.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/monthlyProgress/monthlyProgressRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/monthlyProgress/monthlyProgressStore.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/live/liveSimilarityLensTransport.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/next/live/nextReadTransport.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/monthlyProgress/monthlyProgressView.ts", import.meta.url), "utf8")
 ]);
 

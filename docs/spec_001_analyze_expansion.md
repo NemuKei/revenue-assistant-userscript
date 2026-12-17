@@ -268,7 +268,7 @@ BCL-tuned first wave の定義:
 
 ## Next Booking Curve Bootstrap / Daily Delta
 
-このsectionはClassicの全件warm cacheを延命するものではなく、Nextでcurrent、直近型reference、季節型reference、基準日レンズに必要なrooms-only sourceを保存済みデータから差分補充する独立契約である。Classicの同曜日 / 全room reference一括queueは移植せず、季節型はAnalyzeで実際に表示するscopeだけを遅延取得する。取得開始の速度は旧実運用範囲を使えるが、対象source、session上限、差分判定、停止条件はNextのbounded contractを正とする。
+このsectionはClassicの全件warm cacheを延命するものではなく、Nextでcurrent、直近型reference、季節型reference、Top calendarの補助表示に必要なrooms-only sourceを保存済みデータから差分補充する独立契約である。Classicの同曜日 / 全room reference一括queueは移植せず、季節型はAnalyzeで実際に表示するscopeだけを遅延取得する。取得開始の速度は旧実運用範囲を使えるが、対象source、session上限、差分判定、停止条件はNextのbounded contractを正とする。
 
 ### 取得対象と優先順
 
@@ -276,8 +276,7 @@ BCL-tuned first wave の定義:
 - 初回bootstrapは、表示中stay dateのホテル全体と全room groupのcurrent source、およびホテル全体の直近型reference coreが各lead-time目盛りに必要とするsourceを対象にする。現在の360〜0日前目盛りでは`as_of_date - 90日`から最大`as_of_date + 360日`のうちcoreが返すtarget weekdayだけであり、任意の連続日prefetchではない。同じsourceは1 taskへdedupeする。
 - Top backgroundのcurrentは、日付ごとにhotel / roomを揃える順ではなく、可視stay dateのhotel currentを全日分先に開始し、その後にroom group currentへ進む。青い団体cueはhotel sourceだけで描画できるため、room currentを待たせない。referenceは従来どおり全currentの後ろとする。
 - 標準calendarの月送りで可視stay date fingerprintが変わった場合は、最新の可視範囲のhotel currentだけを`visible-current`のfinite foregroundへ入れる。1 contextの候補は有効な可視stay dateごとに最大1件で、Top bootstrap 800 / daily 200 counterを消費しない。room group current、recent / seasonal reference、画面外stay dateは追加せず、保存済みsourceを先に読み、due / Classic seed / Next store / pending dedupe後の不足分だけを取得する。
-- 選択中Analyze stay date、または基準日レンズの選択stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
-- 基準日レンズでstay dateを選んだ場合は、選択日のcurrent taskを完了し、保存済み根拠を画面へ投影してから、表示期間全体のbackground計画を開始する。全期間のcoverage確認やreference補充を、青い`団n`と選択日の根拠表示のbarrierにしない。この順序変更でrequest対象、due判定、開始間隔、concurrency、session上限は変えない。
+- 選択中Analyze stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
 - Analyzeのホテル全体referenceは`visible-reference`として全currentの後ろ、backgroundの前へ置く。room group referenceはそのcardを開いたときだけ`selected-reference`として不足分を追加し、未選択room分を初期queueへ入れない。直近型はcoreが必要とする同曜日source、季節型は前年同月と2年前同月のtarget weekdayだけを対象とし、全部屋タイプ分を初回bootstrapで一括取得しない。
 - 独立した`-14日 / -7日 / +7日 / +14日`同曜日補助線、表示中scope以外の季節型reference、表示範囲外の週 / 月 / 隣接日prefetchは対象外とする。直近型coreがtarget weekdayと同じsourceを選ぶ既存算出意味は維持するが、別の同曜日線や別queueは作らない。
 - current lineは選択日のcurrent sourceが保存できた時点で先に描画し、直近型referenceはsource coverageの増加に合わせて段階更新する。reference完了をcurrent描画のbarrierにしない。
@@ -290,7 +289,7 @@ BCL-tuned first wave の定義:
 - 保存済みpointには取得後の日数による期限を設けない。後続responseが同じ`booking_curve[].date`へ異なるfinite roomsを返しても、先に保存したfinite値を置き換えない。通常差分では未保存日を追加でき、限定補修では同じ日・同じsegmentのmissing / `null`をfinite値へ埋める場合だけ許可する。宿泊日後に初めて返ったstay-date pointを`0日前`へ戻さない。
 - current taskは、future / 当日stay dateなら現在の`as_of_date`までのtailが未観測の場合にdueとする。past stay dateは、分離したlandingを1回保存できた時点で完了し、その後は年齢を理由に再取得しない。
 - 直近型reference taskは、そのsourceが新しいlead-time目盛りへ到達した場合、またはpast stay dateのlandingが未保存の場合だけdueとする。季節型のpast stay dateはlandingを保存できた時点で完了とし、同じsourceを年齢だけで再取得しない。固定7〜13日refreshや14日expiryを設けず、まだ必要な目盛りが増えていないfuture sourceを毎日再取得しない。
-- 類似比較のcurrent根拠は当日`as_of_date`まで揃ったsourceだけをreadyとする。過去prefixは破棄せず差分補充の起点として保持するが、本日のtailに見せない。直近型referenceは必要な観測点が保存済みならsource取得日の古さにかかわらず再利用できる。
+- Topの増減と団体室数のcurrent根拠は当日`as_of_date`まで揃ったsourceだけをreadyとする。過去prefixは破棄せず差分補充の起点として保持するが、本日のtailに見せない。直近型referenceは必要な観測点が保存済みならsource取得日の古さにかかわらず再利用できる。
 
 ### Classic保存済みsourceのread-through
 

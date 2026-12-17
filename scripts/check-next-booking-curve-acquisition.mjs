@@ -41,7 +41,7 @@ const runtimeModule = await importBundledTypeScript(
     import.meta.url
 );
 const transportModule = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensTransport.ts",
+    "../src/next/live/nextReadTransport.ts",
     import.meta.url
 );
 

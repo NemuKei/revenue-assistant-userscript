@@ -8,14 +8,14 @@ import {
     type LiveCalendarDomSnapshot
 } from "../live/liveCalendarDomAdapter";
 import {
-    parseLiveSimilarityLensAsOfDate,
-    parseLiveSimilarityLensCurrentSettings
-} from "../live/liveSimilarityLensDataSource";
+    parseLiveAsOfDate,
+    parseLiveCurrentSettings
+} from "../live/liveTopPageContext";
 import {
     createBrowserNextReadTransport,
     createNextReadSession,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import type { LiveCalendarSummaryDataSource } from "../live/liveCalendarSummaryDataSource";
 import {
     createNextBookingCurveCurrentRanks,
@@ -127,7 +127,7 @@ export function startBookingCurveAcquisitionRuntime(
             options.calendarSummary?.clear();
         }
         ensureRoot(surface);
-        const asOfDate = parseLiveSimilarityLensAsOfDate(documentHost);
+        const asOfDate = parseLiveAsOfDate(documentHost);
         if (asOfDate === null) {
             if (activeFingerprint !== null) {
                 activeFingerprint = null;
@@ -228,7 +228,7 @@ export function startBookingCurveAcquisitionRuntime(
             session.read({ kind: "current-settings", from: firstDate, to: lastDate })
         ]);
         const facility = parseNextFacilityContext(facilityPayload);
-        const currentSettings = parseLiveSimilarityLensCurrentSettings(currentSettingsPayload);
+        const currentSettings = parseLiveCurrentSettings(currentSettingsPayload);
         if (
             facility === null
             || currentSettings === null

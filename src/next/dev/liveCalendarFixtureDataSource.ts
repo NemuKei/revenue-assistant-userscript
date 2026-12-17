@@ -3,24 +3,11 @@ import {
     BOOKING_CURVE_RAW_SOURCE_SCHEMA_VERSION,
     type BookingCurveRawSourceRecord
 } from "../../bookingCurveRawSourceContract";
-import {
-    COMPETITOR_PRICE_ENDPOINT,
-    COMPETITOR_PRICE_SNAPSHOT_SCHEMA_VERSION,
-    type CompetitorPriceSnapshotRecord
-} from "../../competitorPriceSnapshotContract";
-import type { RankRecommendationCurrentSettingsResponse } from "../../rankRecommendation";
-import {
-    buildLiveCalendarGroupEvidence,
-    buildLiveSimilarityLensEvidence
-} from "../live/liveSimilarityLensEvidence";
+import { buildLiveCalendarGroupEvidence } from "../live/liveCalendarGroupEvidence";
 import type {
     LiveCalendarSummaryDataSource,
     LiveCalendarSummarySnapshot
 } from "../live/liveCalendarSummaryDataSource";
-import type {
-    LiveSimilarityLensDataLoadResult,
-    LiveSimilarityLensDataSource
-} from "../live/liveSimilarityLensDataSource";
 import {
     buildAdjustmentReviewEventKey,
     type AdjustmentReviewEvent
@@ -41,31 +28,6 @@ const ROOM_GROUPS = [
     { id: "rg-twin", name: "スタンダードツイン", capacity: 32 },
     { id: "rg-japanese", name: "和室", capacity: 18 }
 ] as const;
-
-export function createLiveSimilarityLensFixtureDataSource(
-    windowHost: Window = window
-): LiveSimilarityLensDataSource {
-    let stopped = false;
-    return {
-        async load(visibleStayDates) {
-            await new Promise<void>((resolve) => windowHost.setTimeout(resolve, 80));
-            if (stopped) {
-                return { status: "error", reason: "aborted", contextKey: null };
-            }
-            const scenario = parseFixtureScenario(windowHost.location.search);
-            if (scenario === "error") {
-                return { status: "error", reason: "read-failed", contextKey: "fixture:error" };
-            }
-            const facilityLabel = windowHost.document
-                .querySelector<HTMLElement>("[data-mock-facility-context]")
-                ?.textContent?.trim() ?? "";
-            return buildFixtureResult(visibleStayDates, scenario, facilityLabel);
-        },
-        stop() {
-            stopped = true;
-        }
-    };
-}
 
 export function createLiveCalendarSummaryFixtureDataSource(
     windowHost: Window = window
@@ -186,65 +148,6 @@ function buildFixtureAdjustmentEvents(
         }));
 }
 
-function buildFixtureResult(
-    visibleStayDates: readonly string[],
-    scenario: Exclude<FixtureScenario, "error">,
-    facilityLabel: string
-): LiveSimilarityLensDataLoadResult {
-    const stayDates = Array.from(new Set(visibleStayDates
-        .map((stayDate) => stayDate.replace(/-/gu, ""))
-        .filter((stayDate) => /^\d{8}$/u.test(stayDate))))
-        .sort();
-    const currentSettings = buildFixtureCurrentSettings(stayDates, scenario);
-    const records = scenario === "missing" ? [] : buildFixtureBookingRecords(stayDates, scenario);
-    const bookingReadStatus = scenario === "missing"
-        ? { status: "missing" as const, reason: "database-missing" as const }
-        : { status: "ready" as const, records };
-    const competitorRecords = scenario === "missing" ? [] : buildFixtureCompetitorRecords(stayDates);
-    const competitorReadStatus = scenario === "missing"
-        ? { status: "missing" as const, reason: "database-missing" as const }
-        : { status: "ready" as const, records: competitorRecords };
-    const contextKey = `fixture:${scenario}:${stayDates.join(",")}`;
-
-    return {
-        status: "ready",
-        contextKey,
-        facilityLabel,
-        evidence: buildLiveSimilarityLensEvidence({
-            facilityId: FIXTURE_FACILITY_ID,
-            asOfDate: FIXTURE_AS_OF_DATE,
-            visibleStayDates: stayDates,
-            currentSettings,
-            bookingRawRecords: records,
-            bookingReadStatus,
-            competitorRecords,
-            competitorReadStatus
-        })
-    };
-}
-
-function buildFixtureCurrentSettings(
-    stayDates: readonly string[],
-    scenario: Exclude<FixtureScenario, "error">
-): RankRecommendationCurrentSettingsResponse {
-    return {
-        suggest_output_current_settings: stayDates.map((stayDate) => ({
-            stay_date: stayDate,
-            rm_room_groups: ROOM_GROUPS.map((roomGroup, index) => {
-                const occupied = scenario === "zero"
-                    ? 0
-                    : 5 + ((Number(stayDate.slice(-2)) + index * 4) % Math.max(6, roomGroup.capacity - 5));
-                return {
-                    rm_room_group_id: roomGroup.id,
-                    rm_room_group_name: roomGroup.name,
-                    max_num_room: roomGroup.capacity,
-                    remaining_num_room: roomGroup.capacity - occupied
-                };
-            })
-        }))
-    };
-}
-
 function buildFixtureBookingRecords(
     stayDates: readonly string[],
     scenario: Exclude<FixtureScenario, "missing" | "error">
@@ -326,35 +229,6 @@ function buildFixtureBookingRecords(
         });
         return [hotelRecord, ...roomGroupRecords];
     });
-}
-
-function buildFixtureCompetitorRecords(stayDates: readonly string[]): CompetitorPriceSnapshotRecord[] {
-    return stayDates.filter((_, index) => index % 7 === 0).map((stayDate) => ({
-        snapshotKey: `fixture-competitor:${stayDate}`,
-        facilityId: FIXTURE_FACILITY_ID,
-        stayDate,
-        conditionSignature: `fixture:${stayDate}`,
-        searchConditionRaw: {
-            stayDate,
-            minNumGuests: 1,
-            maxNumGuests: 2,
-            competitorYadNos: ["fixture-competitor"],
-            jalanRoomTypes: null,
-            mealTypes: null,
-            planNameWords: null,
-            planNameContains: null
-        },
-        fetchedAt: "2026-07-22T05:00:00.000Z",
-        source: "analyze-open",
-        endpoint: COMPETITOR_PRICE_ENDPOINT,
-        query: `date=${stayDate}`,
-        schemaVersion: COMPETITOR_PRICE_SNAPSHOT_SCHEMA_VERSION,
-        competitorSet: [{ yadNo: "fixture-competitor", name: "比較ホテル" }],
-        payload: {
-            own: null,
-            competitors: []
-        }
-    }));
 }
 
 function parseFixtureScenario(search: string): FixtureScenario {

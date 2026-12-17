@@ -15,11 +15,11 @@
 - `Classic`: 現在公開中の userscript。既存の name / namespace / filename / updateURL / downloadURL / 公開 URL を維持し、Next への cutover までは凍結する。
 - `Next`: Classicとは別 identity の userscript。`userscript.next.config.mjs` と `src/next/entry.ts` を共通の入口にし、local candidateは`.tmp/vite-next-candidate/revenue-assistant-next.candidate.user.js`へ自己更新URLなしで生成する。公開版は明示承認されたmanual workflowだけがNext専用URLへ生成・配信し、local candidateや`dist/`をそのまま公開しない。
 - Classic と Next を同じ Revenue Assistant tab で同時に実行しない。初期 Next QA は Tampermonkey で Classic を無効化してから reload する。Next は既に描画済みの Classic DOM を検出すると停止するが、現公開 Classic が後から起動する競合までは防げない。
-- Next のcalendar entryは、表示中カレンダーだけへ接続するread-onlyな基準日レンズである。利用者が`基準日を選ぶ`を押した後だけ確認済み2 endpointを各1回GETし、OHはcurrent settings、個人 / 団体は既存booking curve raw cache、競合は既存snapshot cacheから読む。facility、room type、source、current as-of、stay dateのguardを満たさない値を採用せず、競合snapshotの取得時刻を最新性保証や類似判定に使わない。
+- Next のTopは、表示中カレンダーへ団体室数と前回調整日を補い、標準の料金ランク一括反映dialogへ調整後の伸びと同曜日平均を補うread-only表示である。facility、source、current as-of、stay dateのguardを満たさない値は採用しない。
 - 次回調整のrank期待範囲へ向けたfirst sliceは、Top calendarが可視範囲へ既に行うrank status 1 GETのruntime validation済みresponseだけを再利用する。追加GETを開始せず、非PIIのrank change eventと取得range coverageをNext専用IndexedDB `revenue-assistant-next-rank-learning`へbounded保存する。facility最大4,096 event / 120 coverage、valid event batch最大512、施設Web Lock、deterministic key、constraint-backed `add`、atomic pruneを使う。raw response、room名、reflector名、価格・在庫、予約・顧客情報は保存しない。first sliceは期待値や成功率を表示せず、隣接1段変更の独立decision clusterとexact 3日 / 7日個人pickupをsynthetic dataで評価する。event 0件を`変更なし`へ推測しない。
 - Next のAnalyze entryは、可視な標準競合価格本文の末尾へClassic / Nextのbrowser-local履歴を統合表示する。facility labelが一致する未保存日の現在stay dateだけ、既存の競合一覧 / 競合価格GETを各最大1回使い、部屋 / 食事指定なし・1〜6名のsnapshotをJST日単位でNext専用IndexedDBへ最大1件保存する。週・月・周辺日程のbackground prefetch、raw response保存、Classic DB変更、Revenue Assistant write操作は行わない。
 - Next公開版`0.2.0.21`は、販売設定と標準booking curveのrank読取をpage-memoryで共有する`0.2.0.20`を維持しつつ、販売設定で部屋cardを開く際のnative DOM remountをroute離脱と誤認し、同一施設のrank sequencesを再取得する不具合を修正した。一時的なremountではpending read / snapshot / open scopeを保持し、実際の非表示ではcancel、route / stay date変更ではresetする。focused / full checks、実ブラウザfixture、main同期、manual publication、公開artifact / Classic baseline照合に加え、installed runtime `0.2.0.21`の通常Chrome受け入れを完了した。販売設定で2 roomを開き、標準booking curveへ移動してroom scopeを選び、販売設定へ戻る安定した監視区間では、Next由来のrank status / rank sequencesは各1 GET、Revenue Assistant request 30件はすべてGET、失敗0件で、Revenue Assistant writeは0だった。標準UI、root cleanup、consoleにも異常はなかった。Classic再公開は引き続き別gateとする。
-- 現在のNext公開版`0.2.0.45`は、Topの標準月送りで可視3か月が変わった場合も、保存済みの団体cueを先に返し、不足する可視hotel currentだけを有限foregroundで継続取得する。初回表示は従来のTop background内、月送り後はTop 800 / 200の残枠外で35ms / concurrency 20とし、次の月送りでは古いrangeを止めて最新rangeへ追従する。room group、reference、画面外日、半年prefetchは追加しない。`基準日から似た日を探す`を標準カレンダー後へ下げた配置、90日価格推移の部屋タイプ / 食事filter、競合価格と価格推移Tooltipの共通正負色、Analyze販売設定のroom scope順ランク変更履歴、保存済み表示先行、停止guard、Revenue Assistant write 0を維持する。20 sample未満のSLOは引き続きprovisionalとする。
+- 現在のNext公開版`0.2.0.45`は、Topの標準月送りで可視3か月が変わった場合も、保存済みの団体cueを先に返し、不足する可視hotel currentだけを有限foregroundで継続取得する。初回表示は従来のTop background内、月送り後はTop 800 / 200の残枠外で35ms / concurrency 20とし、次の月送りでは古いrangeを止めて最新rangeへ追従する。room group、reference、画面外日、半年prefetchは追加しない。90日価格推移の部屋タイプ / 食事filter、競合価格と価格推移Tooltipの共通正負色、Analyze販売設定のroom scope順ランク変更履歴、保存済み表示先行、停止guard、Revenue Assistant write 0を維持する。20 sample未満のSLOは引き続きprovisionalとする。
 
 現在のNext導入リンク: [Revenue Assistant NextをTampermonkeyでインストール / 更新](https://nemukei.github.io/revenue-assistant-userscript/next/revenue-assistant-next.user.js)
 - `RAU-RR-66`のTop calendar live gateも完了した。通常Chromeの次月表示 / 今月復帰でrank status各1 GET、rank sequences 0、Revenue Assistant write 0を確認し、値を出さないreadonly probeでrank-learning DBのschema、件数、field allowlistを照合した。実分布は`RAU-RR-67`の停止条件に達していないため、上下判断UIはまだ実装しない。詳細なlive snapshotは[現行仕様/課題](https://github.com/NemuKei/revenue-assistant-userscript/issues/29)を正とする。
@@ -47,9 +47,9 @@ npm run check
 - `npm run build:vite:fixture`: Vite fixture preview を build
 - `npm run build:vite:candidate`: 正規 `dist` を上書きしない Vite candidate userscript build を `.tmp/vite-candidate/` に生成
 - `npm run build:next:candidate`: Next の独立 userscript candidate を `.tmp/vite-next-candidate/` に生成
-- `npm run dev:next:fixture`: Next の類似度モデル、実画面接続shell、Analyze競合履歴 / booking curve / 価格推移、月次実績の合成fixtureを `http://127.0.0.1:5173/dev/fixtures/` 以下でpreview
-- `npm run build:next:fixture`: Next の基準日レンズ / Analyze競合履歴 / booking curve / 価格推移 / 月次実績fixtureを `.tmp/vite-next-fixture/` に生成
-- `npm run check:next`: Next の型、lint、runtime lease、calendar rank-learning capture / 3日・7日coverage、live shell、Analyze parity / 競合履歴 / booking curve / 価格推移、月次実績、類似度model、live evidence、data source、GET allowlist、readonly owner / bounded writer owner、artifact metadata、candidate / fixture buildをまとめて確認。DOM interactionとログイン済み実画面の取得結果はBrowser QAで別途確認する
+- `npm run dev:next:fixture`: Next の実画面接続shell、Analyze競合履歴 / booking curve / 価格推移、月次実績の合成fixtureを `http://127.0.0.1:5173/dev/fixtures/` 以下でpreview
+- `npm run build:next:fixture`: Next のlive shell / Analyze競合履歴 / booking curve / 価格推移 / 月次実績fixtureを `.tmp/vite-next-fixture/` に生成
+- `npm run check:next`: Next の型、lint、runtime lease、calendar rank-learning capture / 3日・7日coverage、live shell、Analyze parity / 競合履歴 / booking curve / 価格推移、月次実績、live evidence、data source、GET allowlist、readonly owner / bounded writer owner、artifact metadata、candidate / fixture buildをまとめて確認。DOM interactionとログイン済み実画面の取得結果はBrowser QAで別途確認する
 - `npm run collect:next-performance`: stdinのNext performance marker配列またはJSON Linesを、source revision / schema / request profile / route / warm・revalidate / room数band別に集計する。履歴は保存せず、20件未満は`provisional`のまま出力する
 - `npm run collect:next-performance:live -- --seconds 300`: CDP port 9222のRevenue Assistant tabからsingle-run markerを明示した時間だけprocess memoryへ集め、p95 / median / max / coverage / 除外理由をsanitized出力する。userscript storageやrepo fileへ書き込まない
 - `npm run check:classic-publication`: Classicの公開baseline manifest、workflow allowlist、公開権限もdeploy処理も持たないverify-only workflowの完全一致をoffline検査。`-- --live` を付けると公開URLのmetadata、bytes、SHA-256とGitHub Actions run provenanceも照合する
@@ -87,7 +87,7 @@ npm run build
 npm run build:vite:candidate
 npm run build:compare:vite
 
-# Next の独立 candidate と基準日レンズ fixture を確認
+# Next の独立 candidate と fixture を確認
 npm run check:next
 
 # React component 変更後の追加診断
@@ -97,7 +97,7 @@ npm run react:doctor -- --scope full
 git diff --check
 ```
 
-`npm run check` は repo 全体の typecheck / lint の後に Classic artifact を build します。`npm run check:next` も repo 全体の typecheck / lint を通し、続けて Next 専用の runtime lease、類似度 model、artifact metadata、candidate / fixture build を確認します。
+`npm run check` は repo 全体の typecheck / lint の後に Classic artifact を build します。`npm run check:next` も repo 全体の typecheck / lint を通し、続けて Next 専用の runtime lease、artifact metadata、candidate / fixture build を確認します。
 
 Nextのlive performance baselineは、markerを含む公開版へTampermonkeyを更新し、再ログインした後だけ開始します。`npm run chrome:debug:default-profile:resume`でCDP port 9222を有効にし、次のcollector実行中にTop、基準日選択、Analyze販売設定、room open、競合価格を通常操作します。collectorは同じpage runで上書きされるmarkerをprocess memory内だけで保持し、施設、宿泊日、部屋、価格、在庫、request / responseを出力しません。cache削除や強制全件取得でsampleを作らず、自然に発生したwarm / revalidateを分け、20件未満は達成判定へ使いません。
 

@@ -4,14 +4,6 @@ export type ExistingIndexedDbReadResult<T> =
     | { status: "unavailable"; reason: "indexeddb-unavailable" | "database-list-unavailable" }
     | { status: "error"; reason: "database-list-failed" | "database-open-failed" | "database-open-blocked" | "read-failed" };
 
-export interface ExistingIndexedDbReadOptions {
-    databaseName: string;
-    databaseVersion: number;
-    storeName: string;
-    indexName: string;
-    keys: readonly IDBValidKey[];
-}
-
 export interface ExistingIndexedDbPrimaryKeyReadOptions {
     databaseName: string;
     databaseVersion: number;
@@ -36,77 +28,8 @@ export interface ExistingIndexedDbLatestRangeReadOptions {
     upperBound: IDBValidKey;
 }
 
-const EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT = 1;
 const EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT = 512;
 const EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT = 4_096;
-
-export async function readExistingIndexedDbRecordsByIndexKeys<T>(
-    options: ExistingIndexedDbReadOptions
-): Promise<ExistingIndexedDbReadResult<T>> {
-    if (typeof window === "undefined" || !("indexedDB" in window)) {
-        return { status: "unavailable", reason: "indexeddb-unavailable" };
-    }
-    if (typeof window.indexedDB.databases !== "function") {
-        return { status: "unavailable", reason: "database-list-unavailable" };
-    }
-
-    let databases: IDBDatabaseInfo[];
-    try {
-        databases = await window.indexedDB.databases();
-    } catch {
-        return { status: "error", reason: "database-list-failed" };
-    }
-    const databaseInfo = databases.find((database) => database.name === options.databaseName);
-    if (databaseInfo === undefined) {
-        return { status: "missing", reason: "database-missing" };
-    }
-    if (
-        typeof databaseInfo.version === "number"
-        && databaseInfo.version !== options.databaseVersion
-    ) {
-        return { status: "missing", reason: "version-mismatch" };
-    }
-
-    let databaseResult: Awaited<ReturnType<typeof openExistingDatabase>>;
-    try {
-        databaseResult = await openExistingDatabase(options.databaseName);
-    } catch {
-        return { status: "error", reason: "database-open-failed" };
-    }
-    if (!databaseResult.ok) {
-        return databaseResult.result;
-    }
-    const database = databaseResult.database;
-    try {
-        if (database.version !== options.databaseVersion) {
-            return { status: "missing", reason: "version-mismatch" };
-        }
-        if (!database.objectStoreNames.contains(options.storeName)) {
-            return { status: "missing", reason: "store-missing" };
-        }
-
-        const transaction = database.transaction(options.storeName, "readonly");
-        const completion = waitForReadonlyTransaction(transaction);
-        const store = transaction.objectStore(options.storeName);
-        if (!store.indexNames.contains(options.indexName)) {
-            transaction.abort();
-            await completion.catch(() => undefined);
-            return { status: "missing", reason: "index-missing" };
-        }
-        const index = store.index(options.indexName);
-        const uniqueKeys = deduplicateKeys(options.keys);
-        const recordsPromise = Promise.all(uniqueKeys.map(
-            (key) => readRecordsByKey<T>(index, key)
-        ));
-        const [recordsByKey] = await Promise.all([recordsPromise, completion]);
-        const records = recordsByKey.flat();
-        return { status: "ready", records };
-    } catch {
-        return { status: "error", reason: "read-failed" };
-    } finally {
-        database.close();
-    }
-}
 
 export async function readExistingIndexedDbRecordsByPrimaryKeys<T>(
     options: ExistingIndexedDbPrimaryKeyReadOptions
@@ -363,21 +286,6 @@ async function openExistingDatabase(databaseName: string): Promise<
                 ok: false,
                 result: { status: "error", reason: "database-open-blocked" }
             });
-        };
-    });
-}
-
-function readRecordsByKey<T>(index: IDBIndex, key: IDBValidKey): Promise<T[]> {
-    return new Promise((resolve, reject) => {
-        const request = index.getAll(
-            IDBKeyRange.only(key),
-            EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT
-        );
-        request.onsuccess = () => {
-            resolve(request.result as T[]);
-        };
-        request.onerror = () => {
-            reject(request.error ?? new Error("readonly IndexedDB request failed"));
         };
     });
 }

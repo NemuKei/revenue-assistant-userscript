@@ -7,11 +7,11 @@ const summaryModule = await importBundledTypeScript(
     import.meta.url
 );
 const transportModule = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensTransport.ts",
+    "../src/next/live/nextReadTransport.ts",
     import.meta.url
 );
-const viewModelModule = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensViewModel.ts",
+const cueViewModule = await importBundledTypeScript(
+    "../src/next/live/liveCalendarCueView.ts",
     import.meta.url
 );
 const contractModule = await importBundledTypeScript(
@@ -26,7 +26,7 @@ const acquisitionRuntimeSource = await readFile(
 assert.equal(
     entrySource.match(/calendarSummary: liveCalendarSummary/gu)?.length,
     3,
-    "the bulk rank calendar, lens, and acquisition runtimes must share one in-memory calendar summary"
+    "the bulk rank calendar, calendar cue, and acquisition runtimes must share one in-memory calendar summary"
 );
 assert.match(
     entrySource,
@@ -177,7 +177,7 @@ assert.deepEqual(firstSnapshot.adjustmentEvents.map((event) => ({
     stayDate: "20260812"
 }], "the same rank-status response must provide page-memory-only review events");
 assert.equal(
-    viewModelModule.getCurveCurrentRooms(firstSnapshot.calendarGroups[0].groupCurve),
+    cueViewModule.getLiveCalendarCurrentGroupRooms(firstSnapshot.calendarGroups[0]),
     3,
     "stored hotel-scope group rooms must be available before base-date selection"
 );

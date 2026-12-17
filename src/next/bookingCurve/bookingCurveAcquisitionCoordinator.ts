@@ -2,7 +2,7 @@ import {
     NextReadHttpError,
     createBrowserNextReadTransport,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     NEXT_BOOKING_CURVE_BOOTSTRAP_REQUEST_LIMIT,
     NEXT_BOOKING_CURVE_CONCURRENCY,

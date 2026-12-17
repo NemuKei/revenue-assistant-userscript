@@ -1,8 +1,5 @@
-import {
-    createLiveCalendarSummaryFixtureDataSource,
-    createLiveSimilarityLensFixtureDataSource
-} from "./liveSimilarityLensFixtureDataSource";
-import { startLiveSimilarityLensRuntime } from "../live/liveSimilarityLensRuntime";
+import { createLiveCalendarSummaryFixtureDataSource } from "./liveCalendarFixtureDataSource";
+import { startLiveCalendarCueRuntime } from "../live/liveCalendarCueRuntime";
 import { detectLegacyClassicRuntime, startRevenueAssistantRuntime } from "../runtimeLease";
 import { resolveNextRuntimeMarker } from "../runtimeMarker";
 import { createNextPerformanceRecorder } from "../performance/nextPerformanceRecorder";
@@ -19,10 +16,8 @@ const runtimeResult = startRevenueAssistantRuntime({
             sourceRevision: "fixture",
             windowHost: window
         });
-        const calendarSummary = createLiveCalendarSummaryFixtureDataSource(window);
-        startLiveSimilarityLensRuntime(document, window, {
-            calendarSummary,
-            dataSource: createLiveSimilarityLensFixtureDataSource(window),
+        startLiveCalendarCueRuntime(document, window, {
+            calendarSummary: createLiveCalendarSummaryFixtureDataSource(window),
             isCalendarRoute: (location) => location.pathname === "/"
                 || location.pathname === "/dev/fixtures/next-live-shell/",
             performanceRecorder

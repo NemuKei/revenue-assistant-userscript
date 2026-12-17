@@ -2,7 +2,7 @@
 
 ## Purpose
 
-この仕様は、Revenue Assistant のトップ画面で基準日から類似日候補を見つけ、Analyze 画面で詳細根拠を確認するための外部挙動、入力、判定単位、状態管理、UI 契約、未確認論点を定義する。旧版の表形式料金調整候補は履歴として残すが、Nextの入口契約にはしない。
+この仕様は、Revenue Assistant のトップ画面の標準カレンダーと一括反映dialogで判断材料を補い、Analyze 画面で詳細根拠を確認するための外部挙動、入力、判定単位、状態管理、UI 契約、未確認論点を定義する。旧版の表形式料金調整候補は履歴として残すが、Nextの入口契約にはしない。
 
 最初の目的は、自動価格変更ではなく、RM（Revenue Manager）が調整を検討する日をカレンダーから短時間で見つけ、必要なときだけ部屋タイプ別根拠へ進めることである。
 
@@ -19,10 +19,9 @@ first phase では、推奨レート金額を出さない。Revenue Assistant �
 
 この仕様には Classic の凍結済み契約、Nextの現行契約、過去の未公開設計証拠が併存する。記述が競合する場合は次の順で適用する。
 
-- `Next`: 現行の実装・配布対象。標準カレンダーの後ろに置く`基準日から似た日を探す`を補助入口とし、表形式の料金調整候補は表示しない。詳細根拠はAnalyzeのbooking curve、競合価格履歴、90日価格推移で確認する。
+- `Next`: 現行の実装・配布対象。Topは標準カレンダーの団体室数・前回調整日と、標準の料金ランク一括反映dialogの補助表示に絞り、別panelや表形式の料金調整候補は表示しない。詳細根拠はAnalyzeのbooking curve、競合価格履歴、90日価格推移で確認する。
 - `Classic`: 凍結した旧公開契約。カレンダー下9列list / row previewはNextへ戻さない。Classicの慣れたTop / Analyze UI、booking curve、競合価格、価格推移、OH / 個人 / 団体の見方は、問題が確認された箇所以外の表示baselineとして扱う。
-- `calendar decision workspace`、`今日の判断 rail`、旧料金調整候補listに関する節は設計履歴であり、Nextのactive contractではない。現在の基準日レンズと矛盾する場合は適用しない。
-- 類似日候補の重み、閾値、最大表示件数は合成データ上の仮説であり、実データ評価前のproduction scoring契約とはしない。
+- `calendar decision workspace`、`今日の判断 rail`、旧料金調整候補listに関する節は設計履歴であり、Nextのactive contractではない。現在のTop契約と矛盾する場合は適用しない。
 
 ## Ownership And Update Trigger
 
@@ -42,7 +41,7 @@ first phase では、推奨レート金額を出さない。Revenue Assistant �
 
 ## Product Intent / Background
 
-RAU の主線は、独立した本格 RMS（Revenue Management System）を先に作ることではなく、Revenue Assistant 画面上でレート調整判断を軽くすることである。Analyze 日付ページでは、booking curve、部屋タイプ別 card、全体 / 個人 / 団体、reference curve、rank marker、競合価格 snapshotが段階的に入っている。トップ画面では表を増やさず、標準カレンダーから基準日と類似日候補を見つけ、Analyze 画面で詳細根拠を確認できるようにする。
+RAU の主線は、独立した本格 RMS（Revenue Management System）を先に作ることではなく、Revenue Assistant 画面上でレート調整判断を軽くすることである。Analyze 日付ページでは、booking curve、部屋タイプ別 card、全体 / 個人 / 団体、reference curve、rank marker、競合価格 snapshotが段階的に入っている。トップ画面では表を増やさず、標準カレンダーで日付を選び、Analyze 画面で詳細根拠を確認できるようにする。
 
 推奨レート金額を出すには、少なくとも次の情報が必要になる。
 
@@ -57,9 +56,9 @@ RAU の主線は、独立した本格 RMS（Revenue Management System）を先�
 
 これらが揃わない段階で金額を出すと、利用者は「RAU が提示した金額が正しい」と受け取りやすい。金額推奨は責任が大きく、間違った場合の影響も大きい。一方で、Revenue Assistant の実操作が販売 rank の変更中心であるなら、first phase の recommendation は `維持`、`1段階上げ検討`、`1段階下げ検討`、`監視`、`判定対象外` のような離散判断として扱うほうが自然である。
 
-トップカレンダーの badge だけでは、RM が「何から作業するか」を決めにくい。一方で、カレンダーは日付と曜日を位置で把握でき、既存業務との認知差が小さい。2026-07-17 以降に検討した Next 設計候補では、既存カレンダーを空間的な基準として残し、`今日の判断` rail と選択詳細で優先度の高い `stayDate x roomGroup` を確認する decision workspace を試した。この設計は未公開の evidence であり、Classic のカレンダー下 9 列 list を置き換えた公開契約ではない。Next は、基準日を選択したときだけ似た日を浮かせる基準日レンズを現行の主導線とする。
+トップカレンダーの badge だけでは、RM が「何から作業するか」を決めにくい。一方で、カレンダーは日付と曜日を位置で把握でき、既存業務との認知差が小さい。2026-07-17 以降に検討した Next 設計候補では、既存カレンダーを空間的な基準として残し、`今日の判断` rail と選択詳細で優先度の高い `stayDate x roomGroup` を確認する decision workspace を試した。この設計は未公開の evidence であり、Classic のカレンダー下 9 列 list を置き換えた公開契約ではない。その後に主導線とした基準日レンズ（`基準日から似た日を探す`）も、日常利用で使われていないとの利用者判断により廃止した。Next は標準カレンダーと一括反映dialogの中で判断材料を補う。
 
-Analyze は詳細確認の場として扱う。トップ画面では基準日と類似日候補の根拠要約を出し、Analyze では booking curve、全体 / 個人 / 団体、reference curve、rank 履歴、競合価格などの詳細根拠を見る。基準日または類似日から標準の日付遷移を再利用し、対象日を保ったままAnalyzeへ進めるようにする。
+Analyze は詳細確認の場として扱う。トップ画面では日付ごとの短い補助表示だけを出し、Analyze では booking curve、全体 / 個人 / 団体、reference curve、rank 履歴、競合価格などの詳細根拠を見る。標準の日付遷移を再利用し、対象日を保ったままAnalyzeへ進めるようにする。
 
 全体 rooms の上振れだけを根拠に個人価格 rank を上げると、団体による押し上げを個人需要の上振れとして誤読する可能性がある。したがって `all` だけではなく、`transient` と `group` を分ける。`all` が基準より多くても `group` が主因なら、個人価格 rank の上げ検討は抑制する。`transient` または個人需要の推定が基準より多いかを重視する。
 
@@ -77,7 +76,7 @@ Analyze は詳細確認の場として扱う。トップ画面では基準日と
    Revenue Assistant の実操作は、販売 rank の変更を中心に行う可能性が高い。first wave では、操作単位に合う `上げ検討`、`下げ注意`、`監視`、`判定対象外` を出すほうが、未確認データを使った金額提示より安全である。推奨レート金額を出すには、プラン、人数、食事条件、販売中価格、競合価格、rank ladder、rank 別価格表、施設方針を合わせて確認する必要がある。これらが揃わない状態で金額を出すと、RAU が価格を断定したように見える。現在 rank と rank ladder が取得できると確認できた場合は、`推奨ランク方向` から `1段階上げ検討` や `1段階下げ検討` のような隣接 rank recommendation へ進める。実価格または rank price table が取れるまでは、厳密な価格弾力性ではなく `ランク反応度` として扱う。
 
 2. トップ画面をcalendar-firstにする理由。
-   RMは日付と曜日の位置関係を標準カレンダーで把握している。別の候補表を主役にすると、同じ期間を別の並びで読み直す必要がある。Nextは利用者が1日を基準日に選んだときだけ類似日候補を浮かせ、OH、個人、団体、競合を分けて比較する。部屋タイプ別の深い根拠はAnalyzeで確認する。過去に試した`今日の判断 rail`と`stayDate × roomGroup`の作業キューは設計証拠として残すが、activeな入口契約にはしない。
+   RMは日付と曜日の位置関係を標準カレンダーで把握している。別の候補表を主役にすると、同じ期間を別の並びで読み直す必要がある。Nextは標準カレンダーの位置関係を保ったまま短い補助表示を加える。部屋タイプ別の深い根拠はAnalyzeで確認する。過去に試した`今日の判断 rail`と`stayDate × roomGroup`の作業キューは設計証拠として残すが、activeな入口契約にはしない。
 
 3. 様子見 cooldown が必要な理由。
    利用者が候補を見たうえで「今は触らない」と判断したものが出続けると、recommendation list は作業キューではなくノイズになる。`様子見` は false positive ではなく、人間が「今はタイミングではない」と判断したログである。`対応不要` は false positive 候補であり、同じ根拠を再表示しないための model 改善 input である。したがって `snoozed_by_user` と `dismissed_by_user` は別状態にする。様子見中でも、priority、confidence、個人需要 pickup、残室率、競合価格、主因、reasonFingerprint が大きく変われば再表示できるようにする。reasonFingerprint は、同じ根拠の繰り返し通知と、新しい根拠による再通知を分けるために持つ。
@@ -103,18 +102,9 @@ Analyze は詳細確認の場として扱う。トップ画面では基準日と
 
 Next first phase の候補では次を行う。Classic への公開済み変更を意味しない。
 
-- 既存カレンダー上で 1 日を基準日に選び、そのときだけ類似日を最大6日浮かせる。カレンダー全体の常時 cluster 色分けは行わない。
-- 実画面接続の最初の shell は、通常の日付 click / Analyze 遷移を維持し、`基準日を選ぶ` を明示した選択モード中の次の1日だけを基準日として捕捉する。calendar DOM を安全に特定できない場合、Classic marker、重複 root を検出した場合は fail closed する。
-- 狭幅時の Next shell は、Revenue Assistant 側の親要素が viewport より広い固定幅でもその幅を引き継がず、shell 自身を viewport 内へ制限する。Next 自身がdocumentの横overflowを増やさず、OH / 個人 / 団体 / 競合の4指標を読めることを受け入れ条件とする。Revenue Assistant本体のcalendarや親要素の幅、responsive挙動は変更しない。
-- `D-20260807-003` / `RAU-UX-155` 以降はcalendar-firstを維持するため、user-facing見出しを内部設計名の`類似日レンズ`ではなく`基準日から似た日を探す`とする。`RAU-UX-178`以降は標準カレンダーを先に表示し、この補助入口のrootを標準カレンダー全体の直後へ置く。候補一覧と比較詳細はviewport幅にかかわらず初期折りたたみにし、先にcalendar上の`基準` / `類似` / `比較` markerを見せる。候補一覧を開いたdesktopでは3列で圧縮し、900px以下の既存2列 / 1列layoutを維持する。利用者が候補一覧または比較詳細を開いた場合は、room typeや比較選択、root再mountによる再描画後も開状態を維持する。680px以下ではbutton / selectを44px以上、Next root自身の横overflowを0とする。
-- 類似度は OH、個人 pace、団体 pace、競合価格を別 dimension として扱い、score とともにどの dimension が近いかを説明する。OH / 個人 / 団体 / 競合を統合ラベルへ潰さない。
-- 欠損 dimension は明示し、個人とほか2 dimension以上が揃わない日を強い類似候補にしない。0 は欠損と同一視せず `0` と表示し、別の値から差し引いて個人または団体を推測しない。
-- live adapterは、基準日未選択ではrequestを行わず、選択後だけ`/api/v2/yad/info`と`/api/v1/suggest/output/current_settings`を各1回GETする。同じ選択中のin-flightだけを重複排除し、完了結果やerrorは保持しない。calendarの同一context再描画ではruntimeが再loadしないため追加GET 0とするが、利用者が基準日を明示的に選び直した場合は施設を再検証して2 endpointを再読込する。施設APIの名称が現在のvisible headerに存在しない、calendar本体が差し替わる、またはcalendarが一時消失した場合は、旧施設・旧期間の基準日、比較、根拠とin-flight結果を破棄する。booking curveと競合価格は既存IndexedDBをreadonlyで読み、database作成、upgrade、全件scan、Classic recordの保存・更新・削除を行わない。通常の表示読込は完全一致keyを使い、booking curve差分取得のcoverage判定だけは`docs/spec_001_analyze_expansion.md`の上限付き`facility-asof`逆順cursorを使える。
-- facility identityは`yad_no`だけから作り、APIの施設名は現在の表示contextをfail closedで確認するguardにだけ使う。as-ofは画面の`最終データ更新`、OHはcurrent settingsのstay date / room group一致、個人 / 団体はbooking curve raw cacheのfacility / stay date / as-of / room group / endpoint / query完全一致を必須とする。booking curveはcurrent settingsから組み立てた既存primary keyだけを1件ずつ読み、過去as-ofを探索しない。そのため`古い保存値`はproduction到達状態ではなく合成fixtureだけの防御表示である。競合snapshotはfacility / stay dateの既存indexから1日最大1件だけ読み、index順のそのrecordについて保存有無と取得時刻を示すだけで最新性を保証しない。room type対応未確認のため類似scoreへ入れない。境界を確認できない値は`未取得`またはerrorとし、DOMの標準数値や名称fallbackで補わない。
-- 類似日を部分選択し、基準日と同じ画面で日別の OH、個人、団体、競合を比較できるようにする。基準日を変えた場合は比較選択を reset する。
-- 同曜日は説明 tag として表示できるが、初期 scoring の隠れた加点にはしない。重み、閾値、最大件数は合成 fixture の仮説であり、実データ評価前に固定しない。
+- Topでは標準カレンダーの操作と見た目を維持し、団体室数`団n`と前回調整からの`n日前`だけを各日付へ補う。calendar DOM を安全に特定できない場合、Classic marker を検出した場合は fail closed する。
+- 基準日を選んで類似日を浮かせるpanel（`基準日から似た日を探す`）、類似度score、日付の選択モード、専用の`/api/v2/yad/info` / `current_settings`再読込、競合価格cacheのTop参照を戻さない。再検討する場合は新しい利用目的とspecから始める。
 - 深い根拠は Analyze、booking curve、競合価格、価格推移 graph で確認できる導線を残す。Classic候補表の単一行rank調整、様子見、対応不要はNextへ持ち込まない。将来これらの操作を戻す場合は、表の復元とは分け、現行のcalendar-first導線とwrite安全条件を満たす別判断とする。
-- first UI shell は read-only とし、類似日の選択だけで rank 変更、browser-local decision、一括調整、write API を実行しない。
 
 ### Top Calendar Preselection Summary
 
@@ -136,7 +126,6 @@ Nextの性能目標は、全background取得の完了時間ではなく、RMがT
 | Top shell | 可視Top host確認から、標準calendarを塞がないNext shellが描画されるまで | p95 1,000ms以内 |
 | Top 保存済み団体cue | 可視Top host確認から、exactな保存済みhotel sourceを持つ全可視日に`団n`が描画され、対象日数 / 利用可能日数が確定するまで | p95 2,000ms以内 |
 | Top 前回調整cue | 可視Top host確認から、可視rangeのrank status最大1 GETがreadyとなり、有効eventを持つ日へ経過日数が描画されるまで | p95 3,000ms以内 |
-| Top 基準日判断 | 基準日の明示選択から、必要なexact current evidenceと類似日が`ready`になるか、完全な入力coverageから候補0件が確定するまで | p95 3,000ms以内 |
 | Analyze shell | 対象Analyze surface確認から、loading / cached stateを示すNext shellが描画されるまで | p95 1,000ms以内 |
 | Analyze 全体判断 | `販売設定` surface確認から、全体summaryとhotel current curveが判断可能になるまで | warm p95 2,000ms以内、revalidate p95 3,000ms以内 |
 | Analyze 選択room current | room curveの明示openから、そのroomのexact current lineが描画されるまで | p95 3,000ms以内 |
@@ -154,7 +143,7 @@ latencyとcoverageは別SLIとし、outcomeは次の意味へ固定する。
 | outcome | 意味 | SLOでの扱い |
 | --- | --- | --- |
 | `ready` | 必要なexact currentとmilestone必須fieldが揃った | 対象のdecision-ready SLOへ数える |
-| `empty` | 必要なreadがすべて正常終了しcoverageも完全だが、rank eventまたは類似候補が意味上0件だった | Topのresolution SLOへ数える。booking curve / room summaryのsource欠損には使わない |
+| `empty` | 必要なreadがすべて正常終了しcoverageも完全だが、rank eventが意味上0件だった | Topのresolution SLOへ数える。booking curve / room summaryのsource欠損には使わない |
 | `partial` | 必要なsourceまたはfieldが欠け、判断材料が不足した | explanation latencyへだけ数える |
 | `error` | auth / permission / rate-limit以外を含む終端error | explanation latencyとerror件数へだけ数える |
 | `aborted` | hidden、context変更、利用者cancel、runtime停止 | latency母集団から除外しabort件数へ残す |
@@ -175,14 +164,14 @@ Next は Classic の画面配置を複製しない。実務上の責務を、`�
 
 | Classic の契約 | 判断 | Next target contract | current evidence | cutover gate |
 | --- | --- | --- | --- | --- |
-| カレンダー下の9列候補表の表構造 / 行内配置 | 廃止 | 基準日を選んだときだけ類似日を浮かせ、同じ画面で部分選択する。候補の探索と週・block単位の判断をカレンダーへ集約し、旧表の構造と行内配置の再現を parity 条件にしない。booking curve / 競合価格preview自体は各機能行の移行gateまで保持する | NextのTopは基準日レンズを実装し、旧9列表を表示しない。fixture / liveで基準日選択、類似marker、部分比較、Analyze導線を確認済み | 基準日なしでは強調0、選択後だけ候補表示、通常の日付click維持、対象日と比較選択が一致する |
+| カレンダー下の9列候補表の表構造 / 行内配置 | 廃止 | 日付の探索と週・block単位の判断を標準カレンダーへ集約し、旧表の構造と行内配置の再現を parity 条件にしない。booking curve / 競合価格preview自体は各機能行の移行gateまで保持する | NextのTopは標準カレンダーの補助表示だけとし、旧9列表を表示しない | 通常の日付click維持、route離脱時の補助表示0 |
 | Revenue Assistant標準calendarの黒い値 | 保持 | 標準の黒い値要素の文字、子構造、位置を変更しない。date linkもwrap / reparentせず、position、focus、highlightを変更しない。黒い値をOHへ読み替えず、Next由来のOH / 個人 / 団体とは別契約にする | Revenue Assistant標準画面でlive観測済み。Next shellの非干渉をlive QA済み | desktop / 狭幅 / 再描画後に標準geometryと既存値が不変 |
 | Classicが追加する青い`団n` badge | 保持、再構築 | カレンダー上でOH相当の既存黒値と団体数を視覚的に切り分ける役割を残し、団体はhotel scopeの直接取得値だけを青い`団n`表記で示す。room group値を合算せず、標準date linkへ独立した子要素として追加するが標準値要素を上書きせず、0、未取得、非表示を混同しない | Nextはcurrent as-ofのhotel scope exact keyをreadonlyで読み、0は`団0`、欠損 / stale / 不一致は非表示にする。標準値非干渉、表示toggle、再描画、狭幅、cleanup、GET / write境界をfixture / live QA済み | cutover候補として確認済み。Next公開、Tampermonkey switchは別gate |
-| Analyze | 保持、入口再設計 | 全部屋タイプと詳細根拠を確認する深掘り画面として残す。基準日または類似日から対象日へ遷移し、旧候補表は再現しない | Nextは対象日を維持してAnalyzeへ遷移し、calendar lensをroute-scopedに休止する。標準3 tabを残し、booking curve、競合価格履歴、90日価格推移の補助表示をClassic UI baselineで再接続した | 入口、標準UI非干渉、3補助表示をfixture / liveで確認済み。今後は公開更新ごとの実画面smokeで維持を確認する |
+| Analyze | 保持、入口再設計 | 全部屋タイプと詳細根拠を確認する深掘り画面として残す。標準の日付clickで対象日へ遷移し、旧候補表は再現しない | Nextは対象日を維持してAnalyzeへ遷移し、Topの補助表示をroute-scopedに外す。標準3 tabを残し、booking curve、競合価格履歴、90日価格推移の補助表示をClassic UI baselineで再接続した | 入口、標準UI非干渉、3補助表示をfixture / liveで確認済み。今後は公開更新ごとの実画面smokeで維持を確認する |
 | booking curve | 保持 | 全体、個人、団体、reference、rank marker、tooltip、ACT空表示を機能契約として維持する。Nextでは選択中日から必要時に開き、全日分を常時展開しない | 標準2 chartを残し、current / 直近型 / 季節型を2 panelへ再接続した。room scopeのrank履歴は最大1 GETでmarker / tableへ接続し、欠損位置を推測しない。Classic / Next保存済みsourceから不足tailだけを補う | ready / 0 / ACT / 欠損 / tooltip / marker、差分取得、標準chart非干渉をfixtureで維持し、公開更新後にClassic seedと100ms / concurrency 30をlive確認する |
 | 競合価格 | 保持、入口再構築 | 保存済みsnapshot、人数別graph、部屋タイプ対応の注意を再利用し、選択中日から必要時だけ開く。競合価格だけで候補方向や推奨金額を断定しない | 標準本文を残し、Next専用の日次bounded保存とClassic / Next履歴統合、部屋 / 食事filter、1〜4名の4 panel、5列tooltipを再接続した | snapshot / empty / error、4 panel、同日重複取得0、標準表非干渉をfixture / liveで確認済み |
 | 価格推移graph | 保持 | 好評な90日graph、人数別series、filter、tooltip、failure時の次操作をAnalyzeで維持する。Nextカレンダーへの常時埋込みは初期cutover条件にしない | 標準graphを残し、Next専用の不足scope取得とbounded保存、部屋 / 食事filter、1〜4名の4 panel、5列tooltipをClassic UI baselineで再接続した | graph / empty / error / filter / tooltip / own-root overflow、同日再取得0をfixture / liveで確認済み |
-| OH / 個人 / 団体 | 必須再接続 | 3軸を別の直接取得値として表示し、0、未取得、未接続を区別する。`all - group`などの差し引きで推測しない。競合も第4軸として分離する | Next read-only adapterとmissing / zero / partial / error fixtureを実装済み。staleはproductionで探索しない過去as-ofの防御表示を合成fixtureだけで確認する。同一room groupだけを比較し、競合はroom type未確認としてscoreから除外する。source / as-of / room type一致、実画面の4軸、類似marker、GET予算、再描画時再利用をlive確認済み | cutover前にcalendar上の団体表記とAnalyze詳細機能のparityを個別確認する |
+| OH / 個人 / 団体 | 必須再接続 | 3軸を別の直接取得値として表示し、0、未取得、未接続を区別する。`all - group`などの差し引きで推測しない | Topはcalendarの団体表記と一括反映dialogの個人 / 団体込みの増減、Analyzeは全体 / 個人 / 団体を表示する | source / as-of / room type一致と、0と欠損の区別を維持する |
 | 前回変更 / rank history / soft cooldown / 再表示理由 | 保持、配置再設計 | 二重変更を避ける安全状態として、選択中の日付 x 部屋タイプの前回変更、resolved履歴、cooldown、再候補化理由を確認できるようにする。旧表の列配置は引き継がない | Classic実装 / contractは存在。Next選択詳細では未実装 | history欠損、cooldown中、重要変化による再表示、日付 / 部屋タイプ不一致を直接testする |
 | 単一行rank調整とguard | guard保持、UI再設計 | `変更内容を確認`から`この内容で変更する`へ進む明示2段階にする。timerによる自動送信を行わず、fresh current rank、同時更新停止、反映確認、自動retryなしを維持する | Classic guardは実装済み。Next UI / writeは未実装で別gate | write有効化は別gate。current-rank mismatch、生成後変更、重複送信、反映未確認、全disabled reasonを直接testする |
 | 様子見 | 保持、状態再構築 | 一時保留として日付 x 部屋タイプ x 根拠へ紐づけ、期限またはpriority / confidence / pace / OH / 競合 / reasonFingerprintの重要変化で再表示する | Classic decision storeは存在。Next persistence / lifecycle / 直接testは未実装 | cooldown、重要変化、同一根拠抑制、保存失敗時の非反映を直接testする |
@@ -191,13 +180,11 @@ Next は Classic の画面配置を複製しない。実務上の責務を、`�
 
 ### Current Evidence Limits
 
-- live shellのread-only adapter、cache key、evidence、view model、UIは接続済みで、sanitized fixtureではready / missing / zero / partial / stale / errorを確認した。ログイン済み実画面でも基準日未選択GET 0、選択時の確認済み2 endpoint各1回、facility guard、4軸、類似marker、部分比較、標準表示切替時の追加GET 0、監視対象write 0、cleanupを確認した。
-- calendarの青い`団n`はClassicと同じhotel scopeの団体直接値であり、room group値の合算ではない。Nextはcurrent as-ofのfacility / stay date / hotel scope / endpoint / exact queryが一致する既存primary keyだけを基準日選択後にreadonlyで読み、0は表示、欠損 / stale / 不一致は非表示にする。実画面で92日分のbadge、標準値非干渉、desktop / 390pxの重なり0、標準表示切替時の維持、calendar差替え時の破棄を確認した。
-- Analyze導線は対象日の確認済みhrefを再利用し、実画面のようにhrefがない場合だけ標準日付clickへ委譲する。calendar lensはproductionの`/`だけで動かし、Analyzeでは選択 / in-flight根拠を破棄してroot、style、badge、marker、追加accessibility属性を除去する。fixtureでは選択済み状態からAnalyzeへ移った後に追加artifact 0、標準3 tab維持、calendar復帰時idle再mountを確認した。
+- calendarの青い`団n`はClassicと同じhotel scopeの団体直接値であり、room group値の合算ではない。Nextはcurrent as-ofのfacility / stay date / hotel scope / endpoint / exact queryが一致する保存済みsourceだけを読み、0は表示、欠損 / stale / 不一致は非表示にする。実画面で92日分のbadge、標準値非干渉、desktop / 390pxの重なり0、標準表示切替時の維持、calendar差替え時の破棄を確認した。
+- Analyzeへは標準の日付clickで進む。Topの補助表示はproductionの`/`だけで動かし、Analyzeではstyleとbadgeを除去して、calendar復帰時に再表示する。
 - ログイン済み実画面へNext candidateを一時注入し、通常日付clickで対象日`/analyze/2026-08-01`を維持した。Analyze上はNext root / style / badge / marker 0、candidate起点request 0、Revenue Assistant write API POST 0、candidate / Revenue Assistant由来console warning / error 0、runtime exception 0だった。外部New Relicのerror-report request失敗1件はcandidate起点ではなく、同一originのconsole errorには数えない。reload後はNext runtime属性も0に戻した。
 - 標準Analyzeのbooking curveは全部屋タイプ一覧と2 chartを維持し、Next第三段階Aは既存raw cacheのexact primary keyだけからreference比較をnative末尾へ追加する。合成fixtureではready系列、liveでは対象日のexact cache不足によるemptyを確認したため、実画面ready値は未確認である。rank markerと90日価格推移の人数別比較は未接続であり、parity確認の結論は引き続きcutover不可である。
 - 390pxではNext artifactは0だがRevenue Assistant標準Analyze自体に810pxの横overflowがある。Next由来の回帰ではないため今回標準DOMを変更しないが、`RAU-UX-150`の追加rootはviewport内に収め、標準overflowを悪化させない。
-- 競合snapshotはfacility / stay date単位の保存有無と、その選択日に読めたrecordの取得時刻だけを表示できる。表示期間内の別日にsnapshotがあっても選択日を`保存値あり`にしない。Revenue Assistant room groupとの対応が未確認なので、競合金額、room type別series、類似scoreへの利用は未接続である。
 - 実画面screenshotは施設の非公開データを含むため保存していない。route isolationの視覚証跡は合成fixtureだけで確認し、chartのhover、keyboard、screen readerの完全な監査は`RAU-UX-150`へ残す。
 - `check:next:analyze-parity`はroute isolationとClassic固有chart contractを固定し、配布版smokeには`competitor-prices` modeを追加した。競合価格row preview、rank guardの全停止理由、様子見 / 対応不要の保存・filter・再表示は引き続き別のNext contractが必要である。
 
@@ -722,17 +709,9 @@ Analyzeの調整前後判定 (`RAU-RR-68`):
 
 以下は Next の未公開設計証拠であり、Classic の現公開 layout 契約ではない。既存カレンダーを空間的な基準として残し、`今日の判断` rail と選択中候補の詳細を組み合わせる案を記録する。表示中の 3 か月それぞれに読み取り可能な幅を残せない標準 desktop では、カレンダーを全幅のまま先に置き、rail と詳細をその後ろへ縦に積む。カレンダー 1 か月あたり 560px、rail 最大 356px、workspace gap 14px を同時に確保できる十分な横幅だけで横 2 列を許容する。Revenue Assistant の期間切替、表示切替、標準操作領域を押し下げたり、標準要素へ global style を当てたりしない。
 
-Next の現在の主仮説は `基準日レンズ` とする。カレンダー全体を常時 cluster 色分けせず、利用者が 1 日を基準日に選んだ後だけ類似日を浮かせる。合成 fixture では最大 6 日までとし、基準日変更時は比較対象を reset する。類似度は OH、個人 pace、団体 pace、競合価格を別 dimension として計算・説明し、画面でも `OH`、`個人`、`団体`、`競合` を統合ラベルへ潰さない。欠損 dimension は明示し、個人とほか 2 dimension 以上が揃わない日を強い類似候補にしない。同曜日は説明 tag に使えるが、初期 scoring の隠れた加点にはしない。類似日を選択しても rank 変更、一括調整、write API を自動実行しない。重み、閾値、最大件数、部分比較の操作は合成 fixture の検証値であり、実データ分布と業務判断で評価するまで production contract にしない。
+保存済みbooking curveの取得対象、優先順、`0日前`と`ACT`の分離、負荷上限は`docs/spec_001_analyze_expansion.md`の`Next Booking Curve Bootstrap / Daily Delta`が所有する。取得中も標準calendar、通常日付click、Analyze導線、標準booking curveを隠したり置き換えたりしない。
 
-合成 model では個人 pace の一致度0.6以上を必須とし、比較できる根拠を4軸中3軸以上に限定する。総合一致度と根拠充足度は分けて表示し、全4軸が揃わない候補を最上位 tier にしない。booking pace の観測点は配列 index ではなく `leadDays` で整列する。複数日の mini curve は全 card で同じ縦尺度を使い、0を視認用の正値へ持ち上げない。これらの数値自体は production threshold ではなく、誤読を防ぐ fixture contract である。
-
-Next単独運用では、基準日レンズのbooking curve coverageをClassic cacheの偶然の残存へ依存させない。`RAU-UX-151`のNext専用bootstrap / daily deltaが、表示中stay dateのホテル全体と全room group current sourceを段階補充する。選択中基準日のcurrent exactを先に揃え、ほかの日も保存済みの過去pointは期限切れにせず、前回source as-ofより後の不足tailだけを補う。取得中または本日tailのcoverage不足の間は`類似日なし`と断定せず、`比較準備中`と比較可能日数を表示する。候補表示はcurrent tailまで比較可能な日だけから作り、missing / tail未補充 / facility・room group不一致を0としてscoreへ入れない。background sourceが増えた場合は選択を維持したまま比較を再計算し、最大件数やscoring thresholdを取得進捗に応じて緩めない。
-
-`0日前`と`ACT`は類似日レンズでも同一視しない。宿泊日後に初めて取得した着地を過去の`0日前`へ戻さず、分離保存開始前で真の`0日前`を確認できないsourceは`0日前`欠損のまま扱う。直近型referenceの`ACT`は宿泊日後のlanding証拠だけを使い、同じrooms値を`0日前`と`ACT`の両方へ推測配置しない。`0日前`欠損を`1日前`とACTから表示補間することもしない。
-
-初回bootstrapは表示中日付のcurrent sourceとホテル全体の直近型referenceを対象にする。room group referenceはAnalyzeでそのscopeを選んだときだけ不足分を補う。独立した±7 / ±14日同曜日補助線、季節型reference用source、週 / 月 / 隣接日prefetchは基準日レンズのbootstrapへ含めない。取得中も標準calendar、通常日付click、Analyze導線、標準booking curveを隠したり置き換えたりしない。
-
-以下の rail / detail 契約は、基準日レンズと比較する prior design evidence として残す。Next の最終 layout として固定せず、同じ情報や操作を基準日レンズ上でより少ない画面遷移で扱える場合は置き換えてよい。
+以下の rail / detail 契約は prior design evidence として残す。Next の最終 layout として固定しない。
 
 カレンダー契約:
 
@@ -785,7 +764,7 @@ first wave の workspace では、推奨レート金額、forecast 数値、sale
 
 #### Retired Classic Candidate-list Contract
 
-以下の料金調整候補list、row preview、操作cellはClassicの履歴契約であり、Nextへ実装するactive contractではない。Nextでは表形式の候補一覧を廃止し、前述の基準日レンズとAnalyze導線を正とする。旧節から再利用する場合は、一覧構造ではなく、個別の根拠・安全guard・表示意味を現在のspecへ明示的に採用し直す。
+以下の料金調整候補list、row preview、操作cellはClassicの履歴契約であり、Nextへ実装するactive contractではない。Nextでは表形式の候補一覧を廃止し、標準カレンダーの補助表示とAnalyze導線を正とする。旧節から再利用する場合は、一覧構造ではなく、個別の根拠・安全guard・表示意味を現在のspecへ明示的に採用し直す。
 
 Classicのトップ画面には、料金調整候補リストを追加する。
 
@@ -866,7 +845,7 @@ forecast 実装前は、Analyze detail に forecast 数値を表示しない。�
 
 ## React Island And UI Primitive Contract
 
-この section の decision workspace / rail 記述は未公開 Next prior design evidence である。Classic の9列 list契約や、Next の現行基準日レンズを暗黙に置き換えない。再利用する component / state / guard だけを明示的に選ぶ。
+この section の decision workspace / rail 記述は未公開 Next prior design evidence である。Classic の9列 list契約や、Next の現行Top契約を暗黙に置き換えない。再利用する component / state / guard だけを明示的に選ぶ。
 
 React 化の目的は、Revenue Assistant 本体を React application として置き換えることではない。目的は、userscript が追加する UI の入力、UI state、利用者操作、出力 DOM、副作用呼び出しを分け、候補 list の表示と操作を保守しやすくすることである。
 
@@ -891,7 +870,7 @@ React component が扱ってよい入力、状態、出力:
 - `browser-local UI state` は、React component 内で持ってよい。対象は選択中 candidate key、最終確認 open state、選択中 rank code のように、表示と送信候補だけを変える一時 state に限定する。
 - rank change の active / confirming / result state は main module が管理し、React component は snapshot に含まれる状態を表示する。React component は `この内容で変更する` の delegated action を表すだけで、API adapter を直接呼ばない。
 - `temporary display state` は、task selection、最終確認 open state、focus state である。Revenue Assistant API request、IndexedDB write、rank change POST は component 内で直接行わない。
-- 出力は scoped `data-ra-*` selector、button attribute、link href、aria attribute、evidence placeholder DOM とする。workspace prior design の smoke selector は設計証拠として維持し、Next 基準日レンズの合格条件とは分ける。
+- 出力は scoped `data-ra-*` selector、button attribute、link href、aria attribute、evidence placeholder DOM とする。workspace prior design の smoke selector は設計証拠として維持し、Next の現行Topの合格条件とは分ける。
 - 利用者操作は既存 delegated event handler に届く `data-ra-rank-recommendation-button-action` などの属性で表す。React component から API adapter を直接呼ばない。
 
 UI primitive 導入方針:
@@ -1070,7 +1049,7 @@ bulk apply は将来候補として残すが、first phase では非目標とす
 
 1. 保存済みbooking curveを起点に全件再取得を差分取得へ置き換え、Classic互換sourceもreadonly seedとして再利用する。
 2. Classicの可視UIをbaselineに、route遷移、tab切替、filter / toggle、再描画で生じる重複・消失・stale表示を個別に修正する。
-3. Topでは表形式候補を戻さず、基準日と類似日候補の見つけやすさ、比較材料の充足、Analyzeへの到達時間を実画面で確認する。
+3. Topでは表形式候補や別panelを戻さず、標準カレンダーと一括反映dialogの補助表示の読みやすさ、Analyzeへの到達時間を実画面で確認する。
 4. 推奨金額、Revenue Assistant write、自動反映、一括反映は別仕様・別承認まで実装しない。
 
 ## Open Questions

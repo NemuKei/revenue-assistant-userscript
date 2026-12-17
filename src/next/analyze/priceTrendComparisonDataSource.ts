@@ -8,7 +8,7 @@ import {
     createBrowserNextReadTransport,
     createNextReadSession,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     NEXT_PRICE_TREND_DB_NAME,
     NEXT_PRICE_TREND_DB_VERSION,

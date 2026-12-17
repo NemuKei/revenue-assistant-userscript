@@ -53,10 +53,18 @@ try {
         );
         assert.equal(await page.locator("[data-ra-fetch-performance-summary]").count(), 1);
 
+        const cueSelector = "[data-ra-next-calendar-group-badge], [data-ra-next-calendar-last-change]";
+        const cueCount = await page.locator(cueSelector).count();
+        assert.equal(
+            cueCount,
+            topSummary.counts.renderedExactGroupDates + topSummary.counts.renderedRankEventDates
+        );
+        assert.equal(cueCount > 0, true);
         await page.locator("[data-mock-route-analyze]").click();
         await page.waitForFunction(() => (
             globalThis.document.querySelectorAll("[data-ra-fetch-performance-summary]").length === 0
         ));
+        assert.equal(await page.locator(cueSelector).count(), 0, "leaving Top must remove calendar cues");
         await page.locator("[data-mock-route-calendar]").click();
         await page.waitForFunction(() => {
             const text = globalThis.document.querySelector(
@@ -64,32 +72,8 @@ try {
             )?.textContent ?? "";
             return text !== "" && JSON.parse(text).operation === "top-route";
         });
-
-        await page.locator("[data-ra-next-lens-arm]").click();
-        await page.locator('[data-testid^="calendar-date-"]').nth(4).click();
-        const roomSelect = page.locator("[data-ra-next-lens-room-group]");
-        await roomSelect.waitFor({ state: "visible" });
-        await roomSelect.selectOption("rg-twin");
-        await page.waitForFunction(() => {
-            const text = globalThis.document.querySelector(
-                "[data-ra-fetch-performance-summary]"
-            )?.textContent ?? "";
-            if (text === "") {
-                return false;
-            }
-            const summary = JSON.parse(text);
-            const outcome = summary.milestones?.baseDecisionSettled?.outcome;
-            return summary.operation === "top-base-decision"
-                && (outcome === "ready" || outcome === "empty");
-        });
-        const decisionSummary = await readPerformanceSummary(page);
-        assert.equal(decisionSummary.operation, "top-base-decision");
-        assert.equal(["ready", "empty"].includes(
-            decisionSummary.milestones.baseDecisionSettled.outcome
-        ), true);
-        assert.equal(decisionSummary.milestones.baseDecisionSettled.source, "mixed");
-        assert.equal(decisionSummary.milestones.baseDecisionSettled.elapsedMs >= 0, true);
-        assertForbiddenFieldsAbsent(decisionSummary);
+        assert.equal(await page.locator(cueSelector).count(), cueCount, "returning to Top must restore calendar cues");
+        assertForbiddenFieldsAbsent(topSummary);
         await page.evaluate(() => {
             globalThis.document.querySelector("[data-mock-calendar-host]")?.replaceChildren();
         });
@@ -111,31 +95,11 @@ try {
     } finally {
         await page.close();
     }
-    await verifyTopLayout(browser, origin);
     await verifyCompetitorPerformance(browser, origin);
     console.log("Next live performance runtime check passed");
 } finally {
     await browser?.close();
     await server.close();
-}
-
-async function verifyTopLayout(activeBrowser, origin) {
-    const page = await activeBrowser.newPage({ viewport: { width: 1280, height: 900 } });
-    try {
-        await page.goto(new URL(fixturePath, origin).href, { waitUntil: "networkidle" });
-        await page.waitForSelector("[data-ra-next-similarity-lens-root]");
-        assert.deepEqual(await page.evaluate(() => {
-            const lens = globalThis.document.querySelector("[data-ra-next-similarity-lens-root]");
-            return {
-                calendarImmediatelyBeforeLens: (lens?.previousElementSibling?.querySelector(
-                    '[data-testid="monthly-calendar"]'
-                ) ?? null) !== null,
-                reviewCount: globalThis.document.querySelectorAll("[data-ra-next-adjustment-review-root]").length
-            };
-        }), { calendarImmediatelyBeforeLens: true, reviewCount: 0 });
-    } finally {
-        await page.close();
-    }
 }
 
 async function verifyCompetitorPerformance(activeBrowser, origin) {

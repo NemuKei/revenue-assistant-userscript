@@ -14,7 +14,7 @@ import {
     buildNextReadUrl,
     type NextReadRequest,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     buildNextCompetitorHistorySnapshotKey,
     createBrowserCompetitorHistorySnapshotStore,

@@ -39,7 +39,7 @@ const tooltipPosition = await importBundledTypeScript(
     import.meta.url
 );
 const transport = await importBundledTypeScript(
-    "../src/next/live/liveSimilarityLensTransport.ts",
+    "../src/next/live/nextReadTransport.ts",
     import.meta.url
 );
 

@@ -10,13 +10,13 @@ import type {
 import { buildNextBookingCurveSourceKey } from "../bookingCurve/bookingCurveSourceStore";
 import {
     buildLiveCalendarGroupEvidence,
-    type LiveSimilarityLensCalendarGroupEvidence
-} from "./liveSimilarityLensEvidence";
+    type LiveCalendarGroupEvidence
+} from "./liveCalendarGroupEvidence";
 import {
     NextReadHttpError,
     createBrowserNextReadTransport,
     type NextReadTransport
-} from "./liveSimilarityLensTransport";
+} from "./nextReadTransport";
 import type { RankLearningCaptureWriter } from "../rankLearning/rankLearningCaptureWriter";
 import type {
     NextBookingCurveCurrentRank,
@@ -59,7 +59,7 @@ export interface LiveCalendarReviewContext {
 
 export interface LiveCalendarSummarySnapshot {
     adjustmentEvents: readonly AdjustmentReviewEvent[];
-    calendarGroups: readonly LiveSimilarityLensCalendarGroupEvidence[];
+    calendarGroups: readonly LiveCalendarGroupEvidence[];
     contextKey: string | null;
     latestChanges: readonly LiveCalendarLatestChange[];
     rankStatus: "error" | "idle" | "loading" | "ready";

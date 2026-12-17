@@ -2,7 +2,7 @@ import {
     createBrowserNextReadTransport,
     type NextReadRequest,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT,
     buildNextPriceTrendRecordKey,

@@ -1,7 +1,7 @@
 import {
     createBrowserNextReadTransport,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     createRankStatusRangeProbeRunner,
     getRankStatusRangeProbeJstDateKey,

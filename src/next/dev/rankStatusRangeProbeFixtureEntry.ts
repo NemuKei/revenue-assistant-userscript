@@ -1,4 +1,4 @@
-import { NextReadHttpError, type NextReadTransport } from "../live/liveSimilarityLensTransport";
+import { NextReadHttpError, type NextReadTransport } from "../live/nextReadTransport";
 import { startRankStatusRangeProbeHarness } from "../rankLearning/rankStatusRangeProbeHarness";
 
 const params = new URLSearchParams(window.location.search);

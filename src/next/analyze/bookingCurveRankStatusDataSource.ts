@@ -2,7 +2,7 @@ import { toCompactDateKey } from "../../curveCore";
 import {
     createBrowserNextReadTransport,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import {
     parseBookingCurveRankStatusResponse,
     type BookingCurveRankStatusSnapshot

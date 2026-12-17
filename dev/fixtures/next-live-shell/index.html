@@ -43,7 +43,6 @@
             <span data-mock-native-status>通常遷移 0回</span>
             <button type="button" data-mock-rerender>カレンダーを再描画</button>
             <button type="button" data-mock-remount>カレンダーを一時再マウント</button>
-            <button type="button" data-mock-root-remount>レンズ領域を再マウント</button>
             <button type="button" data-mock-route-analyze>Analyzeへ</button>
             <button type="button" data-mock-route-calendar>カレンダーへ</button>
             <button type="button" data-mock-classic>Classic markerを追加</button>
@@ -134,9 +133,6 @@
             document.querySelector("[data-mock-remount]").addEventListener("click", () => {
                 document.querySelector("[data-mock-calendar-host]").replaceChildren();
                 window.setTimeout(renderCalendar, 120);
-            });
-            document.querySelector("[data-mock-root-remount]").addEventListener("click", () => {
-                document.querySelector("[data-ra-next-similarity-lens-root]")?.remove();
             });
             document.querySelector("[data-mock-route-analyze]").addEventListener("click", () => {
                 moveToRoute("/analyze/2026-08-12");

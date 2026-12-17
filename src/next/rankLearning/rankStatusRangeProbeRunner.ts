@@ -1,7 +1,7 @@
 import {
     NextReadHttpError,
     type NextReadTransport
-} from "../live/liveSimilarityLensTransport";
+} from "../live/nextReadTransport";
 import { summarizeRankLearningCapture } from "./rankLearningCaptureParser";
 
 export const RANK_STATUS_RANGE_PROBE_WINDOWS = [31, 62, 93, 184] as const;

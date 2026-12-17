@@ -4,7 +4,7 @@ import {
     hasLiveFacilityContextLabel,
     readLiveFacilityContextHints
 } from "../live/liveCalendarDomAdapter";
-import { parseLiveSimilarityLensAsOfDate } from "../live/liveSimilarityLensDataSource";
+import { parseLiveAsOfDate } from "../live/liveTopPageContext";
 import {
     createBookingCurveReferenceDataSource,
     type BookingCurveReferenceDataLoadResult,
@@ -97,7 +97,7 @@ export function startBookingCurveReferenceRuntime(
         ?? createBookingCurveRankStatusDataSource({ windowHost });
     const resolveStayDate = options.resolveStayDate
         ?? ((location: Location) => parseBookingCurveReferenceAnalyzeStayDate(location.pathname));
-    const resolveAsOfDate = options.resolveAsOfDate ?? parseLiveSimilarityLensAsOfDate;
+    const resolveAsOfDate = options.resolveAsOfDate ?? parseLiveAsOfDate;
     let state: BookingCurveReferenceRuntimeState = { status: "idle" };
     let activeData: Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }> | null = null;
     let activeStayDate: string | null = null;

@@ -1,0 +1,294 @@
+import {
+    BOOKING_CURVE_ENDPOINT,
+    BOOKING_CURVE_RAW_SOURCE_SCHEMA_VERSION,
+    type BookingCurveRawSourceRecord
+} from "../../bookingCurveRawSourceContract";
+import { getDaysBetweenDateKeys, normalizeDateKey } from "../../curveCore";
+import type { ExistingIndexedDbReadResult } from "../../indexedDbReadOnly";
+
+type ExistingReadMissingReason = Extract<
+    ExistingIndexedDbReadResult<unknown>,
+    { status: "missing" }
+>["reason"];
+type ExistingReadUnavailableReason = Extract<
+    ExistingIndexedDbReadResult<unknown>,
+    { status: "unavailable" }
+>["reason"];
+type ExistingReadErrorReason = Extract<
+    ExistingIndexedDbReadResult<unknown>,
+    { status: "error" }
+>["reason"];
+type LiveCalendarGroupReadFailure = Exclude<
+    LiveCalendarGroupEvidenceValue<never>,
+    { status: "ready" } | { status: "tail-pending" }
+>;
+
+export type LiveCalendarGroupEvidenceMissingReason =
+    | ExistingReadMissingReason
+    | "booking-record-missing"
+    | "segment-points-missing";
+
+export type LiveCalendarGroupEvidenceUnavailableReason = ExistingReadUnavailableReason;
+
+export type LiveCalendarGroupEvidenceErrorReason = ExistingReadErrorReason;
+
+export type LiveCalendarGroupEvidenceValue<T> =
+    | { status: "ready"; value: T }
+    | { status: "missing"; reason: LiveCalendarGroupEvidenceMissingReason }
+    | {
+        status: "tail-pending";
+        reason: "past-as-of-prefix";
+        sourceAsOfDate: string;
+        fetchedAt: string;
+    }
+    | { status: "unavailable"; reason: LiveCalendarGroupEvidenceUnavailableReason }
+    | { status: "error"; reason: LiveCalendarGroupEvidenceErrorReason };
+
+export interface LiveCalendarGroupCurvePoint {
+    leadDays: number;
+    value: number;
+}
+
+export interface LiveCalendarGroupCurveValue {
+    points: readonly LiveCalendarGroupCurvePoint[];
+    source: {
+        endpoint: string;
+        query: string;
+        asOfDate: string;
+        fetchedAt: string;
+        freshnessDays: number;
+    };
+}
+
+export interface LiveCalendarGroupEvidence {
+    stayDate: string;
+    groupCurve: LiveCalendarGroupEvidenceValue<LiveCalendarGroupCurveValue>;
+}
+
+export interface BuildLiveCalendarGroupEvidenceOptions {
+    facilityId: string;
+    asOfDate: string;
+    visibleStayDates: readonly string[];
+    bookingRawRecords: readonly BookingCurveRawSourceRecord[];
+    bookingReadStatus: ExistingIndexedDbReadResult<BookingCurveRawSourceRecord>;
+}
+
+type ResolvedBookingRecord =
+    | { status: "ready"; record: BookingCurveRawSourceRecord }
+    | {
+        status: "tail-pending";
+        reason: "past-as-of-prefix";
+        sourceAsOfDate: string;
+        fetchedAt: string;
+        record: BookingCurveRawSourceRecord;
+    }
+    | Exclude<
+        LiveCalendarGroupEvidenceValue<never>,
+        { status: "ready" } | { status: "tail-pending" }
+    >;
+
+export function buildLiveCalendarGroupEvidence(
+    options: BuildLiveCalendarGroupEvidenceOptions
+): LiveCalendarGroupEvidence[] {
+    const asOfDate = toCompactDateKey(options.asOfDate);
+    const visibleStayDates = normalizeVisibleStayDates(options.visibleStayDates);
+    if (options.facilityId.trim() === "" || asOfDate === null) {
+        return [];
+    }
+    const bookingReadFailure = convertReadFailure(options.bookingReadStatus);
+    return visibleStayDates.map((stayDate): LiveCalendarGroupEvidence => {
+        const bookingRecord = bookingReadFailure ?? resolveBookingRecord({
+            facilityId: options.facilityId,
+            stayDate,
+            asOfDate,
+            expectedQuery: `date=${stayDate}`,
+            records: options.bookingRawRecords
+        });
+        return {
+            stayDate,
+            groupCurve: resolveGroupCurveEvidence(bookingRecord, stayDate, asOfDate)
+        };
+    });
+}
+
+function resolveBookingRecord(options: {
+    facilityId: string;
+    stayDate: string;
+    asOfDate: string;
+    expectedQuery: string;
+    records: readonly BookingCurveRawSourceRecord[];
+}): ResolvedBookingRecord {
+    const matchingRecords = options.records.filter((record) => isMatchingBookingRecord(
+        record,
+        options.facilityId,
+        options.stayDate,
+        options.expectedQuery
+    ));
+    const exactRecords = matchingRecords.filter((record) => toCompactDateKey(record.asOfDate) === options.asOfDate);
+    const exactRecord = selectLatestFetchedRecord(exactRecords);
+    if (exactRecord !== null) {
+        return { status: "ready", record: exactRecord };
+    }
+
+    const pastRecord = matchingRecords
+        .filter((record) => {
+            const recordAsOfDate = toCompactDateKey(record.asOfDate);
+            return recordAsOfDate !== null && recordAsOfDate < options.asOfDate;
+        })
+        .sort(compareBookingRecordRecency)
+        .at(-1) ?? null;
+    if (pastRecord !== null) {
+        const sourceAsOfDate = toCompactDateKey(pastRecord.asOfDate);
+        if (sourceAsOfDate !== null) {
+            return {
+                status: "tail-pending",
+                reason: "past-as-of-prefix",
+                sourceAsOfDate,
+                fetchedAt: pastRecord.fetchedAt,
+                record: pastRecord
+            };
+        }
+    }
+    return { status: "missing", reason: "booking-record-missing" };
+}
+
+function isMatchingBookingRecord(
+    record: BookingCurveRawSourceRecord,
+    facilityId: string,
+    stayDate: string,
+    expectedQuery: string
+): boolean {
+    return record.facilityId === facilityId
+        && toCompactDateKey(record.stayDate) === stayDate
+        && record.scope === "hotel"
+        && record.roomGroupId === null
+        && record.schemaVersion === BOOKING_CURVE_RAW_SOURCE_SCHEMA_VERSION
+        && record.endpoint === BOOKING_CURVE_ENDPOINT
+        && record.query === expectedQuery
+        && typeof record.response?.stay_date === "string"
+        && toCompactDateKey(record.response.stay_date) === stayDate
+        && parseTimestamp(record.fetchedAt) !== null;
+}
+
+function selectLatestFetchedRecord(
+    records: readonly BookingCurveRawSourceRecord[]
+): BookingCurveRawSourceRecord | null {
+    return records.reduce<BookingCurveRawSourceRecord | null>((latest, record) => {
+        if (latest === null) {
+            return record;
+        }
+        return compareFetchedAt(latest.fetchedAt, record.fetchedAt) <= 0 ? record : latest;
+    }, null);
+}
+
+function compareBookingRecordRecency(
+    left: BookingCurveRawSourceRecord,
+    right: BookingCurveRawSourceRecord
+): number {
+    const leftAsOfDate = toCompactDateKey(left.asOfDate) ?? "";
+    const rightAsOfDate = toCompactDateKey(right.asOfDate) ?? "";
+    return leftAsOfDate.localeCompare(rightAsOfDate)
+        || compareFetchedAt(left.fetchedAt, right.fetchedAt)
+        || left.cacheKey.localeCompare(right.cacheKey);
+}
+
+function resolveGroupCurveEvidence(
+    bookingRecord: ResolvedBookingRecord,
+    stayDate: string,
+    asOfDate: string
+): LiveCalendarGroupEvidenceValue<LiveCalendarGroupCurveValue> {
+    if (
+        bookingRecord.status !== "ready"
+        && bookingRecord.status !== "tail-pending"
+    ) {
+        return bookingRecord;
+    }
+    const sourceAsOfDate = bookingRecord.status === "ready"
+        ? asOfDate
+        : bookingRecord.sourceAsOfDate;
+    const freshnessDays = getDaysBetweenDateKeys(asOfDate, sourceAsOfDate);
+    if (bookingRecord.status === "tail-pending") {
+        return {
+            status: "tail-pending",
+            reason: bookingRecord.reason,
+            sourceAsOfDate: bookingRecord.sourceAsOfDate,
+            fetchedAt: bookingRecord.fetchedAt
+        };
+    }
+    if (freshnessDays !== 0) {
+        return { status: "missing", reason: "booking-record-missing" };
+    }
+    const pointsByLeadDays = new Map<number, LiveCalendarGroupCurvePoint>();
+    for (const point of bookingRecord.record.response.booking_curve ?? []) {
+        const observedDate = normalizeDateKey(point.date);
+        if (observedDate === null) {
+            continue;
+        }
+        const observedDateCompact = toCompactDateKey(observedDate);
+        if (observedDateCompact === null || observedDateCompact > asOfDate) {
+            continue;
+        }
+        const leadDays = getDaysBetweenDateKeys(stayDate, observedDate);
+        const value = point.group?.this_year_room_sum;
+        if (leadDays === null || leadDays < 0 || typeof value !== "number" || !Number.isFinite(value)) {
+            continue;
+        }
+        pointsByLeadDays.set(leadDays, { leadDays, value });
+    }
+    const points = Array.from(pointsByLeadDays.values())
+        .sort((left, right) => right.leadDays - left.leadDays);
+    if (points.length === 0) {
+        return { status: "missing", reason: "segment-points-missing" };
+    }
+
+    return {
+        status: "ready",
+        value: {
+            points,
+            source: {
+                endpoint: bookingRecord.record.endpoint,
+                query: bookingRecord.record.query,
+                asOfDate: sourceAsOfDate,
+                fetchedAt: bookingRecord.record.fetchedAt,
+                freshnessDays
+            }
+        }
+    };
+}
+
+function convertReadFailure<T>(
+    readStatus: ExistingIndexedDbReadResult<T>
+): LiveCalendarGroupReadFailure | null {
+    if (readStatus.status === "ready") {
+        return null;
+    }
+    if (readStatus.status === "missing") {
+        return { status: "missing", reason: readStatus.reason };
+    }
+    if (readStatus.status === "unavailable") {
+        return { status: "unavailable", reason: readStatus.reason };
+    }
+    return { status: "error", reason: readStatus.reason };
+}
+
+function normalizeVisibleStayDates(stayDates: readonly string[]): string[] {
+    return Array.from(new Set(stayDates
+        .map(toCompactDateKey)
+        .filter((stayDate): stayDate is string => stayDate !== null)))
+        .sort();
+}
+
+function toCompactDateKey(value: string): string | null {
+    const normalized = normalizeDateKey(value);
+    return normalized === null ? null : normalized.replace(/-/gu, "");
+}
+
+function parseTimestamp(value: string): number | null {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function compareFetchedAt(left: string, right: string): number {
+    return (parseTimestamp(left) ?? Number.NEGATIVE_INFINITY)
+        - (parseTimestamp(right) ?? Number.NEGATIVE_INFINITY);
+}

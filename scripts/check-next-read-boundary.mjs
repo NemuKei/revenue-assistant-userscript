@@ -10,7 +10,7 @@ const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, "..");
 const nextSourceRoot = path.join(projectRoot, "src", "next");
 const entryPath = path.join(nextSourceRoot, "entry.ts");
-const transportPath = path.join(nextSourceRoot, "live", "liveSimilarityLensTransport.ts");
+const transportPath = path.join(nextSourceRoot, "live", "nextReadTransport.ts");
 const indexedDbPath = path.join(projectRoot, "src", "indexedDbReadOnly.ts");
 const snapshotStorePath = path.join(nextSourceRoot, "analyze", "competitorHistorySnapshotStore.ts");
 const priceTrendStorePath = path.join(nextSourceRoot, "analyze", "priceTrendCaptureStore.ts");
@@ -506,7 +506,7 @@ function checkIndexedDbBoundary(sources) {
         1,
         "booking curve gap repair must retain exactly one reviewed IndexedDB put call"
     );
-    assert.equal(transactionCalls.length, 14, "reviewed IndexedDB owners must retain fourteen explicit transactions");
+    assert.equal(transactionCalls.length, 13, "reviewed IndexedDB owners must retain thirteen explicit transactions");
     for (const transaction of transactionCalls) {
         assert.equal(transaction.node.arguments.length, 2, "IndexedDB transaction must use an explicit two-argument call");
         const mode = getStringLiteralText(transaction.node.arguments[1]);
@@ -518,7 +518,7 @@ function checkIndexedDbBoundary(sources) {
         );
     }
     const readonlyGetAllCalls = getAllCalls.filter((call) => normalizePath(call.source.fileName) === readonlyOwner);
-    assert.equal(readonlyGetAllCalls.length, 2, "readonly helper must retain two bounded getAll calls");
+    assert.equal(readonlyGetAllCalls.length, 1, "readonly helper must retain one bounded getAll call");
     for (const getAll of readonlyGetAllCalls) {
         assert.equal(
             getAll.node.arguments.length,
@@ -527,7 +527,6 @@ function checkIndexedDbBoundary(sources) {
         );
         assert.equal(
             new Set([
-                "EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT",
                 "EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT"
             ]).has(getAll.node.arguments[1]?.getText(getAll.source)),
             true,
@@ -727,7 +726,6 @@ function checkIndexedDbBoundary(sources) {
         getNumericLiteralValue(declaration.initializer)
     ]));
     assert.deepEqual(recordLimits, new Map([
-        ["EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT", 1],
         ["EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT", 512],
         ["EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT", 4_096]
     ]), "readonly IndexedDB reads must retain reviewed fixed materialization limits");
