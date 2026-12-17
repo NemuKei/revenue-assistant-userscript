@@ -20,6 +20,7 @@ import {
     buildNextBookingCurveRecordKey,
     buildNextBookingCurveSourceKey,
     type NextBookingCurveLandingObservation,
+    type NextBookingCurveSourceHeader,
     type NextBookingCurveSourceRecord
 } from "./bookingCurveSourceStore";
 
@@ -233,17 +234,24 @@ export function buildNextBookingCurveReferenceTasks(options: {
 
 export function selectNextBookingCurveDueTasks(options: {
     asOfDate: string;
-    existingRecords: readonly NextBookingCurveSourceRecord[];
+    existingSources: readonly NextBookingCurveSourceHeader[];
     limit: number;
     tasks: readonly NextBookingCurveAcquisitionTask[];
 }): NextBookingCurveAcquisitionTask[] {
-    const latestBySource = new Map(options.existingRecords.map((record) => [
-        record.sourceKey,
-        record
+    const latestBySource = new Map(options.existingSources.map((source) => [
+        source.sourceKey,
+        source
     ]));
+    const normalizedAsOfDate = toCompactDateKey(options.asOfDate);
+    const referenceWindows = buildReferenceObservationWindows(normalizedAsOfDate);
     return options.tasks
         .map((task) => ({
-            due: getTaskDueState(task, latestBySource.get(task.sourceKey), options.asOfDate),
+            due: getTaskDueState(
+                task,
+                latestBySource.get(task.sourceKey),
+                normalizedAsOfDate,
+                referenceWindows
+            ),
             task
         }))
         .filter((item) => item.due !== null)
@@ -470,32 +478,33 @@ function buildTask(
 
 function getTaskDueState(
     task: NextBookingCurveAcquisitionTask,
-    record: NextBookingCurveSourceRecord | undefined,
-    asOfDate: string
+    source: NextBookingCurveSourceHeader | undefined,
+    normalizedAsOfDate: string | null,
+    referenceWindows: readonly ReferenceObservationWindow[]
 ): { ageDays: number; rank: number } | null {
-    if (record === undefined) {
+    if (source === undefined) {
         return { ageDays: Number.POSITIVE_INFINITY, rank: task.role === "current" ? 0 : 1 };
     }
-    const normalizedAsOfDate = toCompactDateKey(asOfDate);
-    if (normalizedAsOfDate === null || record.asOfDate > normalizedAsOfDate) {
+    if (normalizedAsOfDate === null || source.asOfDate > normalizedAsOfDate) {
         return { ageDays: Number.POSITIVE_INFINITY, rank: 0 };
     }
-    const ageDays = getDaysBetweenDateKeys(normalizedAsOfDate, record.asOfDate)
+    const ageDays = getDaysBetweenDateKeys(normalizedAsOfDate, source.asOfDate)
         ?? Number.POSITIVE_INFINITY;
     if (task.role === "current") {
         if (normalizedAsOfDate > task.stayDate) {
-            return record.landing === null ? { ageDays, rank: 0 } : null;
+            return source.hasLanding ? null : { ageDays, rank: 0 };
         }
-        return record.asOfDate < normalizedAsOfDate ? { ageDays, rank: 0 } : null;
+        return source.asOfDate < normalizedAsOfDate ? { ageDays, rank: 0 } : null;
     }
-    if (task.stayDate < normalizedAsOfDate && record.landing === null) {
+    if (task.stayDate < normalizedAsOfDate && !source.hasLanding) {
         return { ageDays, rank: 2 };
     }
     const requiredObservationDate = getLatestRequiredReferenceObservationDate(
         task.stayDate,
-        normalizedAsOfDate
+        normalizedAsOfDate,
+        referenceWindows
     );
-    return requiredObservationDate !== null && record.asOfDate < requiredObservationDate
+    return requiredObservationDate !== null && source.asOfDate < requiredObservationDate
         ? { ageDays, rank: 2 }
         : null;
 }
@@ -587,6 +596,14 @@ function hasInternalExplicitNull(
     record: NextBookingCurveSourceRecord,
     asOfDate: string
 ): boolean {
+    // Most stored curves have no explicit null, so skip date normalization and sorting for them.
+    if (!(record.response.booking_curve ?? []).some((point) => (
+        point.all?.this_year_room_sum === null
+        || point.transient?.this_year_room_sum === null
+        || point.group?.this_year_room_sum === null
+    ))) {
+        return false;
+    }
     const points = (record.response.booking_curve ?? [])
         .flatMap((point): Array<{ compactDate: string; point: BookingCurveApiPoint }> => {
             const compactDate = toCompactDateKey(point.date);
@@ -719,42 +736,47 @@ function resolveLatestRooms(
         : null;
 }
 
+interface ReferenceObservationWindow {
+    rangeEnd: string;
+    rangeStart: string;
+    tick: number;
+}
+
+/** Windows depend only on the as-of date; ascending ticks make the first match the latest one. */
+function buildReferenceObservationWindows(asOfDate: string | null): ReferenceObservationWindow[] {
+    if (asOfDate === null) {
+        return [];
+    }
+    return LEAD_TIME_BUCKET_TICKS
+        .filter((tick): tick is Extract<typeof tick, number> => typeof tick === "number")
+        .sort((left, right) => left - right)
+        .flatMap((tick) => {
+            const rangeStart = shiftCompactDate(asOfDate, -(90 - tick));
+            const rangeEnd = shiftCompactDate(asOfDate, tick);
+            return rangeStart === null || rangeEnd === null ? [] : [{ rangeEnd, rangeStart, tick }];
+        });
+}
+
 function getLatestRequiredReferenceObservationDate(
     stayDate: string,
-    asOfDate: string
+    asOfDate: string,
+    windows: readonly ReferenceObservationWindow[]
 ): string | null {
-    const normalizedStayDate = normalizeDateKey(stayDate);
-    const normalizedAsOfDate = normalizeDateKey(asOfDate);
-    if (normalizedStayDate === null || normalizedAsOfDate === null) {
-        return null;
-    }
-    let latestRequiredDate: string | null = null;
-    for (const tick of LEAD_TIME_BUCKET_TICKS) {
-        if (typeof tick !== "number") {
+    for (const window of windows) {
+        if (stayDate < window.rangeStart || stayDate > window.rangeEnd) {
             continue;
         }
-        const rangeStart = shiftDate(normalizedAsOfDate, -(90 - tick));
-        const rangeEnd = shiftDate(normalizedAsOfDate, tick);
-        const observedDate = shiftDate(normalizedStayDate, -tick);
-        if (
-            rangeStart === null
-            || rangeEnd === null
-            || observedDate === null
-            || normalizedStayDate < rangeStart
-            || normalizedStayDate > rangeEnd
-            || observedDate > normalizedAsOfDate
-        ) {
-            continue;
-        }
-        const compactObservedDate = toCompactDateKey(observedDate);
-        if (
-            compactObservedDate !== null
-            && (latestRequiredDate === null || compactObservedDate > latestRequiredDate)
-        ) {
-            latestRequiredDate = compactObservedDate;
+        const observedDate = shiftCompactDate(stayDate, -window.tick);
+        if (observedDate !== null && observedDate <= asOfDate) {
+            return observedDate;
         }
     }
-    return latestRequiredDate;
+    return null;
+}
+
+function shiftCompactDate(value: string, offsetDays: number): string | null {
+    const shifted = shiftDate(value, offsetDays);
+    return shifted === null ? null : toCompactDateKey(shifted);
 }
 
 function compactCounts(value: unknown): { this_year_room_sum?: number | null } | null {

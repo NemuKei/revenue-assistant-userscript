@@ -24,6 +24,8 @@ import {
 import {
     createBrowserNextBookingCurveSourceStore,
     isNextBookingCurveSourceRecord,
+    toNextBookingCurveSourceHeader,
+    type NextBookingCurveSourceHeader,
     type NextBookingCurveSourceRecord,
     type NextBookingCurveSourceStore
 } from "./bookingCurveSourceStore";
@@ -39,6 +41,7 @@ import type {
 
 const NEXT_BOOKING_CURVE_BOOTSTRAP_COVERAGE_THRESHOLD = 0.8;
 const NEXT_BOOKING_CURVE_CONSECUTIVE_ERROR_LIMIT = 3;
+const NEXT_BOOKING_CURVE_GAP_SCAN_BATCH_SIZE = 32;
 
 export type NextBookingCurveAcquisitionMode = "bootstrap" | "daily-delta";
 
@@ -235,13 +238,15 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 stopReason: null
             };
             emit();
+            const isCurrentPlan = (): boolean => (
+                !stopped && generation === planningGeneration && matchesContext(context)
+            );
             const tasks = buildNextBookingCurveBackgroundTasks(context);
-            const existing = await readExistingForTasks({ context, tasks });
-            if (stopped || generation !== planningGeneration || !matchesContext(context)) {
+            const existingSources = await readExistingHeadersForTasks({ context, tasks });
+            if (!isCurrentPlan()) {
                 return;
             }
-            const existingSourceCount = new Set(existing.map((record) => record.sourceKey)).size;
-            const coverage = tasks.length === 0 ? 1 : existingSourceCount / tasks.length;
+            const coverage = tasks.length === 0 ? 1 : existingSources.length / tasks.length;
             const mode: NextBookingCurveAcquisitionMode =
                 coverage < NEXT_BOOKING_CURVE_BOOTSTRAP_COVERAGE_THRESHOLD
                     ? "bootstrap"
@@ -261,53 +266,44 @@ export function createNextBookingCurveAcquisitionCoordinator(
             );
             const dueTasks = selectNextBookingCurveDueTasks({
                 asOfDate: context.asOfDate,
-                existingRecords: existing,
+                existingSources,
                 limit: backgroundLimit,
                 tasks
             });
+            // Keep settlement open while stored curves are scanned for repairable gaps.
+            registerBackgroundTask(performanceGeneration);
+            state = { ...state, mode };
+            enqueueBackgroundTasks(dueTasks, performanceGeneration, false);
             const dueTaskSourceKeys = new Set(dueTasks.map((task) => task.sourceKey));
-            const repairTasks = selectGapRepairTasks({
+            const currentSourceKeys = new Set(existingSources
+                .filter((source) => source.asOfDate === context.asOfDate)
+                .map((source) => source.sourceKey));
+            const repairTasks = await findBackgroundGapRepairTasks({
                 asOfDate: context.asOfDate,
-                existingRecords: existing,
+                isCurrentPlan,
                 limit: Math.max(0, backgroundLimit - dueTasks.length),
-                tasks: tasks.filter((task) => !dueTaskSourceKeys.has(task.sourceKey))
+                tasks: tasks.filter((task) => (
+                    task.role === "current"
+                    && currentSourceKeys.has(task.sourceKey)
+                    && !dueTaskSourceKeys.has(task.sourceKey)
+                ))
             });
-            const plannedTasks = [
-                ...dueTasks.map((task) => ({ repairInternalGaps: false, task })),
-                ...repairTasks.map((task) => ({ repairInternalGaps: true, task }))
-            ];
-            state = {
-                ...state,
-                mode,
-                status: plannedTasks.length === 0 && activeRequestCount === 0 && queue.length === 0
-                    ? "complete"
-                    : "running",
-                stopReason: null,
-                totalCount: state.processedCount + queue.length + activeRequestCount + plannedTasks.length
-            };
-            for (const { repairInternalGaps, task } of plannedTasks) {
-                void enqueueTask(
-                    task,
-                    task.role === "current" ? "visible-current" : "background",
-                    "background",
-                    performanceGeneration,
-                    repairInternalGaps
-                ).catch(() => undefined);
+            if (!isCurrentPlan()) {
+                invalidateBackgroundSettlement(performanceGeneration);
+                settleBackgroundTask(performanceGeneration);
+                return;
             }
-            if (
-                plannedTasks.length === 0
-                && (
-                    performanceGeneration === null
-                    || (
-                        !pendingBackgroundCountByPerformanceGeneration.has(performanceGeneration)
-                        && !invalidBackgroundSettlementGenerations.has(performanceGeneration)
-                    )
-                )
-            ) {
-                recordForGeneration(performanceGeneration, { event: "background-settled" });
+            enqueueBackgroundTasks(repairTasks, performanceGeneration, true);
+            settleBackgroundTask(performanceGeneration);
+            if (state.status === "planning") {
+                state = {
+                    ...state,
+                    status: activeRequestCount === 0 && queue.length === 0 ? "complete" : "running",
+                    stopReason: null,
+                    totalCount: state.processedCount + queue.length + activeRequestCount
+                };
+                emit();
             }
-            emit();
-            drain();
         },
         async startReference({
             context,
@@ -327,7 +323,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             const existing = await readExistingForTasks({ context, tasks });
             const dueTasks = selectNextBookingCurveDueTasks({
                 asOfDate: context.asOfDate,
-                existingRecords: existing,
+                existingSources: existing.map(toNextBookingCurveSourceHeader),
                 limit: tasks.length,
                 tasks
             });
@@ -384,16 +380,18 @@ export function createNextBookingCurveAcquisitionCoordinator(
             return createAcquisitionDiagnostics(0, 0, "aborted");
         }
         await ensureContext(options.context);
-        const existing = await readExistingForTasks({
-            context: options.context,
-            tasks: options.tasks
-        });
+        const existing = options.repairInternalGaps
+            ? await readExistingForTasks({ context: options.context, tasks: options.tasks })
+            : [];
+        const existingSources = options.repairInternalGaps
+            ? existing.map(toNextBookingCurveSourceHeader)
+            : await readExistingHeadersForTasks({ context: options.context, tasks: options.tasks });
         if (stopped || options.signal.aborted || !matchesContext(options.context)) {
             return createAcquisitionDiagnostics(options.tasks.length, 0, "aborted");
         }
         const dueTasks = selectNextBookingCurveDueTasks({
             asOfDate: options.context.asOfDate,
-            existingRecords: existing,
+            existingSources,
             limit: options.tasks.length,
             tasks: options.tasks
         });
@@ -460,6 +458,33 @@ export function createNextBookingCurveAcquisitionCoordinator(
             };
         }
         emit();
+    }
+
+    function enqueueBackgroundTasks(
+        tasks: readonly NextBookingCurveAcquisitionTask[],
+        performanceGeneration: number | null,
+        repairInternalGaps: boolean
+    ): void {
+        if (tasks.length === 0) {
+            return;
+        }
+        state = {
+            ...state,
+            status: "running",
+            stopReason: null,
+            totalCount: state.processedCount + queue.length + activeRequestCount + tasks.length
+        };
+        for (const task of tasks) {
+            void enqueueTask(
+                task,
+                task.role === "current" ? "visible-current" : "background",
+                "background",
+                performanceGeneration,
+                repairInternalGaps
+            ).catch(() => undefined);
+        }
+        emit();
+        drain();
     }
 
     function matchesContext(context: NextBookingCurveAcquisitionContext): boolean {
@@ -951,11 +976,67 @@ export function createNextBookingCurveAcquisitionCoordinator(
             options.tasks.map((task) => task.sourceKey)
         );
         const nextSourceKeys = new Set(nextRecords.map((record) => record.sourceKey));
+        return [...nextRecords, ...await readLegacySeedsForTasks({
+            context: options.context,
+            tasks: options.tasks.filter((task) => !nextSourceKeys.has(task.sourceKey))
+        })];
+    }
+
+    async function readExistingHeadersForTasks(options: {
+        context: NextBookingCurveAcquisitionContext;
+        tasks: readonly NextBookingCurveAcquisitionTask[];
+    }): Promise<NextBookingCurveSourceHeader[]> {
+        let headers: NextBookingCurveSourceHeader[] = [];
+        try {
+            headers = await store.readLatestHeaders(
+                options.context.facilityId,
+                options.tasks.map((task) => task.sourceKey)
+            );
+        } catch {
+            // Planning continues as if nothing were stored, matching a failed record read.
+        }
+        const storedSourceKeys = new Set(headers.map((header) => header.sourceKey));
+        const legacySeeds = await readLegacySeedsForTasks({
+            context: options.context,
+            tasks: options.tasks.filter((task) => !storedSourceKeys.has(task.sourceKey))
+        });
+        return [...headers, ...legacySeeds.map(toNextBookingCurveSourceHeader)];
+    }
+
+    /** Reads stored curves in small batches so gap inspection never blocks one long task. */
+    async function findBackgroundGapRepairTasks(options: {
+        asOfDate: string;
+        isCurrentPlan: () => boolean;
+        limit: number;
+        tasks: readonly NextBookingCurveAcquisitionTask[];
+    }): Promise<NextBookingCurveAcquisitionTask[]> {
+        const repairTasks: NextBookingCurveAcquisitionTask[] = [];
+        for (
+            let offset = 0;
+            offset < options.tasks.length && repairTasks.length < options.limit;
+            offset += NEXT_BOOKING_CURVE_GAP_SCAN_BATCH_SIZE
+        ) {
+            const batch = options.tasks.slice(offset, offset + NEXT_BOOKING_CURVE_GAP_SCAN_BATCH_SIZE);
+            const existingRecords = await safeReadLatest(batch.map((task) => task.sourceKey));
+            if (!options.isCurrentPlan()) {
+                return [];
+            }
+            repairTasks.push(...selectGapRepairTasks({
+                asOfDate: options.asOfDate,
+                existingRecords,
+                limit: options.limit - repairTasks.length,
+                tasks: batch
+            }));
+        }
+        return repairTasks;
+    }
+
+    async function readLegacySeedsForTasks(options: {
+        context: NextBookingCurveAcquisitionContext;
+        tasks: readonly NextBookingCurveAcquisitionTask[];
+    }): Promise<NextBookingCurveSourceRecord[]> {
         const cachedLegacyRecords: NextBookingCurveSourceRecord[] = [];
         const missingTasks = options.tasks.filter((task) => {
-            if (nextSourceKeys.has(task.sourceKey)) {
-                return false;
-            }
             const cachedLegacyRecord = legacySeedBySourceKey.get(task.sourceKey);
             if (cachedLegacyRecord !== undefined) {
                 cachedLegacyRecords.push(cachedLegacyRecord);
@@ -964,7 +1045,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             return true;
         });
         if (missingTasks.length === 0) {
-            return [...nextRecords, ...cachedLegacyRecords];
+            return cachedLegacyRecords;
         }
         try {
             const requestedSourceKeys = new Set(missingTasks.map((task) => task.sourceKey));
@@ -981,9 +1062,9 @@ export function createNextBookingCurveAcquisitionCoordinator(
             for (const record of legacyRecords) {
                 legacySeedBySourceKey.set(record.sourceKey, record);
             }
-            return [...nextRecords, ...cachedLegacyRecords, ...legacyRecords];
+            return [...cachedLegacyRecords, ...legacyRecords];
         } catch {
-            return [...nextRecords, ...cachedLegacyRecords];
+            return cachedLegacyRecords;
         }
     }
 

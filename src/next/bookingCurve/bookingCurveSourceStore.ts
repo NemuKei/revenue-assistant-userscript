@@ -13,8 +13,10 @@ export const NEXT_BOOKING_CURVE_SOURCE_BATCH_LIMIT = 32;
 
 export const NEXT_BOOKING_CURVE_SOURCE_KEY_INDEX = "source-key";
 const NEXT_BOOKING_CURVE_FACILITY_INDEX = "facility";
-const NEXT_BOOKING_CURVE_FACILITY_READ_LIMIT =
+const NEXT_BOOKING_CURVE_FACILITY_KEY_READ_LIMIT =
     NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT + NEXT_BOOKING_CURVE_SOURCE_BATCH_LIMIT + 1;
+const NEXT_BOOKING_CURVE_RECORD_KEY_PATTERN =
+    /^(next-booking-curve-source\|.*\|stayDate:(\d{8})\|.*)\|asOf:(\d{8})\|schema:(.+)$/u;
 type StoredBookingCurvePoint = NonNullable<
     BookingCurveRawSourceRecord["response"]["booking_curve"]
 >[number];
@@ -31,6 +33,13 @@ export interface NextBookingCurveSourceRecord extends BookingCurveRawSourceRecor
     landing: NextBookingCurveLandingObservation | null;
     recordKey: string;
     source: "next-bounded-booking-curve";
+    sourceKey: string;
+}
+
+/** Facts derivable from a record key, so planning does not need to load the stored curve. */
+export interface NextBookingCurveSourceHeader {
+    asOfDate: string;
+    hasLanding: boolean;
     sourceKey: string;
 }
 
@@ -52,6 +61,10 @@ export interface NextBookingCurveSourceStore {
     readLatestBySourceKeys(
         sourceKeys: readonly string[]
     ): Promise<NextBookingCurveSourceRecord[]>;
+    readLatestHeaders(
+        facilityId: string,
+        sourceKeys: readonly string[]
+    ): Promise<NextBookingCurveSourceHeader[]>;
 }
 
 export function createBrowserNextBookingCurveSourceStore(
@@ -99,13 +112,8 @@ export function createBrowserNextBookingCurveSourceStore(
                     const facilityIndex = store.index(NEXT_BOOKING_CURVE_FACILITY_INDEX);
                     const facilityCount = await countRecordsByIndex(facilityIndex, facilityId);
                     if (facilityCount - deletedKeys.size > NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT) {
-                        const facilityRecords = await readRecordsByIndex(
-                            facilityIndex,
-                            facilityId,
-                            NEXT_BOOKING_CURVE_FACILITY_READ_LIMIT
-                        );
                         for (const recordKey of selectNextBookingCurveFacilityPruneKeys(
-                            facilityRecords,
+                            await readRecordKeysByIndex(facilityIndex, facilityId),
                             deletedKeys
                         )) {
                             deletedKeys.add(recordKey);
@@ -156,8 +164,73 @@ export function createBrowserNextBookingCurveSourceStore(
             } finally {
                 database.close();
             }
+        },
+        async readLatestHeaders(facilityId, sourceKeys) {
+            if (sourceKeys.length === 0) {
+                return [];
+            }
+            const database = await openNextBookingCurveDatabase(windowHost);
+            try {
+                const transaction = database.transaction(
+                    NEXT_BOOKING_CURVE_SOURCE_STORE_NAME,
+                    "readonly"
+                );
+                const completion = waitForTransaction(transaction);
+                const recordKeys = await readRecordKeysByIndex(
+                    transaction.objectStore(NEXT_BOOKING_CURVE_SOURCE_STORE_NAME)
+                        .index(NEXT_BOOKING_CURVE_FACILITY_INDEX),
+                    facilityId
+                );
+                await completion;
+                return selectNextBookingCurveLatestHeaders(recordKeys, sourceKeys);
+            } finally {
+                database.close();
+            }
         }
     };
+}
+
+export function toNextBookingCurveSourceHeader(
+    record: Pick<NextBookingCurveSourceRecord, "asOfDate" | "landing" | "sourceKey">
+): NextBookingCurveSourceHeader {
+    return {
+        asOfDate: record.asOfDate,
+        hasLanding: record.landing !== null,
+        sourceKey: record.sourceKey
+    };
+}
+
+export function selectNextBookingCurveLatestHeaders(
+    recordKeys: readonly string[],
+    sourceKeys: readonly string[]
+): NextBookingCurveSourceHeader[] {
+    const requested = new Set(sourceKeys);
+    const latest = new Map<string, NextBookingCurveSourceHeader>();
+    for (const recordKey of recordKeys) {
+        const header = parseNextBookingCurveRecordKey(recordKey);
+        if (header === null || !requested.has(header.sourceKey)) {
+            continue;
+        }
+        const previous = latest.get(header.sourceKey);
+        if (previous === undefined || header.asOfDate > previous.asOfDate) {
+            latest.set(header.sourceKey, header);
+        }
+    }
+    return Array.from(latest.values());
+}
+
+/** Record creation stores a landing exactly when the source as-of is after the stay date. */
+export function parseNextBookingCurveRecordKey(
+    recordKey: string
+): NextBookingCurveSourceHeader | null {
+    const match = NEXT_BOOKING_CURVE_RECORD_KEY_PATTERN.exec(recordKey);
+    const [, sourceKey, stayDate, asOfDate, schemaVersion] = match ?? [];
+    return sourceKey === undefined
+        || stayDate === undefined
+        || asOfDate === undefined
+        || schemaVersion !== BOOKING_CURVE_RAW_SOURCE_SCHEMA_VERSION
+        ? null
+        : { asOfDate, hasLanding: asOfDate > stayDate, sourceKey };
 }
 
 export function buildNextBookingCurveSourceKey(options: {
@@ -269,18 +342,29 @@ export function selectNextBookingCurveSourcePruneKeys(
     return deletedKeys;
 }
 
+/** Keeps the newest source as-of dates and, within the same as-of, the later record keys. */
 export function selectNextBookingCurveFacilityPruneKeys(
-    records: readonly NextBookingCurveSourceRecord[],
+    recordKeys: readonly string[],
     alreadyDeleted: ReadonlySet<string> = new Set()
 ): Set<string> {
-    const retained = records
-        .filter((record) => !alreadyDeleted.has(record.recordKey))
-        .slice()
-        .sort(compareNewestFirst);
+    const retained = recordKeys
+        .filter((recordKey) => !alreadyDeleted.has(recordKey))
+        .map((recordKey) => ({
+            asOfDate: parseNextBookingCurveRecordKey(recordKey)?.asOfDate ?? "",
+            recordKey
+        }))
+        .sort((left, right) => (
+            compareText(right.asOfDate, left.asOfDate)
+            || compareText(right.recordKey, left.recordKey)
+        ));
     return new Set(
         retained.slice(NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT)
-            .map((record) => record.recordKey)
+            .map((entry) => entry.recordKey)
     );
+}
+
+function compareText(left: string, right: string): number {
+    return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function isNextBookingCurveSourceRecord(
@@ -563,6 +647,21 @@ function countRecordsByIndex(index: IDBIndex, key: IDBValidKey): Promise<number>
         };
         request.onerror = () => {
             reject(request.error ?? new Error("failed to count Next booking curve records"));
+        };
+    });
+}
+
+function readRecordKeysByIndex(index: IDBIndex, key: IDBValidKey): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+        const request = index.getAllKeys(
+            IDBKeyRange.only(key),
+            NEXT_BOOKING_CURVE_FACILITY_KEY_READ_LIMIT
+        );
+        request.onsuccess = () => {
+            resolve(request.result.filter((value): value is string => typeof value === "string"));
+        };
+        request.onerror = () => {
+            reject(request.error ?? new Error("failed to read Next booking curve record keys"));
         };
     });
 }

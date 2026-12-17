@@ -281,7 +281,7 @@ assert.equal(freshRecord.landing, null);
 assert.equal(model.isNextBookingCurveRecordUsable(freshRecord, "20260723"), true);
 assert.equal(model.isNextBookingCurveRecordUsable(freshRecord, "20260724"), false);
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260723",
         existingRecords: [freshRecord],
         limit: 10,
@@ -336,7 +336,7 @@ assert.equal(classicSeedRecords[0].sourceKey, currentTask.sourceKey);
 assert.equal("secret_field" in classicSeedRecords[0].response, false);
 assert.equal(storeModule.isNextBookingCurveSourceRecord(classicSeedRecords[0]), true);
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260723",
         existingRecords: classicSeedRecords,
         limit: 10,
@@ -353,7 +353,7 @@ const overdueRecord = {
     cacheKey: freshRecord.cacheKey.replace("asOf:20260723", "asOf:20260701")
 };
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260723",
         existingRecords: [overdueRecord],
         limit: 10,
@@ -423,7 +423,7 @@ assert.deepEqual(
 assert.deepEqual(completedClassicSeed.landing, completedRecord.landing);
 assert.equal(model.isNextBookingCurveRecordUsable(completedRecord, "20260820"), true);
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260820",
         existingRecords: [completedRecord],
         limit: 10,
@@ -997,9 +997,82 @@ try {
         2,
         "the real IndexedDB owner must reject a finite-value overwrite"
     );
+    const retentionResult = await page.evaluate(async ({ limit, template }) => {
+        const store = globalThis.__createBookingCurveStore();
+        const buildRecord = (stayDate, asOfDate) => {
+            const sourceKey = template.sourceKey.replace(/stayDate:\d{8}/u, `stayDate:${stayDate}`);
+            return {
+                ...template,
+                asOfDate,
+                recordKey: `${sourceKey}|asOf:${asOfDate}|schema:${template.schemaVersion}`,
+                sourceKey,
+                stayDate
+            };
+        };
+        const stayDates = Array.from({ length: limit }, (_, index) => (
+            new Date(Date.UTC(2020, 0, 1 + index)).toISOString().slice(0, 10).replaceAll("-", "")
+        ));
+        const database = await new Promise((resolve, reject) => {
+            const request = globalThis.indexedDB.open("revenue-assistant-next-booking-curve-sources");
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolve, reject) => {
+            const transaction = database.transaction("booking-curve-sources", "readwrite");
+            const objectStore = transaction.objectStore("booking-curve-sources");
+            objectStore.clear();
+            stayDates.forEach((stayDate, index) => {
+                objectStore.put(buildRecord(stayDate, index === 1 ? "20260701" : "20260720"));
+            });
+            transaction.oncomplete = resolve;
+            transaction.onerror = () => reject(transaction.error);
+        });
+        database.close();
+        let valueCursorCount = 0;
+        const openCursor = globalThis.IDBIndex.prototype.openCursor;
+        globalThis.IDBIndex.prototype.openCursor = function (...args) {
+            valueCursorCount += 1;
+            return openCursor.apply(this, args);
+        };
+        const added = await store.addAndPrune([buildRecord("20991231", "20260722")]);
+        const addValueCursorCount = valueCursorCount;
+        valueCursorCount = 0;
+        const keyFor = (stayDate) => buildRecord(stayDate, "20260720").sourceKey;
+        const headers = await store.readLatestHeaders(template.facilityId, [
+            keyFor(stayDates[0]), keyFor(stayDates[1]), keyFor("20991231"), keyFor("20991230")
+        ]);
+        globalThis.IDBIndex.prototype.openCursor = openCursor;
+        return { added, addValueCursorCount, headers, headerValueCursorCount: valueCursorCount, stayDates: stayDates.slice(0, 2) };
+    }, {
+        limit: storeModule.NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT,
+        template: explicitNullGapRecord
+    });
+    assert.deepEqual(retentionResult.added, { addedCount: 1, deletedCount: 1, updatedCount: 0 });
+    assert.equal(
+        retentionResult.addValueCursorCount,
+        1,
+        "adding at the retention limit must load only the written source, not every stored curve"
+    );
+    assert.equal(retentionResult.headerValueCursorCount, 0, "planning headers must not load stored curves");
+    assert.deepEqual(
+        retentionResult.headers.map((header) => [header.asOfDate, header.hasLanding]).sort(),
+        [["20260720", true], ["20260722", false]],
+        "the oldest source as-of must be pruned and missing sources must stay absent"
+    );
 } finally {
     await storeBrowser.close();
 }
+
+assert.deepEqual(
+    storeModule.parseNextBookingCurveRecordKey(explicitNullGapRecord.recordKey),
+    storeModule.toNextBookingCurveSourceHeader(explicitNullGapRecord),
+    "record keys must carry the same planning facts as the stored record"
+);
+assert.equal(
+    storeModule.parseNextBookingCurveRecordKey(explicitNullGapRecord.recordKey.replace(/schema:.*/u, "schema:old")),
+    null,
+    "another schema must not count as a usable source"
+);
 
 const longLeadReferenceTask = model.buildNextBookingCurveReferenceTasks({
     context,
@@ -1019,7 +1092,7 @@ const longLeadReferenceRecord = model.createNextBookingCurveSourceRecord({
     task: longLeadReferenceTask
 });
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260724",
         existingRecords: [longLeadReferenceRecord],
         limit: 10,
@@ -1029,7 +1102,7 @@ assert.equal(
     "a reference source is not refreshed daily before another configured lead-time tick is observable"
 );
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260820",
         existingRecords: [longLeadReferenceRecord],
         limit: 10,
@@ -1060,7 +1133,7 @@ const completedSeasonalReferenceRecord = model.createNextBookingCurveSourceRecor
 });
 assert.notEqual(completedSeasonalReferenceRecord.landing, null);
 assert.equal(
-    model.selectNextBookingCurveDueTasks({
+    selectDueTasks({
         asOfDate: "20260820",
         existingRecords: [completedSeasonalReferenceRecord],
         limit: 10,
@@ -1111,7 +1184,7 @@ const fakeWindow = {
 const legacySeedStoreRecords = [];
 const legacySeedRequests = [];
 let legacySeedReadCount = 0;
-const legacySeedCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const legacySeedCoordinator = createCoordinator({
     legacySeedReader: {
         async readLatest() {
             legacySeedReadCount += 1;
@@ -1177,7 +1250,7 @@ assert.equal(
 );
 legacySeedCoordinator.stop();
 
-const coordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const coordinator = createCoordinator({
     now: () => new Date("2026-07-23T03:00:00.000Z"),
     store: fakeStore,
     transport: {
@@ -1293,7 +1366,7 @@ function createGapRepairMemoryStore(initialRecords) {
 const analyzeRepairStore = createGapRepairMemoryStore([explicitNullGapRecord]);
 const analyzeRepairRequests = [];
 const analyzeRepairEvents = [];
-const analyzeRepairCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const analyzeRepairCoordinator = createCoordinator({
     now: () => new Date("2026-07-23T02:00:00.000Z"),
     store: analyzeRepairStore,
     transport: {
@@ -1371,7 +1444,7 @@ analyzeRepairCoordinator.stop();
 const unresolvedRepairStore = createGapRepairMemoryStore([explicitNullGapRecord]);
 const unresolvedRepairRequests = [];
 const unresolvedRepairEvents = [];
-const unresolvedRepairCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const unresolvedRepairCoordinator = createCoordinator({
     now: () => new Date("2026-07-23T02:00:00.000Z"),
     store: unresolvedRepairStore,
     transport: {
@@ -1462,7 +1535,7 @@ const topRepairExistingRecords = topRepairTasks.map((task) => (
 ));
 const topRepairStore = createGapRepairMemoryStore(topRepairExistingRecords);
 const topRepairRequests = [];
-const topRepairCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const topRepairCoordinator = createCoordinator({
     backgroundRequestLimits: { "daily-delta": 1 },
     now: () => new Date("2026-07-23T02:00:00.000Z"),
     store: topRepairStore,
@@ -1524,7 +1597,7 @@ const topPriorityExistingRecords = topPriorityTasks.flatMap((task) => {
     )];
 });
 const topPriorityRequests = [];
-const topPriorityCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const topPriorityCoordinator = createCoordinator({
     backgroundRequestLimits: { "daily-delta": 1 },
     store: createGapRepairMemoryStore(topPriorityExistingRecords),
     transport: {
@@ -1549,7 +1622,7 @@ const deferredCurrentGate = new Promise((resolve) => {
     releaseDeferredCurrent = resolve;
 });
 const deferredCurrentRequests = [];
-const deferredCurrentCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const deferredCurrentCoordinator = createCoordinator({
     store: {
         async addAndPrune() {
             return { addedCount: 1, deletedCount: 0 };
@@ -1639,7 +1712,7 @@ const performanceRecorder = {
     },
     stop() {}
 };
-const performanceCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const performanceCoordinator = createCoordinator({
     performanceRecorder,
     store: {
         async addAndPrune() {
@@ -1723,7 +1796,7 @@ performanceCoordinator.stop();
 
 const separateBudgetRecords = [];
 const separateBudgetRequests = [];
-const separateBudgetCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const separateBudgetCoordinator = createCoordinator({
     backgroundRequestLimits: { bootstrap: 1, "daily-delta": 1 },
     store: {
         async addAndPrune(records) {
@@ -1835,7 +1908,7 @@ for (const profile of [
     const profileStartTimes = [];
     let profileActiveCount = 0;
     let profileMaxActiveCount = 0;
-    const profileCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+    const profileCoordinator = createCoordinator({
         store: {
             async addAndPrune() {
                 return { addedCount: 1, deletedCount: 0 };
@@ -1917,7 +1990,7 @@ const priorityExistingRecords = [
     response: { stay_date: task.stayDate, booking_curve: [] },
     task
 }));
-const priorityCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const priorityCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
         currentGeneration() {
@@ -2047,7 +2120,7 @@ for (const roomCount of [1, 6, 12, 20]) {
             task
         }));
     const roomBandRequests = [];
-    const roomBandCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+    const roomBandCoordinator = createCoordinator({
         store: {
             async addAndPrune() {
                 return { addedCount: 1, deletedCount: 0 };
@@ -2113,7 +2186,7 @@ const staleExistingBackgroundRecords = model.buildNextBookingCurveBackgroundTask
         },
         task
     }));
-const staleCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const staleCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
         currentGeneration() {
@@ -2189,7 +2262,7 @@ const generationOwnerEvents = [];
 const generationOwnerRequests = [];
 let generationOwner = 1;
 let firstGenerationRead = true;
-const generationOwnerCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const generationOwnerCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
         currentGeneration() {
@@ -2268,7 +2341,7 @@ const partialErrorExistingRecords = model.buildNextBookingCurveBackgroundTasks(p
 const partialErrorEvents = [];
 const partialErrorRequests = [];
 let partialErrorState = null;
-const partialErrorCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const partialErrorCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
         recordScheduler(generation, event) {
@@ -2321,7 +2394,7 @@ partialErrorCoordinator.stop();
 
 const rateLimitedStates = [];
 const rateLimitedPerformanceEvents = [];
-const rateLimitedCoordinator = coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+const rateLimitedCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
         recordScheduler(generation, event) {
@@ -2371,6 +2444,27 @@ assert.equal(
     "HTTP-stopped background work must not be reported as settled"
 );
 rateLimitedCoordinator.stop();
+
+/** In-memory stores expose the same headers that the browser store derives from record keys. */
+function createCoordinator(options) {
+    return coordinatorModule.createNextBookingCurveAcquisitionCoordinator({
+        ...options,
+        store: {
+            async readLatestHeaders(_facilityId, sourceKeys) {
+                return (await options.store.readLatestBySourceKeys(sourceKeys))
+                    .map(storeModule.toNextBookingCurveSourceHeader);
+            },
+            ...options.store
+        }
+    });
+}
+
+function selectDueTasks({ existingRecords, ...options }) {
+    return model.selectNextBookingCurveDueTasks({
+        ...options,
+        existingSources: existingRecords.map(storeModule.toNextBookingCurveSourceHeader)
+    });
+}
 
 async function launchStoreFixtureBrowser() {
     const executablePaths = [
