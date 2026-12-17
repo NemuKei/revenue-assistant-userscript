@@ -28,12 +28,8 @@ const expectedSources = [
     "src/curveCore.ts",
     "src/indexedDbReadOnly.ts",
     "src/leadTimeBuckets.ts",
-    "src/next/adjustmentReview/adjustmentReviewDataSource.ts",
-    "src/next/adjustmentReview/adjustmentReviewFocus.ts",
     "src/next/adjustmentReview/adjustmentReviewModel.ts",
     "src/next/adjustmentReview/adjustmentReviewPresentation.ts",
-    "src/next/adjustmentReview/adjustmentReviewRuntime.ts",
-    "src/next/adjustmentReview/adjustmentReviewView.ts",
     "src/next/analyze/bookingCurveRankReadCoordinator.ts",
     "src/next/analyze/bookingCurveReferenceDataSource.ts",
     "src/next/analyze/bookingCurveReferenceModel.ts",
@@ -229,15 +225,8 @@ assert.equal(
     "monthly preferences and the read-only performance debug flag must be the only localStorage access"
 );
 assert.equal(countMatches(artifactText, /revenue-assistant:debug:fetch-performance/gu), 1);
-assert.equal(
-    countMatches(artifactText, /\bsessionStorage\b/gu),
-    3,
-    "sessionStorage access must remain limited to one-shot adjustment-review focus read/write/clear"
-);
-assert.equal(
-    countMatches(artifactText, /revenue-assistant-next:adjustment-review-focus:v1/gu),
-    1
-);
+assert.doesNotMatch(artifactText, /\bsessionStorage\b/u, "Next must not keep session handoff state");
+assert.doesNotMatch(artifactText, /data-ra-next-adjustment-review-/u, "the retired Top review panel must stay absent");
 assert.match(artifactText, /GET/u);
 
 for (const forbiddenPattern of [

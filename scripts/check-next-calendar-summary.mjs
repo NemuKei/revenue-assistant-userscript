@@ -25,8 +25,8 @@ const acquisitionRuntimeSource = await readFile(
 );
 assert.equal(
     entrySource.match(/calendarSummary: liveCalendarSummary/gu)?.length,
-    4,
-    "the review, bulk rank calendar, lens, and acquisition runtimes must share one in-memory calendar summary"
+    3,
+    "the bulk rank calendar, lens, and acquisition runtimes must share one in-memory calendar summary"
 );
 assert.match(
     entrySource,

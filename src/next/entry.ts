@@ -17,8 +17,6 @@ import { startNextMonthlyProgressRuntime } from "./monthlyProgress/monthlyProgre
 import { createBookingCurveRankReadCoordinator } from "./analyze/bookingCurveRankReadCoordinator";
 import { createRankLearningCaptureWriter } from "./rankLearning/rankLearningCaptureWriter";
 import { createNextPerformanceRecorder } from "./performance/nextPerformanceRecorder";
-import { createAdjustmentReviewDataSource } from "./adjustmentReview/adjustmentReviewDataSource";
-import { startAdjustmentReviewRuntime } from "./adjustmentReview/adjustmentReviewRuntime";
 import { startBulkRankCalendarRuntime } from "./bulkRankCalendar/bulkRankCalendarRuntime";
 import { startRankStatusRangeProbeHarness } from "./rankLearning/rankStatusRangeProbeHarness";
 
@@ -69,13 +67,6 @@ function startNextCandidateRuntime(): void {
     const rankReads = createBookingCurveRankReadCoordinator({ windowHost: window });
     const bookingCurveReferenceRankReads = rankReads.createConsumer("booking-curve-reference");
     const salesSettingRankReads = rankReads.createConsumer("sales-setting");
-    startAdjustmentReviewRuntime(document, window, {
-        dataSource: createAdjustmentReviewDataSource({
-            acquisition: bookingCurveAcquisition,
-            calendarSummary: liveCalendarSummary,
-            windowHost: window
-        })
-    });
     startBulkRankCalendarRuntime(document, window, {
         acquisition: bookingCurveAcquisition,
         calendarSummary: liveCalendarSummary

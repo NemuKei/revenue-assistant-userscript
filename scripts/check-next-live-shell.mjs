@@ -18,18 +18,6 @@ const runtimeSource = await readFile(
     new URL("../src/next/live/liveSimilarityLensRuntime.ts", import.meta.url),
     "utf8"
 );
-const reviewViewSource = await readFile(
-    new URL("../src/next/adjustmentReview/adjustmentReviewView.ts", import.meta.url),
-    "utf8"
-);
-const reviewRuntimeSource = await readFile(
-    new URL("../src/next/adjustmentReview/adjustmentReviewRuntime.ts", import.meta.url),
-    "utf8"
-);
-const reviewPresentationSource = await readFile(
-    new URL("../src/next/adjustmentReview/adjustmentReviewPresentation.ts", import.meta.url),
-    "utf8"
-);
 
 assert.equal(adapter.parseStayDateFromCalendarTestId("calendar-date-2026-08-12"), "2026-08-12");
 assert.equal(adapter.parseStayDateFromCalendarTestId("calendar-date-2026-02-29"), null);
@@ -170,43 +158,8 @@ assert.match(styles, /data-ra-next-lens-match-list[^}]*grid-template-columns: re
 assert.match(viewSource, /textElement\(root, "h2", "基準日から似た日を探す"\)/u);
 assert.match(
     runtimeSource,
-    /const mountPredecessor = reviewRoot \?\? snapshot\.mountBoundary;[\s\S]*?root\.previousElementSibling !== mountPredecessor/u,
-    "the similarity lens must follow the review when present and otherwise follow the standard calendar"
-);
-assert.match(
-    runtimeSource,
-    /mountPredecessor\.insertAdjacentElement\("afterend", root\)/u,
-    "the similarity lens must preserve calendar, review, lens order"
-);
-assert.match(
-    reviewRuntimeSource,
-    /calendarSnapshot\.mountBoundary\.insertAdjacentElement\("afterend", root\)/u,
-    "the adjustment review must mount immediately after the standard calendar"
-);
-assert.match(
-    reviewRuntimeSource,
-    /const ADJUSTMENT_REVIEW_EVALUATION_SCOPE_BATCH_SIZE = 8;/u,
-    "curve evaluation must stay bounded to small stay-date x room batches"
-);
-assert.match(
-    reviewRuntimeSource,
-    /buildAdjustmentReviewViewModelFromEvaluatedEvents\(\{/u,
-    "review interactions must build presentation state from cached observations"
-);
-assert.doesNotMatch(
-    reviewRuntimeSource,
-    /buildAdjustmentReviewViewModel\(\{/u,
-    "review interactions must not synchronously rebuild the full curve index"
-);
-assert.match(
-    reviewRuntimeSource,
-    /await yieldToAdjustmentReviewEvaluation\(windowHost\)/u,
-    "initial and changed-scope evaluation must yield between bounded batches"
-);
-assert.match(
-    reviewViewSource,
-    /state\.data\.status === "ready" && state\.model === null[\s\S]*?\? "loading"/u,
-    "the review must remain explicitly loading while chunked evaluation is pending"
+    /root\.previousElementSibling !== snapshot\.mountBoundary[\s\S]*?snapshot\.mountBoundary\.insertAdjacentElement\("afterend", root\)/u,
+    "the similarity lens must mount immediately after the standard calendar"
 );
 assert.doesNotMatch(
     runtimeSource,
@@ -230,13 +183,6 @@ assert.match(fixture, /data-mock-route-calendar/);
 assert.match(fixture, /moveToRoute\("\/analyze\/2026-08-12"\)/);
 assert.match(fixture, /data-mock-analyze-content hidden/);
 assert.match(fixture, /data-ra-next-similarity-lens-root/);
-assert.match(reviewViewSource, /調整前後レビュー/u);
-assert.match(reviewViewSource, /上げはペース減、下げはペース増を意図/u);
-assert.match(reviewViewSource, /因果効果、正解・失敗、具体的なランクや金額の判定ではありません/u);
-assert.match(reviewViewSource, /data-ra-next-adjustment-review-pace-bar/u);
-assert.match(reviewViewSource, /data-ra-next-adjustment-review-intent-assessment/u);
-assert.match(reviewPresentationSource, /様子見・追加調整の緊急度低/u);
-assert.match(reviewViewSource, /max-width: 720px/u);
 assert.match(
     fixture,
     /URLSearchParams\(window\.location\.search\)\.get\("fixed-host"\) === "1"/

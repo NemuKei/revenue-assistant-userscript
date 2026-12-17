@@ -21,12 +21,10 @@ import type {
     LiveSimilarityLensDataLoadResult,
     LiveSimilarityLensDataSource
 } from "../live/liveSimilarityLensDataSource";
-import type { AdjustmentReviewDataSource } from "../adjustmentReview/adjustmentReviewDataSource";
 import {
     buildAdjustmentReviewEventKey,
     type AdjustmentReviewEvent
 } from "../adjustmentReview/adjustmentReviewModel";
-import type { NextBookingCurveSourceRecord } from "../bookingCurve/bookingCurveSourceStore";
 
 type FixtureScenario =
     | "ready"
@@ -139,35 +137,6 @@ export function createLiveCalendarSummaryFixtureDataSource(
     };
 }
 
-export function createAdjustmentReviewFixtureDataSource(
-    calendarSummary: LiveCalendarSummaryDataSource
-): AdjustmentReviewDataSource {
-    let stopped = false;
-    return {
-        getSnapshot() {
-            const calendar = calendarSummary.getSnapshot();
-            if (stopped || calendar.contextKey === null || calendar.reviewContext === null) {
-                return { status: "idle" } as const;
-            }
-            return {
-                asOfDate: calendar.reviewContext.asOfDate,
-                contextKey: calendar.contextKey,
-                events: calendar.adjustmentEvents,
-                records: buildFixtureAdjustmentRecords(calendar.adjustmentEvents),
-                rooms: calendar.reviewContext.rooms,
-                status: "ready"
-            } as const;
-        },
-        stop() {
-            stopped = true;
-        },
-        subscribe(listener) {
-            listener();
-            return () => undefined;
-        }
-    };
-}
-
 function buildFixtureAdjustmentEvents(
     stayDates: readonly string[]
 ): AdjustmentReviewEvent[] {
@@ -215,50 +184,6 @@ function buildFixtureAdjustmentEvents(
                 stayDate
             };
         }));
-}
-
-function buildFixtureAdjustmentRecords(
-    events: readonly AdjustmentReviewEvent[]
-): NextBookingCurveSourceRecord[] {
-    const records = new Map<string, NextBookingCurveSourceRecord>();
-    for (const event of events) {
-        const sourceKey = `fixture-adjustment:${event.stayDate}:${event.roomGroupId}`;
-        if (records.has(sourceKey)) {
-            continue;
-        }
-        const ready = event.roomGroupId === ROOM_GROUPS[0].id;
-        const response = {
-            stay_date: event.stayDate,
-            booking_curve: ready
-                ? [
-                    { date: "20260708", transient: { this_year_room_sum: 4 } },
-                    { date: "20260712", transient: { this_year_room_sum: 5 } },
-                    { date: "20260715", transient: { this_year_room_sum: 7 } },
-                    { date: "20260718", transient: { this_year_room_sum: 8 } },
-                    { date: "20260722", transient: { this_year_room_sum: 11 } }
-                ]
-                : []
-        };
-        records.set(sourceKey, {
-            asOfDate: FIXTURE_AS_OF_DATE,
-            cacheKey: sourceKey,
-            endpoint: BOOKING_CURVE_ENDPOINT,
-            facilityId: FIXTURE_FACILITY_ID,
-            fetchedAt: "2026-07-22T05:00:00.000Z",
-            firstObservedAsOfDate: "20260708",
-            landing: null,
-            query: `date=${event.stayDate}&rm_room_group_id=${event.roomGroupId}`,
-            recordKey: `${sourceKey}:20260722`,
-            response,
-            roomGroupId: event.roomGroupId,
-            schemaVersion: BOOKING_CURVE_RAW_SOURCE_SCHEMA_VERSION,
-            scope: "roomGroup",
-            source: "next-bounded-booking-curve",
-            sourceKey,
-            stayDate: event.stayDate
-        });
-    }
-    return Array.from(records.values());
 }
 
 function buildFixtureResult(
