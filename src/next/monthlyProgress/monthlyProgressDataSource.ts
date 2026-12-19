@@ -31,12 +31,13 @@ const MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS = 100;
 const MONTHLY_PROGRESS_SESSION_REQUEST_LIMIT = 15;
 
 type MonthlyProgressPayloadReadResult =
-    | { status: "ready"; payload: NextMonthlyProgressSnapshotPayload }
+    | { status: "ready"; attemptId: number; payload: NextMonthlyProgressSnapshotPayload }
     | { status: "error"; reason: string };
 
 type MonthlyProgressBootstrapResult =
     | {
         status: "ready";
+        attemptId: number;
         batchDateKey: string;
         payload: NextMonthlyProgressSnapshotPayload;
     }
@@ -100,7 +101,8 @@ export function createNextMonthlyProgressDataSource(
     const wait = options.wait ?? waitForDelay;
     const listeners = new Set<() => void>();
     const recordsByYearMonth = new Map<string, NextMonthlyProgressSnapshotRecord>();
-    const attemptedYearMonths = new Set<string>();
+    // yearMonth -> id of the request attempt that claimed it in the active context.
+    const attemptedYearMonths = new Map<string, number>();
     const failedYearMonthReasons = new Map<string, string>();
     let activeContextKey: string | null = null;
     let activeCompareYearsAgo: NextMonthlyProgressCompareYearsAgo = 1;
@@ -113,6 +115,7 @@ export function createNextMonthlyProgressDataSource(
     let progress = createIdleProgress();
     let activeController: AbortController | null = null;
     let loadGeneration = 0;
+    let attemptSequence = 0;
     let stopped = false;
 
     const cancel = (): void => {
@@ -164,6 +167,16 @@ export function createNextMonthlyProgressDataSource(
             const generation = ++loadGeneration;
             const controller = new AbortController();
             activeController = controller;
+            let bootstrapPayload: NextMonthlyProgressSnapshotPayload | null = null;
+            let bootstrapAttemptId: number | null = null;
+            const abortLoad = (): NextMonthlyProgressDataLoadResult => {
+                if (bootstrapAttemptId !== null) {
+                    // The bootstrap read succeeded but may not be persisted, so a later
+                    // load in this context must be allowed to read it again.
+                    releaseAbortedAttempt(normalizedRouteYearMonth, bootstrapAttemptId);
+                }
+                return { status: "error", reason: "aborted" };
+            };
 
             try {
                 if (facility === null) {
@@ -190,7 +203,6 @@ export function createNextMonthlyProgressDataSource(
                     normalizedRouteYearMonth,
                     compareYearsAgo
                 );
-                let bootstrapPayload: NextMonthlyProgressSnapshotPayload | null = null;
                 if (activeBatchDateKey === null) {
                     progress = createProgress({
                         phase: "loading-current",
@@ -202,8 +214,12 @@ export function createNextMonthlyProgressDataSource(
                         normalizedRouteYearMonth,
                         controller.signal
                     );
+                    if (bootstrapResult.status === "ready") {
+                        bootstrapPayload = bootstrapResult.payload;
+                        bootstrapAttemptId = bootstrapResult.attemptId;
+                    }
                     if (!isCurrent(generation, controller.signal)) {
-                        return { status: "error", reason: "aborted" };
+                        return abortLoad();
                     }
                     if (bootstrapResult.status === "error") {
                         progress.phase = "stopped";
@@ -221,7 +237,6 @@ export function createNextMonthlyProgressDataSource(
                     }
                     activeBatchDateKey = bootstrapResult.batchDateKey;
                     activeContextKey = `${normalizedRouteYearMonth}|${activeBatchDateKey}`;
-                    bootstrapPayload = bootstrapResult.payload;
                 }
                 const resolvedBatchDateKey = activeBatchDateKey;
                 if (resolvedBatchDateKey === null) {
@@ -233,7 +248,7 @@ export function createNextMonthlyProgressDataSource(
                     targetYearMonths
                 );
                 if (!isCurrent(generation, controller.signal)) {
-                    return { status: "error", reason: "aborted" };
+                    return abortLoad();
                 }
                 if (
                     bootstrapPayload !== null
@@ -246,6 +261,9 @@ export function createNextMonthlyProgressDataSource(
                         signal: controller.signal,
                         yearMonth: normalizedRouteYearMonth
                     });
+                    if (!isCurrent(generation, controller.signal)) {
+                        return abortLoad();
+                    }
                     if (bootstrapFailure !== null) {
                         progress = createProgress({
                             phase: "stopped",
@@ -333,7 +351,7 @@ export function createNextMonthlyProgressDataSource(
                 return { status: "ready", snapshot: requireSnapshot() };
             } catch (error: unknown) {
                 if (!isCurrent(generation, controller.signal)) {
-                    return { status: "error", reason: "aborted" };
+                    return abortLoad();
                 }
                 progress.phase = "stopped";
                 progress.stopReason = toStopReason(error);
@@ -439,15 +457,20 @@ export function createNextMonthlyProgressDataSource(
                 : failedYearMonthReasons.get(yearMonth) ?? "already-attempted";
         }
         const readResult = await readMonthlyProgressPayload(yearMonth, signal);
-        return readResult.status === "error"
-            ? readResult.reason
-            : persistMonthlyProgressPayload({
-                batchDateKey,
-                facilityId,
-                payload: readResult.payload,
-                signal,
-                yearMonth
-            });
+        if (readResult.status === "error") {
+            return readResult.reason;
+        }
+        const persistResult = await persistMonthlyProgressPayload({
+            batchDateKey,
+            facilityId,
+            payload: readResult.payload,
+            signal,
+            yearMonth
+        });
+        if (persistResult === "aborted") {
+            releaseAbortedAttempt(yearMonth, readResult.attemptId);
+        }
+        return persistResult;
     }
 
     async function acquireBootstrapYearMonth(
@@ -475,6 +498,7 @@ export function createNextMonthlyProgressDataSource(
         }
         return {
             status: "ready",
+            attemptId: readResult.attemptId,
             batchDateKey,
             payload: readResult.payload
         };
@@ -486,15 +510,22 @@ export function createNextMonthlyProgressDataSource(
     ): Promise<MonthlyProgressPayloadReadResult> {
         const elapsed = now() - lastMonthlyRequestStartedAt;
         if (lastMonthlyRequestStartedAt > 0 && elapsed < MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS) {
-            await wait(MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS - elapsed, signal);
+            try {
+                await wait(MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS - elapsed, signal);
+            } catch {
+                return { status: "error", reason: "aborted" };
+            }
         }
         if (signal.aborted) {
             return { status: "error", reason: "aborted" };
         }
-        if (attemptedYearMonths.size >= MONTHLY_PROGRESS_SESSION_REQUEST_LIMIT) {
+        // The budget counts requests actually started in this context, so a month
+        // released after an abort can be retried without exceeding the cap.
+        if (monthlyRequestCount >= MONTHLY_PROGRESS_SESSION_REQUEST_LIMIT) {
             return { status: "error", reason: "request-budget-exceeded" };
         }
-        attemptedYearMonths.add(yearMonth);
+        const attemptId = ++attemptSequence;
+        attemptedYearMonths.set(yearMonth, attemptId);
         lastMonthlyRequestStartedAt = now();
         monthlyRequestCount += 1;
         progress.networkRequestCount = monthlyRequestCount;
@@ -504,6 +535,7 @@ export function createNextMonthlyProgressDataSource(
                 yearMonth
             }, signal);
             if (signal.aborted) {
+                releaseAbortedAttempt(yearMonth, attemptId);
                 return { status: "error", reason: "aborted" };
             }
             const compactPayload = compactNextMonthlyProgressResponse(payload, yearMonth);
@@ -513,13 +545,26 @@ export function createNextMonthlyProgressDataSource(
                     reason: rememberFailure(yearMonth, "response-invalid")
                 };
             }
-            return { status: "ready", payload: compactPayload };
+            return { status: "ready", attemptId, payload: compactPayload };
         } catch (error: unknown) {
-            const reason = toStopReason(error);
-            return {
-                status: "error",
-                reason: reason === "aborted" ? reason : rememberFailure(yearMonth, reason)
-            };
+            const reason = signal.aborted ? "aborted" : toStopReason(error);
+            if (reason === "aborted") {
+                releaseAbortedAttempt(yearMonth, attemptId);
+                return { status: "error", reason };
+            }
+            return { status: "error", reason: rememberFailure(yearMonth, reason) };
+        }
+    }
+
+    function releaseAbortedAttempt(yearMonth: string, attemptId: number): void {
+        // Release only the claim made by this attempt: after reset() or a newer
+        // load the month may already be claimed by another in-flight request.
+        if (
+            attemptedYearMonths.get(yearMonth) === attemptId
+            && !recordsByYearMonth.has(yearMonth)
+            && !failedYearMonthReasons.has(yearMonth)
+        ) {
+            attemptedYearMonths.delete(yearMonth);
         }
     }
 

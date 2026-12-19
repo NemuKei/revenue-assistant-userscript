@@ -26,6 +26,8 @@ const runtimeModule = await importBundledTypeScript(
     "../src/next/monthlyProgress/monthlyProgressRuntime.ts",
     import.meta.url
 );
+const MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX =
+    "revenue-assistant:next:monthly-progress:v1:yad%3Afixture:";
 
 assert.equal(model.parseNextMonthlyProgressRoute("/monthly-progress/2026-08"), "202608");
 assert.equal(model.parseNextMonthlyProgressRoute("/monthly-progress/2026-13"), null);
@@ -34,6 +36,12 @@ assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 1), "2025年"
 assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 2), "2024年");
 assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 3), "2023年");
 assert.equal(model.formatNextMonthlyProgressCompareLabel("invalid", 1), "前年");
+// Focus months 2026-11..2027-03 cross a year boundary: 2027-01 is compared with
+// 2026-01, so a single calendar-year label ("2025年") would be wrong.
+assert.equal(model.formatNextMonthlyProgressCompareLabel("202611", 1), "前年");
+assert.equal(model.formatNextMonthlyProgressCompareLabel("202609", 2), "前々年");
+assert.equal(model.formatNextMonthlyProgressCompareLabel("202612", 3), "3年前");
+assert.equal(model.formatNextMonthlyProgressCompareLabel("202601", 1), "2025年");
 assert.deepEqual(model.buildNextMonthlyProgressFocusYearMonths("202611"), [
     "202611", "202612", "202701", "202702", "202703"
 ]);
@@ -513,6 +521,165 @@ assert.deepEqual(failingStoreDataSource.snapshot()?.records, []);
 assert.equal(failingStoreDataSource.snapshot()?.progress.phase, "stopped");
 assert.equal(failingStoreDataSource.snapshot()?.progress.stopReason, "store-write-failed");
 
+const crossYearModel = model.buildNextMonthlyProgressViewModel({
+    data: {
+        facilityId: "yad:fixture",
+        facilityLabel: "施設A（mock）",
+        routeYearMonth: "202611",
+        batchDateKey: "20261110",
+        compareYearsAgo: 1,
+        records: ["202611", "202612", "202701"].map((yearMonth) => (
+            storeModule.createNextMonthlyProgressSnapshotRecord({
+                facilityId: "yad:fixture",
+                yearMonth,
+                batchDateKey: "20261110",
+                fetchedAt: "2026-11-10T03:00:00.000Z",
+                payload: createCompactPayload(yearMonth)
+            })
+        )),
+        progress: createTestProgress("complete")
+    },
+    secondaryMetric: "unit-price"
+});
+assert.equal(crossYearModel.compareLabel, "前年");
+assert.deepEqual(
+    crossYearModel.focusMonths.map((month) => month.compareLabel),
+    ["2025-11", "2025-12", "2026-01"]
+);
+
+// An aborted background month must be fetched again by the next load.
+const abortResumeCalls = [];
+const abortResumeStore = createMemoryStore();
+let holdAbortResumeMonth = "202610";
+let abortResumeInFlight = null;
+const abortResumeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+    documentHost: {},
+    legacySeedReader: createEmptyLegacyReader(),
+    readFacilityContextHints: () => ["施設A（mock）"],
+    schedule: (task) => setTimeout(task, 0),
+    store: abortResumeStore,
+    transport: {
+        read(request, signal) {
+            abortResumeCalls.push(request);
+            if (request.kind === "facility") {
+                return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+            }
+            if (request.yearMonth === holdAbortResumeMonth) {
+                holdAbortResumeMonth = null;
+                return createAbortableHold(signal, (hold) => {
+                    abortResumeInFlight = hold;
+                });
+            }
+            return Promise.resolve(createRawPayload(request.yearMonth));
+        }
+    },
+    wait: async () => undefined,
+    windowHost: {}
+});
+assert.equal((await abortResumeDataSource.load("202608", "20260810", 1)).status, "ready");
+await waitUntil(() => abortResumeInFlight !== null, "background month 202610 in flight");
+abortResumeDataSource.cancel();
+await abortResumeInFlight.settled;
+assert.equal((await abortResumeDataSource.load("202608", "20260810", 1)).status, "ready");
+await waitForTerminalPhase(abortResumeDataSource);
+assert.deepEqual(abortResumeCalls.map(describeRequest), [
+    "facility",
+    "monthly:202608",
+    "monthly:202609",
+    "monthly:202610",
+    "monthly:202610",
+    "monthly:202611",
+    "monthly:202612"
+]);
+assert.equal(abortResumeStore.records.size, 5);
+assert.equal(abortResumeDataSource.snapshot()?.progress.phase, "complete");
+assert.equal(abortResumeDataSource.snapshot()?.progress.failedCount, 0);
+assert.equal(abortResumeDataSource.snapshot()?.progress.networkRequestCount, 6);
+
+// An abort during bootstrap must not turn later loads into request-failed.
+const bootstrapAbortCalls = [];
+let holdBootstrap = true;
+let bootstrapInFlight = null;
+const bootstrapAbortDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+    documentHost: {},
+    legacySeedReader: createEmptyLegacyReader(),
+    readFacilityContextHints: () => ["施設A（mock）"],
+    schedule: (task) => setTimeout(task, 0),
+    store: createMemoryStore(),
+    transport: {
+        read(request, signal) {
+            bootstrapAbortCalls.push(request);
+            if (request.kind === "facility") {
+                return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+            }
+            if (holdBootstrap) {
+                holdBootstrap = false;
+                return createAbortableHold(signal, (hold) => {
+                    bootstrapInFlight = hold;
+                });
+            }
+            return Promise.resolve(createRawPayload(request.yearMonth));
+        }
+    },
+    wait: async () => undefined,
+    windowHost: {}
+});
+const abortedBootstrapLoad = bootstrapAbortDataSource.load("202608", null, 1);
+await waitUntil(() => bootstrapInFlight !== null, "bootstrap month in flight");
+bootstrapAbortDataSource.cancel();
+assert.deepEqual(await abortedBootstrapLoad, { status: "error", reason: "aborted" });
+const resumedBootstrapLoad = await bootstrapAbortDataSource.load("202608", null, 1);
+assert.equal(resumedBootstrapLoad.status, "ready");
+assert.equal(bootstrapAbortDataSource.snapshot()?.batchDateKey, "20260810");
+await waitForTerminalPhase(bootstrapAbortDataSource);
+assert.deepEqual(bootstrapAbortCalls.map(describeRequest), [
+    "facility",
+    "monthly:202608",
+    "monthly:202608",
+    "monthly:202609",
+    "monthly:202610",
+    "monthly:202611",
+    "monthly:202612"
+]);
+
+// Retries after abort count against the per-context request budget.
+let budgetMonthlyCalls = 0;
+const budgetDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+    documentHost: {},
+    legacySeedReader: createEmptyLegacyReader(),
+    readFacilityContextHints: () => ["施設A（mock）"],
+    schedule: () => undefined,
+    store: createMemoryStore(),
+    transport: {
+        read(request, signal) {
+            if (request.kind === "facility") {
+                return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+            }
+            budgetMonthlyCalls += 1;
+            return createAbortableHold(signal, () => undefined);
+        }
+    },
+    wait: async () => undefined,
+    windowHost: {}
+});
+for (let attempt = 0; attempt < 20; attempt += 1) {
+    const pendingLoad = budgetDataSource.load("202608", "20260810", 1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    budgetDataSource.cancel();
+    await pendingLoad;
+}
+assert.equal(budgetMonthlyCalls, 15);
+const exhaustedBudgetLoad = await budgetDataSource.load("202608", "20260810", 1);
+assert.equal(exhaustedBudgetLoad.status, "ready");
+assert.equal(budgetMonthlyCalls, 15);
+assert.equal(budgetDataSource.snapshot()?.progress.stopReason, "request-budget-exceeded");
+assert.equal(budgetDataSource.snapshot()?.progress.networkRequestCount, 15);
+budgetDataSource.stop();
+
+await checkRuntimeResumesAfterHide();
+await checkRuntimeAppliesCompareChangedWhileLoading();
+await checkRuntimeKeepsCompareChosenBeforePreferences();
+
 const [
     dataSourceSource,
     entrySource,
@@ -656,6 +823,342 @@ function describeRequest(request) {
     return request.kind === "monthly-booking-curve"
         ? `monthly:${request.yearMonth}`
         : request.kind;
+}
+
+function createTestProgress(phase) {
+    return {
+        phase,
+        targetYearMonths: [],
+        processedCount: 0,
+        failedCount: 0,
+        currentYearMonth: null,
+        networkRequestCount: 0,
+        nextRecordCount: 0,
+        classicSeedCount: 0,
+        stopReason: null
+    };
+}
+
+function createAbortableHold(signal, onStart) {
+    let resolveSettled;
+    const hold = {
+        settled: new Promise((resolve) => {
+            resolveSettled = resolve;
+        })
+    };
+    const request = new Promise((_resolve, reject) => {
+        const abort = () => {
+            reject(new DOMException("aborted", "AbortError"));
+            resolveSettled();
+        };
+        if (signal.aborted) {
+            abort();
+            return;
+        }
+        signal.addEventListener("abort", abort, { once: true });
+    });
+    onStart(hold);
+    return request;
+}
+
+async function waitUntil(predicate, description) {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+        if (predicate()) {
+            return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail(`timed out waiting for ${description}`);
+}
+
+async function checkRuntimeResumesAfterHide() {
+    const calls = [];
+    const runtimeStore = createMemoryStore();
+    let holdMonth = "202610";
+    let inFlight = null;
+    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+        documentHost: {},
+        legacySeedReader: createEmptyLegacyReader(),
+        readFacilityContextHints: () => ["施設A（mock）"],
+        schedule: (task) => setTimeout(task, 0),
+        store: runtimeStore,
+        transport: {
+            read(request, signal) {
+                calls.push(request);
+                if (request.kind === "facility") {
+                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+                }
+                if (request.yearMonth === holdMonth) {
+                    holdMonth = null;
+                    return createAbortableHold(signal, (hold) => {
+                        inFlight = hold;
+                    });
+                }
+                return Promise.resolve(createRawPayload(request.yearMonth));
+            }
+        },
+        wait: async () => undefined,
+        windowHost: {}
+    });
+    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
+    await waitUntil(() => inFlight !== null, "runtime background month 202610 in flight");
+    harness.documentHost.visibilityState = "hidden";
+    harness.handle.reconcile();
+    assert.equal(harness.state(), "suspended-hidden");
+    await inFlight.settled;
+    harness.documentHost.visibilityState = "visible";
+    harness.handle.reconcile();
+    await waitForTerminalPhase(runtimeDataSource);
+    await waitUntil(() => harness.state() === "ready", "runtime ready after resume");
+    assert.deepEqual(calls.map(describeRequest), [
+        "facility",
+        "monthly:202608",
+        "monthly:202609",
+        "monthly:202610",
+        "monthly:202610",
+        "monthly:202611",
+        "monthly:202612"
+    ]);
+    assert.equal(runtimeStore.records.size, 5);
+    // Re-showing a completed acquisition must not start another load.
+    harness.documentHost.visibilityState = "hidden";
+    harness.handle.reconcile();
+    harness.documentHost.visibilityState = "visible";
+    harness.handle.reconcile();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(calls.length, 7);
+    harness.handle.stop();
+}
+
+async function checkRuntimeAppliesCompareChangedWhileLoading() {
+    const controlled = createControlledDataSource();
+    const harness = createRuntimeHarness({ dataSource: controlled });
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1]);
+    await controlled.resolveNext();
+    harness.clickCompare(2);
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2]);
+    harness.clickCompare(3);
+    assert.deepEqual(
+        controlled.calls.map((call) => call.compare),
+        [1, 2],
+        "a compare change while loading must wait for the pending load"
+    );
+    await controlled.resolveNext();
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2, 3]);
+    await controlled.resolveNext();
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2, 3]);
+    assert.equal(harness.storage.get(`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`), "3");
+    harness.handle.stop();
+}
+
+async function checkRuntimeKeepsCompareChosenBeforePreferences() {
+    const controlled = createControlledDataSource();
+    const storage = new Map([[`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`, "2"]]);
+    const harness = createRuntimeHarness({ dataSource: controlled, storage });
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1]);
+    controlled.publishSnapshot(1);
+    await waitUntil(() => harness.hasCompareButton(3), "compare buttons rendered while loading");
+    harness.clickCompare(3);
+    await controlled.resolveNext();
+    assert.deepEqual(
+        controlled.calls.map((call) => call.compare),
+        [1, 3],
+        "a stored preference must not override a compare year chosen while loading"
+    );
+    assert.equal(storage.get(`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`), "3");
+    await controlled.resolveNext();
+    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 3]);
+    harness.handle.stop();
+}
+
+function createControlledDataSource() {
+    const calls = [];
+    const listeners = new Set();
+    let current = null;
+    const createSnapshot = (compareYearsAgo) => ({
+        facilityId: "yad:fixture",
+        facilityLabel: "施設A（mock）",
+        routeYearMonth: "202608",
+        batchDateKey: "20260810",
+        compareYearsAgo,
+        records: [],
+        progress: createTestProgress("complete")
+    });
+    return {
+        calls,
+        cancel() {},
+        load(_routeYearMonth, _batchDateKey, compareYearsAgo) {
+            if (current !== null) {
+                current = createSnapshot(compareYearsAgo);
+            }
+            return new Promise((resolve) => {
+                calls.push({ compare: compareYearsAgo, resolve, settled: false });
+            });
+        },
+        publishSnapshot(compareYearsAgo) {
+            current = createSnapshot(compareYearsAgo);
+            for (const listener of listeners) {
+                listener();
+            }
+        },
+        async resolveNext() {
+            const call = calls.find((candidate) => !candidate.settled);
+            assert.ok(call !== undefined, "no pending controlled load");
+            call.settled = true;
+            current = createSnapshot(call.compare);
+            call.resolve({ status: "ready", snapshot: current });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        },
+        reset() {
+            current = null;
+        },
+        snapshot() {
+            return current;
+        },
+        stop() {
+            listeners.clear();
+        },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        }
+    };
+}
+
+function createRuntimeHarness({ dataSource: runtimeDataSource, storage = new Map() }) {
+    installRuntimeTestGlobals();
+    const registry = [];
+    let stateValue = null;
+    const parentElement = new globalThis.HTMLElement();
+    parentElement.insertBefore = () => undefined;
+    const chartContainer = new globalThis.HTMLElement();
+    chartContainer.parentElement = parentElement;
+    chartContainer.nextSibling = null;
+    const chart = new globalThis.HTMLElement();
+    chart.parentElement = chartContainer;
+    const documentHost = {
+        visibilityState: "visible",
+        addEventListener() {},
+        body: { innerText: "" },
+        documentElement: {
+            setAttribute(_name, value) {
+                stateValue = value;
+            }
+        },
+        createElement() {
+            return createUniversalFake(registry);
+        },
+        getElementById() {
+            return null;
+        },
+        head: createUniversalFake(registry),
+        querySelector(selector) {
+            return selector.includes("chart-content-numberOfRoomsSold") ? chart : null;
+        },
+        querySelectorAll() {
+            return [];
+        }
+    };
+    const windowHost = {
+        addEventListener() {},
+        clearTimeout,
+        localStorage: {
+            getItem: (key) => storage.get(key) ?? null,
+            setItem: (key, value) => storage.set(key, String(value))
+        },
+        location: { pathname: "/monthly-progress/2026-08" },
+        setTimeout
+    };
+    const handle = runtimeModule.startNextMonthlyProgressRuntime(documentHost, windowHost, {
+        dataSource: runtimeDataSource,
+        resolveBatchDateKey: () => "20260810"
+    });
+    const findCompareButton = (compareYearsAgo) => registry.filter((element) => (
+        element.__attributes.get("data-ra-next-monthly-progress-compare") === String(compareYearsAgo)
+    )).at(-1);
+    return {
+        documentHost,
+        handle,
+        storage,
+        state: () => stateValue,
+        hasCompareButton: (compareYearsAgo) => findCompareButton(compareYearsAgo) !== undefined,
+        clickCompare(compareYearsAgo) {
+            const button = findCompareButton(compareYearsAgo);
+            assert.ok(button !== undefined, `compare button ${compareYearsAgo} not rendered`);
+            const clickListener = button.__listeners.find((entry) => entry.type === "click");
+            assert.ok(clickListener !== undefined, `compare button ${compareYearsAgo} has no click listener`);
+            clickListener.listener();
+        }
+    };
+}
+
+function installRuntimeTestGlobals() {
+    if (globalThis.HTMLElement === undefined) {
+        globalThis.HTMLElement = class FakeHTMLElement {};
+    }
+    if (globalThis.MutationObserver === undefined) {
+        globalThis.MutationObserver = class FakeMutationObserver {
+            observe() {}
+            disconnect() {}
+        };
+    }
+}
+
+// A permissive DOM stand-in: unknown properties are callable fakes, attributes and
+// listeners are recorded so tests can find and click rendered controls.
+function createUniversalFake(registry) {
+    const properties = new Map();
+    const attributes = new Map();
+    const listeners = [];
+    const proxy = new Proxy(function fakeNode() {}, {
+        apply() {
+            return createUniversalFake(registry);
+        },
+        get(_target, key) {
+            if (key === Symbol.toPrimitive) {
+                return () => "";
+            }
+            if (key === Symbol.iterator) {
+                return function* emptyIterator() {};
+            }
+            if (key === "then") {
+                return undefined;
+            }
+            if (key === "__attributes") {
+                return attributes;
+            }
+            if (key === "__listeners") {
+                return listeners;
+            }
+            if (key === "setAttribute") {
+                return (name, value) => {
+                    attributes.set(name, String(value));
+                };
+            }
+            if (key === "getAttribute") {
+                return (name) => attributes.get(name) ?? null;
+            }
+            if (key === "hasAttribute") {
+                return (name) => attributes.has(name);
+            }
+            if (key === "addEventListener") {
+                return (type, listener) => {
+                    listeners.push({ type, listener });
+                };
+            }
+            if (!properties.has(key)) {
+                properties.set(key, createUniversalFake(registry));
+            }
+            return properties.get(key);
+        },
+        set(_target, key, value) {
+            properties.set(key, value);
+            return true;
+        }
+    });
+    registry.push(proxy);
+    return proxy;
 }
 
 async function waitForTerminalPhase(dataSource) {

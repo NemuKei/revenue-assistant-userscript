@@ -219,7 +219,7 @@ assert.match(artifactText, /revenue-assistant-next-monthly-progress/u);
 assert.match(artifactText, /revenue-assistant-next-rank-learning/u);
 assert.equal(
     countMatches(artifactText, /\blocalStorage\b/gu),
-    4,
+    3,
     "monthly preferences and the read-only performance debug flag must be the only localStorage access"
 );
 assert.equal(countMatches(artifactText, /revenue-assistant:debug:fetch-performance/gu), 1);

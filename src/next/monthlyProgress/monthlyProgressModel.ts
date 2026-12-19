@@ -380,14 +380,27 @@ export function formatNextMonthlyProgressYearMonth(yearMonth: string): string {
         : `${normalized.slice(0, 4)}-${normalized.slice(4, 6)}`;
 }
 
+/**
+ * One label for all focus months. A calendar year is shown only when every focus
+ * month falls in the route year; when they cross into the next year each month is
+ * compared with its own year minus compareYearsAgo, so a relative label is used.
+ */
 export function formatNextMonthlyProgressCompareLabel(
     routeYearMonth: string,
     compareYearsAgo: NextMonthlyProgressCompareYearsAgo
 ): string {
     const normalized = normalizeNextMonthlyProgressYearMonth(routeYearMonth);
-    return normalized === null
-        ? compareYearsAgo === 1 ? "前年" : compareYearsAgo === 2 ? "前々年" : "3年前"
-        : `${Number(normalized.slice(0, 4)) - compareYearsAgo}年`;
+    const relativeLabel = compareYearsAgo === 1
+        ? "前年"
+        : compareYearsAgo === 2 ? "前々年" : "3年前";
+    if (normalized === null) {
+        return relativeLabel;
+    }
+    const routeYear = normalized.slice(0, 4);
+    const focusYearMonths = buildNextMonthlyProgressFocusYearMonths(normalized);
+    return focusYearMonths.every((yearMonth) => yearMonth.slice(0, 4) === routeYear)
+        ? `${Number(routeYear) - compareYearsAgo}年`
+        : relativeLabel;
 }
 
 export function resolveNextMonthlyProgressPanelPoints(

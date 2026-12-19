@@ -58,9 +58,11 @@ export function startNextMonthlyProgressRuntime(
     let compareYearsAgo: NextMonthlyProgressCompareYearsAgo = 1;
     let secondaryMetric: NextMonthlyProgressSecondaryMetric = "unit-price";
     let preferencesLoaded = false;
+    let compareChangedBeforePreferences = false;
     let root: HTMLElement | null = null;
     let loadGeneration = 0;
     let loadPending = false;
+    let acquisitionInterrupted = false;
     let reconcileTimer: number | null = null;
     let refreshTimer: number | null = null;
     let stopped = false;
@@ -107,6 +109,9 @@ export function startNextMonthlyProgressRuntime(
         }
         const target = resolveNextMonthlyProgressMountTarget(documentHost);
         if (documentHost.visibilityState === "hidden" || target === null) {
+            if (loadPending || isAcquisitionInProgress()) {
+                acquisitionInterrupted = true;
+            }
             loadGeneration += 1;
             loadPending = false;
             dataSource.cancel();
@@ -128,19 +133,33 @@ export function startNextMonthlyProgressRuntime(
             compareYearsAgo = 1;
             secondaryMetric = "unit-price";
             preferencesLoaded = false;
+            compareChangedBeforePreferences = false;
+            acquisitionInterrupted = false;
         }
         if (contextChanged || dataSource.snapshot() === null) {
             renderLoadingState();
+            loadData();
+        } else if (acquisitionInterrupted) {
+            // Hiding the page cancelled an in-flight acquisition. Resume it; the data
+            // source skips months that are already stored or recorded as failed.
+            renderSnapshot();
             loadData();
         } else {
             renderSnapshot();
         }
     }
 
+    function isAcquisitionInProgress(): boolean {
+        const phase = dataSource.snapshot()?.progress.phase;
+        return phase === "loading-current" || phase === "background";
+    }
+
     function loadData(): void {
         if (activeYearMonth === null || loadPending) {
+            // A pending load re-checks compareYearsAgo when it settles.
             return;
         }
+        acquisitionInterrupted = false;
         const yearMonth = activeYearMonth;
         const batchDateKey = activeBatchDateKey;
         const requestedCompare = compareYearsAgo;
@@ -184,14 +203,18 @@ export function startNextMonthlyProgressRuntime(
                 result.snapshot.facilityId
             );
             secondaryMetric = preferences.secondaryMetric;
-            if (preferences.compareYearsAgo !== compareYearsAgo) {
+            if (compareChangedBeforePreferences) {
+                // The user picked a compare year before the facility was known.
+                savePreferences(result.snapshot.facilityId);
+            } else {
                 compareYearsAgo = preferences.compareYearsAgo;
-                renderSnapshot();
-                loadData();
-                return;
             }
         }
         renderSnapshot();
+        if (result.snapshot.compareYearsAgo !== compareYearsAgo) {
+            // The compare year changed while this load was pending.
+            loadData();
+        }
     }
 
     function renderSnapshot(): void {
@@ -207,27 +230,30 @@ export function startNextMonthlyProgressRuntime(
             model,
             onCompareChange(nextCompare) {
                 compareYearsAgo = nextCompare;
-                if (activeFacilityId !== null) {
-                    writeNextMonthlyProgressPreferences(windowHost.localStorage, activeFacilityId, {
-                        compareYearsAgo,
-                        secondaryMetric
-                    });
+                if (!preferencesLoaded) {
+                    compareChangedBeforePreferences = true;
                 }
+                savePreferences(activeFacilityId);
                 loadData();
             },
             onSecondaryMetricChange(nextMetric) {
                 secondaryMetric = nextMetric;
-                if (activeFacilityId !== null) {
-                    writeNextMonthlyProgressPreferences(windowHost.localStorage, activeFacilityId, {
-                        compareYearsAgo,
-                        secondaryMetric
-                    });
-                }
+                savePreferences(activeFacilityId);
                 renderSnapshot();
             },
             root
         });
         setState(model.progress.phase === "complete" ? "ready" : `ready-${model.progress.phase}`);
+    }
+
+    function savePreferences(facilityId: string | null): void {
+        if (facilityId === null) {
+            return;
+        }
+        writeNextMonthlyProgressPreferences(windowHost.localStorage, facilityId, {
+            compareYearsAgo,
+            secondaryMetric
+        });
     }
 
     function renderLoadingState(): void {
@@ -304,7 +330,9 @@ export function startNextMonthlyProgressRuntime(
         activeBatchDateKey = null;
         activeFacilityId = null;
         preferencesLoaded = false;
+        compareChangedBeforePreferences = false;
         loadPending = false;
+        acquisitionInterrupted = false;
         removeRoot();
         setState(finalState);
     }
