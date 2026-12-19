@@ -14,6 +14,10 @@ const cueViewModule = await importBundledTypeScript(
     "../src/next/live/liveCalendarCueView.ts",
     import.meta.url
 );
+const adjustmentReviewModule = await importBundledTypeScript(
+    "../src/next/adjustmentReview/adjustmentReviewModel.ts",
+    import.meta.url
+);
 const contractModule = await importBundledTypeScript(
     "../src/bookingCurveRawSourceContract.ts",
     import.meta.url
@@ -39,39 +43,93 @@ assert.match(
     "the verified visible calendar context must paint before visible hotel admission and background planning"
 );
 
-const latestChanges = summaryModule.parseLiveCalendarLatestChanges({
+const latestChangePayload = {
     suggest_statuses: [
         {
             date: "2026-08-12",
             accepted_at: "2026-08-06T23:00:00+09:00",
-            completed_at: "2026-08-07T10:00:00+09:00"
+            completed_at: "2026-08-07T10:00:00+09:00",
+            after_price_rank_name: "2",
+            before_price_rank_name: "3",
+            rm_room_group_id: "room-a"
         },
         {
             date: "2026-08-12",
-            completed_at: "2026-08-05T10:00:00+09:00"
+            completed_at: "2026-08-05T10:00:00+09:00",
+            after_price_rank_name: "3",
+            before_price_rank_name: "4",
+            rm_room_group_id: "room-b"
+        },
+        {
+            // A status row without a rank change is not an adjustment for the cue or the dialog.
+            date: "2026-08-12",
+            suggest_calc_datetime: "2026-08-08T09:00:00+09:00",
+            rm_room_group_id: "room-a"
         },
         {
             date: "2026-08-13",
-            accepted_at: "invalid"
+            accepted_at: "invalid",
+            after_price_rank_name: "2",
+            before_price_rank_name: "3",
+            rm_room_group_id: "room-a"
+        },
+        {
+            // Rankless only: must not create a `0日前` cue.
+            date: "2026-08-13",
+            suggest_calc_datetime: "2026-08-08T09:00:00+09:00",
+            rm_room_group_id: "room-a"
+        },
+        {
+            // Reflected after the as-of date: excluded by the dialog, so excluded by the cue.
+            date: "2026-08-14",
+            accepted_at: "2026-08-09T10:00:00+09:00",
+            after_price_rank_name: "2",
+            before_price_rank_name: "3",
+            rm_room_group_id: "room-a"
         },
         {
             date: "2026-08-14",
-            accepted_at: "2026-08-09T10:00:00+09:00"
+            accepted_at: "2026-08-04T10:00:00+09:00",
+            after_price_rank_name: "1",
+            before_price_rank_name: null,
+            rm_room_group_id: "room-a"
+        },
+        {
+            date: "2026-08-15",
+            accepted_at: "2026-08-04T10:00:00+09:00",
+            after_price_rank_name: "2",
+            before_price_rank_name: "3"
         },
         {
             date: "2026-09-01",
-            accepted_at: "2026-08-08T10:00:00+09:00"
+            accepted_at: "2026-08-08T10:00:00+09:00",
+            after_price_rank_name: "2",
+            before_price_rank_name: "3",
+            rm_room_group_id: "room-a"
         }
     ]
-}, ["20260812", "20260813", "20260814"], new Date("2026-08-08T12:00:00+09:00"));
+};
+const latestChangeEvents = adjustmentReviewModule.parseAdjustmentReviewEvents(latestChangePayload, {
+    asOfDate: "20260808",
+    visibleStayDates: ["20260812", "20260813", "20260814", "20260815"]
+});
+const latestChanges = summaryModule.buildLiveCalendarLatestChanges(
+    latestChangeEvents,
+    new Date("2026-08-08T12:00:00+09:00")
+);
 assert.deepEqual(latestChanges, [
     { daysAgo: 2, stayDate: "20260812" },
-    { daysAgo: 0, stayDate: "20260814" }
-]);
+    { daysAgo: 4, stayDate: "20260814" }
+], "the calendar cue must use the same validated rank events as the bulk rank dialog");
+assert.deepEqual(
+    Array.from(new Set(latestChangeEvents.map((event) => event.stayDate))).sort(),
+    latestChanges.map((change) => change.stayDate),
+    "every stay date with a dialog event must show a cue"
+);
 assert.equal(
-    summaryModule.parseLiveCalendarLatestChanges({}, ["20260812"], new Date()),
+    summaryModule.buildLiveCalendarLatestChanges([], new Date(Number.NaN)),
     null,
-    "an unknown response shape must not be treated as no adjustment"
+    "an invalid clock must not be treated as no adjustment"
 );
 
 const rangeUrl = transportModule.buildNextReadUrl({
@@ -122,6 +180,14 @@ const source = summaryModule.createLiveCalendarSummaryDataSource({
                     before_price_rank_name: "3",
                     reflector_name: "fixture actor",
                     rm_room_group_id: "room-a"
+                }, {
+                    date: "2026-08-12",
+                    rm_room_group_id: "room-a",
+                    suggest_calc_datetime: "2026-08-08T09:00:00+09:00"
+                }, {
+                    date: "2026-08-13",
+                    rm_room_group_id: "room-a",
+                    suggest_calc_datetime: "2026-08-08T09:00:00+09:00"
                 }]
             };
         }
@@ -161,7 +227,11 @@ assert.deepEqual(
 assert.equal(captureCalls[0].signal.aborted, false);
 assert.equal(Array.isArray(captureCalls[0].payload.suggest_statuses), true);
 assert.equal(firstSnapshot.contextKey, "yad:fixture|20260808|20260812,20260813");
-assert.deepEqual(firstSnapshot.latestChanges, [{ daysAgo: 1, stayDate: "20260812" }]);
+assert.deepEqual(
+    firstSnapshot.latestChanges,
+    [{ daysAgo: 1, stayDate: "20260812" }],
+    "newer rankless status rows must not move or create the calendar cue"
+);
 assert.deepEqual(firstSnapshot.reviewContext?.rooms, [{
     order: 0,
     roomGroupId: "room-a",
@@ -501,4 +571,68 @@ async function flushTasks() {
     await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+await checkCalendarCueCountsChangesAfterAsOf();
+
 console.log("Next calendar summary checks passed");
+
+async function checkCalendarCueCountsChangesAfterAsOf() {
+    // The batch is as of 08-08 and the clock is 08-10: a change reflected on 08-09 is newer
+    // than the batch. The cue counts from the current JST date, so it shows that change;
+    // the bulk rank dialog stays at the as-of date and leaves it out.
+    const cueSource = summaryModule.createLiveCalendarSummaryDataSource({
+        acquisition: createAcquisitionStub({
+            readLatest: () => Promise.resolve([]),
+            stateListeners: new Set(),
+            storedListeners: new Set(),
+            suspendedReasons: []
+        }),
+        documentHost: { visibilityState: "visible" },
+        now: () => new Date("2026-08-10T12:00:00+09:00"),
+        refreshDelayMs: 0,
+        transport: {
+            async read() {
+                return {
+                    suggest_statuses: [{
+                        date: "2026-08-12",
+                        accepted_at: "2026-08-07T10:00:00+09:00",
+                        after_price_rank_name: "2",
+                        before_price_rank_name: "3",
+                        rm_room_group_id: "room-a"
+                    }, {
+                        date: "2026-08-12",
+                        accepted_at: "2026-08-09T10:00:00+09:00",
+                        after_price_rank_name: "1",
+                        before_price_rank_name: "2",
+                        rm_room_group_id: "room-a"
+                    }, {
+                        date: "2026-08-13",
+                        accepted_at: "2026-08-11T10:00:00+09:00",
+                        after_price_rank_name: "1",
+                        before_price_rank_name: "2",
+                        rm_room_group_id: "room-a"
+                    }]
+                };
+            }
+        },
+        windowHost: createTimerWindow()
+    });
+    cueSource.setContext({
+        asOfDate: "20260808",
+        facilityId: "yad:fixture",
+        reviewRooms: [{ order: 0, roomGroupId: "room-a", roomGroupName: "fixture room" }],
+        visibleStayDates: ["20260812", "20260813"]
+    });
+    await waitFor(() => cueSource.getSnapshot().rankStatus === "ready");
+    const snapshot = cueSource.getSnapshot();
+    assert.deepEqual(
+        snapshot.latestChanges,
+        [{ daysAgo: 1, stayDate: "20260812" }],
+        "a change reflected after the as-of batch but by today must move the calendar cue"
+    );
+    assert.deepEqual(
+        snapshot.adjustmentEvents.map((event) => event.reflectedDate),
+        ["20260807"],
+        "the bulk rank dialog must keep excluding changes after the as-of date"
+    );
+    cueSource.stop?.();
+}

@@ -297,15 +297,24 @@ export function createLiveCalendarSummaryDataSource(options: {
                 return;
             }
             const observedAt = now();
-            const latestChanges = parseLiveCalendarLatestChanges(
-                payload,
-                context.visibleStayDates,
-                observedAt
-            );
             const adjustmentEvents = parseAdjustmentReviewEvents(payload, {
                 asOfDate: context.asOfDate,
                 visibleStayDates: context.visibleStayDates
             });
+            // The calendar cue counts from the current JST date, so a change reflected after the
+            // as-of batch (for example one made today) still counts; the dialog stays at as-of.
+            const todayJst = formatJstDate(observedAt.getTime());
+            const calendarCueEvents = todayJst === null || adjustmentEvents === null
+                ? null
+                : todayJst > context.asOfDate
+                    ? parseAdjustmentReviewEvents(payload, {
+                        asOfDate: todayJst,
+                        visibleStayDates: context.visibleStayDates
+                    })
+                    : adjustmentEvents;
+            const latestChanges = calendarCueEvents === null
+                ? null
+                : buildLiveCalendarLatestChanges(calendarCueEvents, observedAt);
             if (latestChanges === null || adjustmentEvents === null) {
                 publishRankError(expectedGeneration, context.contextKey, "response-invalid");
                 return;
@@ -390,48 +399,30 @@ interface NormalizedLiveCalendarSummaryContext extends LiveCalendarSummaryContex
     visibleStayDates: readonly string[];
 }
 
-export function parseLiveCalendarLatestChanges(
-    payload: unknown,
-    visibleStayDates: readonly string[],
+/**
+ * The calendar `n日前` cue uses the same validated rank events as the bulk rank dialog
+ * (`parseAdjustmentReviewEvents`): rankless status rows, invalid rows and events outside
+ * 0..360 days before stay are not adjustments. The caller parses the events up to the current
+ * JST date, and the elapsed days are anchored to that date as well.
+ */
+export function buildLiveCalendarLatestChanges(
+    events: readonly Pick<AdjustmentReviewEvent, "reflectedDate" | "stayDate">[],
     now: Date
 ): LiveCalendarLatestChange[] | null {
-    if (!isRecord(payload) || !Array.isArray(payload.suggest_statuses)) {
-        return null;
-    }
-    const normalizedStayDates = new Set(visibleStayDates
-        .map(toCompactDateKey)
-        .filter((stayDate): stayDate is string => stayDate !== null));
-    if (normalizedStayDates.size === 0) {
-        return [];
-    }
     const today = formatJstDate(now.getTime());
     if (today === null) {
         return null;
     }
-    const latestTimestampByStayDate = new Map<string, number>();
-    for (const value of payload.suggest_statuses) {
-        if (!isRecord(value)) {
-            continue;
-        }
-        const stayDate = toCompactDateKey(typeof value.date === "string" ? value.date : "");
-        if (stayDate === null || !normalizedStayDates.has(stayDate)) {
-            continue;
-        }
-        const timestamp = resolveStatusTimestamp(value);
-        if (timestamp === null) {
-            continue;
-        }
-        const previous = latestTimestampByStayDate.get(stayDate);
-        if (previous === undefined || timestamp > previous) {
-            latestTimestampByStayDate.set(stayDate, timestamp);
+    const latestReflectedDateByStayDate = new Map<string, string>();
+    for (const event of events) {
+        const previous = latestReflectedDateByStayDate.get(event.stayDate);
+        if (previous === undefined || event.reflectedDate > previous) {
+            latestReflectedDateByStayDate.set(event.stayDate, event.reflectedDate);
         }
     }
     const latestChanges: LiveCalendarLatestChange[] = [];
-    for (const [stayDate, timestamp] of latestTimestampByStayDate) {
-        const reflectedDate = formatJstDate(timestamp);
-        const daysAgo = reflectedDate === null
-            ? null
-            : getDaysBetweenDateKeys(today, reflectedDate);
+    for (const [stayDate, reflectedDate] of latestReflectedDateByStayDate) {
+        const daysAgo = getDaysBetweenDateKeys(today, reflectedDate);
         if (daysAgo === null) {
             continue;
         }
@@ -486,21 +477,6 @@ function normalizeReviewRooms(
     return result;
 }
 
-function resolveStatusTimestamp(value: Record<string, unknown>): number | null {
-    for (const key of ["accepted_at", "completed_at", "suggest_calc_datetime"] as const) {
-        const candidate = value[key];
-        if (candidate === null || candidate === undefined || candidate === "") {
-            continue;
-        }
-        if (typeof candidate !== "string") {
-            return null;
-        }
-        const timestamp = Date.parse(candidate);
-        return Number.isFinite(timestamp) ? timestamp : null;
-    }
-    return null;
-}
-
 function formatJstDate(timestamp: number): string | null {
     if (!Number.isFinite(timestamp)) {
         return null;
@@ -539,10 +515,6 @@ function isAbortError(error: unknown): boolean {
         && error !== null
         && "name" in error
         && error.name === "AbortError";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function copySnapshot(snapshot: LiveCalendarSummarySnapshot): LiveCalendarSummarySnapshot {
