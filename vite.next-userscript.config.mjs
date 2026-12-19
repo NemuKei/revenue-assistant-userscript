@@ -36,8 +36,7 @@ export default defineConfig(({ mode }) => {
                 fileName: () => isPublicationBuild
                     ? `${userscript.id}.user.js`
                     : `${userscript.id}.candidate.user.js`
-            },
-            rollupOptions: {}
+            }
         }
     };
 });

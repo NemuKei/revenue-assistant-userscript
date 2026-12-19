@@ -22,7 +22,7 @@ export default tseslint.config(
         }
     },
     {
-        files: ["scripts/**/*.mjs", "*.config.mjs", "userscript.config.mjs"],
+        files: ["scripts/**/*.mjs", "*.config.mjs"],
         languageOptions: {
             ecmaVersion: "latest",
             sourceType: "module",

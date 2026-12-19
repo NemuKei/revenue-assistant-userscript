@@ -19,7 +19,7 @@ export default defineConfig({
     build: {
         outDir: path.join(__dirname, ".tmp", "vite-fixture"),
         emptyOutDir: true,
-        rollupOptions: {
+        rolldownOptions: {
             input: path.join(__dirname, "dev", "fixtures", "rank-recommendation", "index.html")
         }
     }

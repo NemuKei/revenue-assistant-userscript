@@ -44,7 +44,7 @@ async function main() {
     const mode = parseMode(args.mode ?? "top");
     const targetUrl = args["url"] ?? DEFAULT_URL;
     const seconds = parsePositiveInteger(args["seconds"], DEFAULT_SECONDS);
-    const versionPolicy = parseVersionPolicy(args["version-policy"] ?? (args["allow-version-mismatch"] === "true" ? "warn" : "warn"));
+    const versionPolicy = parseVersionPolicy(args["version-policy"] ?? "warn");
     const cdpConnectionMode = parseCdpConnectionMode(args["cdp-connection"] ?? "auto");
     const allowEmptyPriceTrends = args["allow-empty-price-trends"] === "true";
     const viewportWidth = parsePositiveInteger(args["viewport-width"], 0);

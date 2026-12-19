@@ -10,10 +10,14 @@ export default defineConfig({
         __DEV__: JSON.stringify(true),
         "process.env.NODE_ENV": JSON.stringify("development")
     },
+    server: {
+        host: "127.0.0.1",
+        port: 5173
+    },
     build: {
         outDir: path.join(__dirname, ".tmp", "vite-next-fixture"),
         emptyOutDir: true,
-        rollupOptions: {
+        rolldownOptions: {
             input: [
                 path.join(__dirname, "dev", "fixtures", "next-live-shell", "index.html"),
                 path.join(__dirname, "dev", "fixtures", "next-analyze-competitor", "index.html"),
