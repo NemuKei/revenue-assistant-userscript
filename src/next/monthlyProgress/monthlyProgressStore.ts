@@ -185,11 +185,26 @@ function openDatabase(windowHost: Window): Promise<IDBDatabase> {
                 });
             }
         };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(
+        let settled = false;
+        const fail = (error: Error): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            reject(error);
+        };
+        request.onsuccess = () => {
+            if (settled) {
+                request.result.close();
+                return;
+            }
+            settled = true;
+            resolve(request.result);
+        };
+        request.onerror = () => fail(
             request.error ?? new Error("failed to open Next monthly progress database")
         );
-        request.onblocked = () => reject(new Error("Next monthly progress database open blocked"));
+        request.onblocked = () => fail(new Error("Next monthly progress database open blocked"));
     });
 }
 
@@ -223,7 +238,7 @@ function readRecord(store: IDBObjectStore, recordKey: string): Promise<unknown> 
 }
 
 function waitForTransaction(transaction: IDBTransaction): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const completion = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(
             transaction.error ?? new Error("Next monthly progress transaction failed")
@@ -232,6 +247,9 @@ function waitForTransaction(transaction: IDBTransaction): Promise<void> {
             transaction.error ?? new Error("Next monthly progress transaction aborted")
         );
     });
+    // A read may throw before its caller awaits completion; keep that rejection handled.
+    completion.catch(() => undefined);
+    return completion;
 }
 
 function isSnapshotPoint(value: unknown): value is NextMonthlyProgressSnapshotPoint {

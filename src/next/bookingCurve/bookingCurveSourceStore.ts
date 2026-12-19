@@ -719,7 +719,7 @@ function compareNewestFirst(
 }
 
 function waitForTransaction(transaction: IDBTransaction): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const completion = new Promise<void>((resolve, reject) => {
         transaction.oncomplete = () => {
             resolve();
         };
@@ -730,6 +730,9 @@ function waitForTransaction(transaction: IDBTransaction): Promise<void> {
             reject(transaction.error ?? new Error("Next booking curve transaction aborted"));
         };
     });
+    // A read may throw before its caller awaits completion; keep that rejection handled.
+    completion.catch(() => undefined);
+    return completion;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
