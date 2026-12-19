@@ -1,6 +1,7 @@
 import {
     readExistingIndexedDbRecordSeriesByIndexKey,
     type ExistingIndexedDbReadResult,
+    type ExistingIndexedDbSeriesKeySelection,
     type ExistingIndexedDbSeriesReadOptions
 } from "../../indexedDbReadOnly";
 import { parseNextFacilityContext } from "../facilityContext";
@@ -27,6 +28,8 @@ export type PriceTrendComparisonDataLoadResult =
         facilityId: string;
         facilityLabel: string;
         records: unknown[];
+        /** Present when a store held more scopes than the bounded read could return. */
+        truncated?: true;
     }
     | {
         status: "missing" | "unavailable";
@@ -156,14 +159,16 @@ async function loadPriceTrendComparisonData(options: {
                 databaseVersion: CLASSIC_PRICE_TREND_DB_VERSION,
                 storeName: CLASSIC_PRICE_TREND_STORE_NAME,
                 indexName: PRICE_TREND_INDEX_NAME,
-                key: [facility.facilityId, options.stayDate]
+                key: [facility.facilityId, options.stayDate],
+                selection: CLASSIC_PRICE_TREND_KEY_SELECTION
             }),
             options.seriesReader<unknown>({
                 databaseName: NEXT_PRICE_TREND_DB_NAME,
                 databaseVersion: NEXT_PRICE_TREND_DB_VERSION,
                 storeName: NEXT_PRICE_TREND_STORE_NAME,
                 indexName: PRICE_TREND_INDEX_NAME,
-                key: [facility.facilityId, options.stayDate]
+                key: [facility.facilityId, options.stayDate],
+                selection: NEXT_PRICE_TREND_KEY_SELECTION
             })
         ]);
         if (options.signal.aborted) {
@@ -177,12 +182,16 @@ async function loadPriceTrendComparisonData(options: {
             || classicReadResult.status === "ready"
             || nextReadResult.status === "ready"
         ) {
+            const truncated = [classicReadResult, nextReadResult].some((result) => (
+                result.status === "ready" && result.truncated === true
+            ));
             return {
                 status: "ready",
                 contextKey: `${facility.facilityId}|${contextKey}`,
                 facilityId: facility.facilityId,
                 facilityLabel: facility.facilityLabel,
-                records
+                records,
+                ...(truncated ? { truncated: true as const } : {})
             };
         }
         if (classicReadResult.status === "error" || nextReadResult.status === "error") {
@@ -234,6 +243,59 @@ async function loadPriceTrendComparisonData(options: {
             reason: options.signal.aborted || isAbortError(error) ? "aborted" : "read-failed"
         };
     }
+}
+
+// The comparison model keeps only the newest record per guest/meal/room scope, and both
+// stores encode that scope in the primary key followed by one time segment:
+//   Classic: facility|stayDate|guest:N|meal:X|room:Y|fetchedAt
+//   Next:    next-price-trend|facility:F|stayDate:D|guest:N|meal:X|room:Y|observedOn:O
+// When a stay date holds more records than the bounded read, only the greatest primary key
+// (newest time segment) of each scope is read, so old fetches cannot hide newer scopes.
+const CLASSIC_PRICE_TREND_KEY_SELECTION = createPriceTrendKeySelection((parts) => (
+    parts.length === 6
+    && parts[2]?.startsWith("guest:") === true
+    && parts[3]?.startsWith("meal:") === true
+    && parts[4]?.startsWith("room:") === true
+));
+const NEXT_PRICE_TREND_KEY_SELECTION = createPriceTrendKeySelection((parts) => (
+    parts.length === 7
+    && parts[0] === "next-price-trend"
+    && parts[3]?.startsWith("guest:") === true
+    && parts[4]?.startsWith("meal:") === true
+    && parts[5]?.startsWith("room:") === true
+    && parts[6]?.startsWith("observedOn:") === true
+));
+
+function createPriceTrendKeySelection(
+    isScopedKey: (parts: readonly string[]) => boolean
+): ExistingIndexedDbSeriesKeySelection {
+    const scopePrefixOf = (primaryKey: IDBValidKey): string | null => {
+        if (typeof primaryKey !== "string" || !isScopedKey(primaryKey.split("|"))) {
+            return null;
+        }
+        return primaryKey.slice(0, primaryKey.lastIndexOf("|") + 1);
+    };
+    const timeSegmentOf = (primaryKey: IDBValidKey): string => {
+        const prefix = scopePrefixOf(primaryKey);
+        return prefix === null || typeof primaryKey !== "string"
+            ? ""
+            : primaryKey.slice(prefix.length);
+    };
+    return {
+        groupOf(primaryKey) {
+            return scopePrefixOf(primaryKey) ?? (
+                typeof primaryKey === "string" ? `unscoped:${primaryKey}` : null
+            );
+        },
+        groupLowerBound(primaryKey) {
+            return scopePrefixOf(primaryKey);
+        },
+        prioritize(primaryKeys) {
+            return primaryKeys
+                .slice()
+                .sort((left, right) => timeSegmentOf(right).localeCompare(timeSegmentOf(left)));
+        }
+    };
 }
 
 function normalizeStayDate(value: string): string | null {

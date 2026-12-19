@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
+import { FakeIDBKeyRange, createFakeIndexedDb } from "./fake-indexed-db.mjs";
 
 const model = await importBundledTypeScript(
     "../src/next/analyze/competitorHistoryModel.ts",
@@ -481,7 +482,81 @@ assert.equal(corruptRecordResult.reason, "storage-failed");
 assert.equal(corruptRecordWriterRequests.length, 0);
 corruptRecordWriter.stop();
 
+await checkClassicCompetitorHistoryBeyondSeriesLimit();
+
 console.log("Next Analyze competitor history checks passed");
+
+async function checkClassicCompetitorHistoryBeyondSeriesLimit() {
+    const indexedDB = createFakeIndexedDb();
+    globalThis.window = { indexedDB };
+    globalThis.IDBKeyRange = FakeIDBKeyRange;
+    try {
+        // Classic appends a snapshot per fetch and never deletes. Six fetches a day for
+        // 100 JST days put 600 snapshots under one stay date, beyond the 512-record read.
+        const classicRecords = [];
+        for (let day = 0; day < 100; day += 1) {
+            for (let fetch = 0; fetch < 6; fetch += 1) {
+                const fetchedAt = new Date(Date.UTC(2026, 4, 1 + day, fetch * 2)).toISOString();
+                classicRecords.push(createRecord({
+                    fetchedAt,
+                    key: `facility:yad:fixture|condition:condition-main|fetchedAt:${fetchedAt}|schema:1`,
+                    priceOffset: fetch === 5 ? 500 + day : fetch
+                }));
+            }
+        }
+        indexedDB.seed({
+            name: "revenue-assistant-competitor-price-snapshots",
+            version: 1,
+            storeName: "competitor-price-snapshots",
+            keyPath: "snapshotKey",
+            indexes: {
+                "facility-condition": ["facilityId", "conditionSignature"],
+                "facility-stay-date": ["facilityId", "stayDate"]
+            },
+            records: classicRecords
+        });
+        const newestPerDay = classicRecords.filter((_, index) => index % 6 === 5);
+        const historyDataSource = dataSourceModule.createCompetitorHistoryDataSource({
+            transport: {
+                async read() {
+                    return { yad_no: "fixture", name: "施設A（mock）" };
+                }
+            },
+            windowHost: {}
+        });
+        indexedDB.log.length = 0;
+        const historyLoad = await historyDataSource.load("2026-08-12");
+        historyDataSource.stop();
+        assert.equal(historyLoad.status, "ready");
+        assert.equal(historyLoad.truncated, undefined, "every observation day fits the bounded read");
+        assert.deepEqual(
+            historyLoad.records.map((record) => record.snapshotKey).sort(),
+            newestPerDay.map((record) => record.snapshotKey).sort(),
+            "the newest snapshot of every JST observation day must be read"
+        );
+        assert.equal(
+            indexedDB.log.filter((entry) => entry.kind === "getAll").length,
+            0,
+            "an over-limit Classic history must not be materialized with getAll"
+        );
+        assert.equal(
+            indexedDB.log.every((entry) => entry.kind !== "transaction" || entry.mode === "readonly"),
+            true,
+            "Classic competitor snapshots must only be read"
+        );
+        const historyViewModel = model.buildCompetitorHistoryViewModel({
+            facilityId: "yad:fixture",
+            records: historyLoad.records,
+            stayDate: "20260812"
+        });
+        assert.equal(historyViewModel.status, "ready");
+        assert.equal(historyViewModel.viewModel.observationDates.length, 100);
+        assert.equal(historyViewModel.viewModel.latestFetchedAt, newestPerDay.at(-1).fetchedAt);
+    } finally {
+        delete globalThis.window;
+        delete globalThis.IDBKeyRange;
+    }
+}
 
 function createSameDayCoverageRecords() {
     return [null, "SINGLE", "DOUBLE", "TWIN", "TRIPLE", "FOUR_BEDS"].map((roomType, index) => (

@@ -1,5 +1,5 @@
 export type ExistingIndexedDbReadResult<T> =
-    | { status: "ready"; records: T[] }
+    | { status: "ready"; records: T[]; truncated?: true }
     | { status: "missing"; reason: "database-missing" | "store-missing" | "index-missing" | "version-mismatch" }
     | { status: "unavailable"; reason: "indexeddb-unavailable" | "database-list-unavailable" }
     | { status: "error"; reason: "database-list-failed" | "database-open-failed" | "database-open-blocked" | "read-failed" };
@@ -17,6 +17,26 @@ export interface ExistingIndexedDbSeriesReadOptions {
     storeName: string;
     indexName: string;
     key: IDBValidKey;
+    selection?: ExistingIndexedDbSeriesKeySelection;
+}
+
+/**
+ * Key-only selection for an index key that holds more records than the series limit.
+ * The reader walks primary keys in descending order, keeps the greatest primary key of every
+ * group and reads only those values, so a long append-only history cannot push the
+ * newest observations out of the bounded read.
+ */
+export interface ExistingIndexedDbSeriesKeySelection {
+    /** Group of a primary key; only the greatest primary key per group is read. null ignores the key. */
+    groupOf(primaryKey: IDBValidKey): string | null;
+    /**
+     * Optional string primary key below the given one such that every primary key between the
+     * two belongs to the same group; the descending key walk jumps there instead of visiting
+     * the rest of the group.
+     */
+    groupLowerBound?(primaryKey: IDBValidKey): IDBValidKey | null;
+    /** Orders group heads, most important first, when more heads than the series limit exist. */
+    prioritize?(primaryKeys: readonly IDBValidKey[]): IDBValidKey[];
 }
 
 export interface ExistingIndexedDbLatestRangeReadOptions {
@@ -30,6 +50,7 @@ export interface ExistingIndexedDbLatestRangeReadOptions {
 
 const EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT = 512;
 const EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT = 4_096;
+const EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT = 65_536;
 
 export async function readExistingIndexedDbRecordsByPrimaryKeys<T>(
     options: ExistingIndexedDbPrimaryKeyReadOptions
@@ -97,9 +118,11 @@ export async function readExistingIndexedDbRecordSeriesByIndexKey<T>(
             return { status: "missing", reason: "index-missing" };
         }
         const index = store.index(options.indexName);
-        const recordsPromise = readRecordSeriesByKey<T>(index, options.key);
-        const [records] = await Promise.all([recordsPromise, completion]);
-        return { status: "ready", records };
+        const seriesPromise = readRecordSeriesByKey<T>(store, index, options.key, options.selection);
+        const [series] = await Promise.all([seriesPromise, completion]);
+        return series.truncated
+            ? { status: "ready", records: series.records, truncated: true }
+            : { status: "ready", records: series.records };
     } catch {
         return { status: "error", reason: "read-failed" };
     } finally {
@@ -315,10 +338,56 @@ function readLatestRecordsByRange<T>(
     });
 }
 
-function readRecordSeriesByKey<T>(index: IDBIndex, key: IDBValidKey): Promise<T[]> {
+async function readRecordSeriesByKey<T>(
+    store: IDBObjectStore,
+    index: IDBIndex,
+    key: IDBValidKey,
+    selection: ExistingIndexedDbSeriesKeySelection | undefined
+): Promise<{ records: T[]; truncated: boolean }> {
+    const range = IDBKeyRange.only(key);
+    const total = await countRecords(index, range);
+    if (selection === undefined || total <= EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT) {
+        const records = await readAllRecordsInRange<T>(index, range);
+        return { records, truncated: total > records.length };
+    }
+    const walk = await readGroupHeadKeys(index, key, range, selection);
+    const prioritized = walk.heads.length > EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT
+        ? (selection.prioritize?.(walk.heads) ?? walk.heads)
+        : walk.heads;
+    const selected = new Set(
+        prioritized
+            .slice(0, EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT)
+            .map(fingerprintIndexedDbKey)
+    );
+    // Heads were collected newest-first; return them in ascending primary-key order like getAll.
+    const selectedKeys = walk.heads
+        .filter((primaryKey) => selected.has(fingerprintIndexedDbKey(primaryKey)))
+        .reverse();
+    const records = await Promise.all(
+        selectedKeys.map((primaryKey) => readRecordByPrimaryKey<T>(store, primaryKey))
+    ) as Array<T | undefined>;
+    return {
+        records: records.filter((record): record is T => record !== undefined),
+        truncated: walk.truncated || selected.size < walk.heads.length
+    };
+}
+
+function countRecords(index: IDBIndex, range: IDBKeyRange): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const request = index.count(range);
+        request.onsuccess = () => {
+            resolve(request.result);
+        };
+        request.onerror = () => {
+            reject(request.error ?? new Error("readonly IndexedDB count request failed"));
+        };
+    });
+}
+
+function readAllRecordsInRange<T>(index: IDBIndex, range: IDBKeyRange): Promise<T[]> {
     return new Promise((resolve, reject) => {
         const request = index.getAll(
-            IDBKeyRange.only(key),
+            range,
             EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT
         );
         request.onsuccess = () => {
@@ -326,6 +395,57 @@ function readRecordSeriesByKey<T>(index: IDBIndex, key: IDBValidKey): Promise<T[
         };
         request.onerror = () => {
             reject(request.error ?? new Error("readonly IndexedDB series request failed"));
+        };
+    });
+}
+
+function readGroupHeadKeys(
+    index: IDBIndex,
+    key: IDBValidKey,
+    range: IDBKeyRange,
+    selection: ExistingIndexedDbSeriesKeySelection
+): Promise<{ heads: IDBValidKey[]; truncated: boolean }> {
+    return new Promise((resolve, reject) => {
+        const heads: IDBValidKey[] = [];
+        const seenGroups = new Set<string>();
+        let scanned = 0;
+        const request = index.openKeyCursor(range, "prev");
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (cursor === null) {
+                resolve({ heads, truncated: false });
+                return;
+            }
+            if (scanned >= EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT) {
+                resolve({ heads, truncated: true });
+                return;
+            }
+            scanned += 1;
+            const primaryKey = cursor.primaryKey;
+            const group = selection.groupOf(primaryKey);
+            let skipTo: string | null = null;
+            if (group !== null && !seenGroups.has(group)) {
+                seenGroups.add(group);
+                heads.push(primaryKey);
+                const lowerBound = selection.groupLowerBound?.(primaryKey) ?? null;
+                // Only string keys are skipped: JS string order equals IndexedDB string order,
+                // and continuePrimaryKey must move strictly below the current primary key.
+                if (
+                    typeof lowerBound === "string"
+                    && typeof primaryKey === "string"
+                    && lowerBound < primaryKey
+                ) {
+                    skipTo = lowerBound;
+                }
+            }
+            if (skipTo === null) {
+                cursor.continue();
+            } else {
+                cursor.continuePrimaryKey(key, skipTo);
+            }
+        };
+        request.onerror = () => {
+            reject(request.error ?? new Error("readonly IndexedDB key walk failed"));
         };
     });
 }

@@ -9,6 +9,7 @@ import {
 import {
     readExistingIndexedDbRecordSeriesByIndexKey,
     type ExistingIndexedDbReadResult,
+    type ExistingIndexedDbSeriesKeySelection,
     type ExistingIndexedDbSeriesReadOptions
 } from "../../indexedDbReadOnly";
 import { parseNextFacilityContext } from "../facilityContext";
@@ -25,6 +26,8 @@ export type CompetitorHistoryDataLoadResult =
         facilityId: string;
         facilityLabel: string;
         records: unknown[];
+        /** Present when a store held more observations than the bounded read could return. */
+        truncated?: true;
     }
     | {
         status: "missing";
@@ -147,13 +150,15 @@ async function loadCompetitorHistory(options: {
                 ...readOptions,
                 databaseName: COMPETITOR_PRICE_SNAPSHOT_DB_NAME,
                 databaseVersion: COMPETITOR_PRICE_SNAPSHOT_DB_VERSION,
-                storeName: COMPETITOR_PRICE_SNAPSHOT_STORE_NAME
+                storeName: COMPETITOR_PRICE_SNAPSHOT_STORE_NAME,
+                selection: CLASSIC_COMPETITOR_SNAPSHOT_KEY_SELECTION
             }),
             options.seriesReader<unknown>({
                 ...readOptions,
                 databaseName: NEXT_COMPETITOR_PRICE_SNAPSHOT_DB_NAME,
                 databaseVersion: NEXT_COMPETITOR_PRICE_SNAPSHOT_DB_VERSION,
-                storeName: NEXT_COMPETITOR_PRICE_SNAPSHOT_STORE_NAME
+                storeName: NEXT_COMPETITOR_PRICE_SNAPSHOT_STORE_NAME,
+                selection: NEXT_COMPETITOR_SNAPSHOT_KEY_SELECTION
             })
         ]);
         if (options.signal.aborted) {
@@ -164,12 +169,14 @@ async function loadCompetitorHistory(options: {
             (result): result is Extract<typeof result, { status: "ready" }> => result.status === "ready"
         );
         if (readyResults.length > 0) {
+            const truncated = readyResults.some((result) => result.truncated === true);
             return {
                 status: "ready",
                 contextKey: `${facility.facilityId}|${contextKey}`,
                 facilityId: facility.facilityId,
                 facilityLabel: facility.facilityLabel,
-                records: mergeSnapshotRecords(readyResults.flatMap((result) => result.records))
+                records: mergeSnapshotRecords(readyResults.flatMap((result) => result.records)),
+                ...(truncated ? { truncated: true as const } : {})
             };
         }
         if (readResults.every((result) => result.status === "missing")) {
@@ -208,6 +215,96 @@ async function loadCompetitorHistory(options: {
             reason: options.signal.aborted || isAbortError(error) ? "aborted" : "read-failed"
         };
     }
+}
+
+const JST_OFFSET_MILLISECONDS = 9 * 60 * 60 * 1000;
+
+interface SnapshotKeyParts {
+    /** Observations of one scope compete for the same history line. */
+    scope: string;
+    /** Records sharing a group collapse to the greatest primary key. */
+    group: string;
+    /** Sortable observation time; newer sorts greater. */
+    recency: string;
+}
+
+// The history model plots the latest snapshot per JST observation day of the newest
+// condition. When a stay date holds more snapshots than the bounded read, read only the
+// newest snapshot per condition and JST day (Classic) or per observation key (Next), keep
+// the newest one of every scope first and then the newest remaining days.
+//   Classic: facility:F|condition:SIG|fetchedAt:T|schema:N
+//   Next:    next-competitor-history|facility:F|stayDate:D|observedOn:O[|roomType:R]
+const CLASSIC_COMPETITOR_SNAPSHOT_KEY_SELECTION = createSnapshotKeySelection((primaryKey) => {
+    const fetchedAtStart = primaryKey.lastIndexOf("|fetchedAt:");
+    const schemaStart = primaryKey.lastIndexOf("|schema:");
+    if (fetchedAtStart < 0 || schemaStart < fetchedAtStart) {
+        return null;
+    }
+    const scope = primaryKey.slice(0, fetchedAtStart);
+    const fetchedAt = primaryKey.slice(fetchedAtStart + "|fetchedAt:".length, schemaStart);
+    return {
+        scope,
+        group: `${scope}\u001f${formatFetchedAtAsJstDate(fetchedAt)}`,
+        recency: fetchedAt
+    };
+});
+const NEXT_COMPETITOR_SNAPSHOT_KEY_SELECTION = createSnapshotKeySelection((primaryKey) => {
+    const parts = primaryKey.split("|");
+    if (
+        (parts.length !== 4 && parts.length !== 5)
+        || parts[0] !== "next-competitor-history"
+        || parts[3]?.startsWith("observedOn:") !== true
+        || (parts.length === 5 && parts[4]?.startsWith("roomType:") !== true)
+    ) {
+        return null;
+    }
+    return {
+        scope: parts[4] ?? "roomType:",
+        group: primaryKey,
+        recency: parts[3]
+    };
+});
+
+function createSnapshotKeySelection(
+    parse: (primaryKey: string) => SnapshotKeyParts | null
+): ExistingIndexedDbSeriesKeySelection {
+    const parseKey = (primaryKey: IDBValidKey): SnapshotKeyParts | null => (
+        typeof primaryKey === "string" ? parse(primaryKey) : null
+    );
+    return {
+        groupOf(primaryKey) {
+            return parseKey(primaryKey)?.group ?? (
+                typeof primaryKey === "string" ? `unparsed:${primaryKey}` : null
+            );
+        },
+        prioritize(primaryKeys) {
+            const newestFirst = primaryKeys
+                .map((primaryKey) => ({ primaryKey, parts: parseKey(primaryKey) }))
+                .sort((left, right) => (
+                    (right.parts?.recency ?? "").localeCompare(left.parts?.recency ?? "")
+                ));
+            const scopeHeads: IDBValidKey[] = [];
+            const rest: IDBValidKey[] = [];
+            const seenScopes = new Set<string>();
+            for (const entry of newestFirst) {
+                const scope = entry.parts?.scope ?? null;
+                if (scope !== null && !seenScopes.has(scope)) {
+                    seenScopes.add(scope);
+                    scopeHeads.push(entry.primaryKey);
+                } else {
+                    rest.push(entry.primaryKey);
+                }
+            }
+            return [...scopeHeads, ...rest];
+        }
+    };
+}
+
+function formatFetchedAtAsJstDate(value: string): string {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp)
+        ? new Date(timestamp + JST_OFFSET_MILLISECONDS).toISOString().slice(0, 10)
+        : value.slice(0, 10);
 }
 
 function mergeSnapshotRecords(records: readonly unknown[]): unknown[] {

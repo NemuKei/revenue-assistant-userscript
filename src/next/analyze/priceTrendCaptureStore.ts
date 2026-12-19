@@ -98,25 +98,50 @@ export function createBrowserPriceTrendCaptureStore(
                     const store = transaction.objectStore(NEXT_PRICE_TREND_STORE_NAME);
                     const added = await Promise.all(records.map((record) => addRecord(store, record)));
                     const facilityIndex = store.index(NEXT_PRICE_TREND_FACILITY_INDEX);
-                    const facilityRecords = await readRecordsByIndex(
+                    // Prune from primary keys: they already encode stay date and scope, so
+                    // only the few records whose fetchedAt decides retention are loaded.
+                    const facilityRecordKeys = await readRecordKeysByIndex(
                         facilityIndex,
                         firstRecord.facilityId,
                         NEXT_PRICE_TREND_RETENTION_LIMIT + NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT + 1
                     );
-                    const deletedKeys = selectNextPriceTrendPruneKeys(
-                        facilityRecords,
-                        retentionWindow
+                    const loadedRecords = new Map<string, NextPriceTrendRecord>();
+                    const loadRecord = async (
+                        recordKey: string
+                    ): Promise<NextPriceTrendRecord | undefined> => {
+                        const loaded = loadedRecords.get(recordKey);
+                        if (loaded !== undefined) {
+                            return loaded;
+                        }
+                        const record = await readRecord(store, recordKey);
+                        if (record !== undefined) {
+                            loadedRecords.set(recordKey, record);
+                        }
+                        return record;
+                    };
+                    const prune = await selectNextPriceTrendPruneKeysByRecordKey(
+                        facilityRecordKeys,
+                        retentionWindow,
+                        loadRecord
                     );
+                    const deletedKeys = prune.deletedKeys;
                     await Promise.all(Array.from(deletedKeys, (recordKey) => (
                         deleteRecord(store, recordKey)
                     )));
+                    const sameStayDateRecords = await Promise.all(
+                        prune.headers
+                            .filter((header) => (
+                                header.stayDate === firstRecord.stayDate
+                                && !deletedKeys.has(header.recordKey)
+                            ))
+                            .map((header) => loadRecord(header.recordKey))
+                    );
                     await completion;
                     return {
                         addedCount: added.filter(Boolean).length,
                         deletedCount: deletedKeys.size,
-                        records: facilityRecords.filter((record) => (
-                            record.stayDate === firstRecord.stayDate
-                            && !deletedKeys.has(record.recordKey)
+                        records: sameStayDateRecords.filter((record): record is NextPriceTrendRecord => (
+                            record !== undefined
                         ))
                     };
                 } catch (error: unknown) {
@@ -257,6 +282,39 @@ function readRecordsByIndex(
     });
 }
 
+function readRecordKeysByIndex(
+    index: IDBIndex,
+    key: IDBValidKey,
+    limit: number
+): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+        const request = index.getAllKeys(IDBKeyRange.only(key), limit);
+        request.onsuccess = () => {
+            resolve(request.result.filter((recordKey): recordKey is string => (
+                typeof recordKey === "string"
+            )));
+        };
+        request.onerror = () => {
+            reject(request.error ?? new Error("failed to read Next price trend record keys"));
+        };
+    });
+}
+
+function readRecord(
+    store: IDBObjectStore,
+    recordKey: string
+): Promise<NextPriceTrendRecord | undefined> {
+    return new Promise((resolve, reject) => {
+        const request = store.get(recordKey);
+        request.onsuccess = () => {
+            resolve(request.result as NextPriceTrendRecord | undefined);
+        };
+        request.onerror = () => {
+            reject(request.error ?? new Error("failed to read Next price trend record"));
+        };
+    });
+}
+
 function deleteRecord(store: IDBObjectStore, recordKey: string): Promise<void> {
     return new Promise((resolve, reject) => {
         const request = store.delete(recordKey);
@@ -303,6 +361,137 @@ export function selectNextPriceTrendPruneKeys(
         deletedKeys.add(record.recordKey);
     }
     return deletedKeys;
+}
+
+export interface NextPriceTrendRecordKeyHeader {
+    recordKey: string;
+    scopeKey: string;
+    stayDate: string;
+}
+
+/**
+ * Key-based equivalent of selectNextPriceTrendPruneKeys. Stay date and retention scope come
+ * from the primary key (see buildNextPriceTrendRecordKey); a record value is loaded only when
+ * its key cannot be parsed, when its scope holds several records, or when it sits on the stay
+ * date where the retention limit cuts, because only there does fetchedAt decide the outcome.
+ */
+export async function selectNextPriceTrendPruneKeysByRecordKey(
+    recordKeys: readonly string[],
+    retentionWindow: PriceTrendCaptureRetentionWindow,
+    loadRecord: (recordKey: string) => Promise<NextPriceTrendRecord | undefined>
+): Promise<{ deletedKeys: Set<string>; headers: NextPriceTrendRecordKeyHeader[] }> {
+    const headers: NextPriceTrendRecordKeyHeader[] = [];
+    for (const recordKey of recordKeys) {
+        const parsed = parseNextPriceTrendRecordKey(recordKey);
+        if (parsed !== null) {
+            headers.push(parsed);
+            continue;
+        }
+        const record = await loadRecord(recordKey);
+        if (record !== undefined) {
+            headers.push({
+                recordKey,
+                scopeKey: buildRetentionScopeKey(record),
+                stayDate: record.stayDate
+            });
+        }
+    }
+
+    const deletedKeys = new Set<string>();
+    const scopes = new Map<string, NextPriceTrendRecordKeyHeader[]>();
+    for (const header of headers) {
+        if (
+            header.stayDate < retentionWindow.minStayDate
+            || header.stayDate > retentionWindow.maxStayDate
+        ) {
+            deletedKeys.add(header.recordKey);
+            continue;
+        }
+        const scope = scopes.get(header.scopeKey);
+        if (scope === undefined) {
+            scopes.set(header.scopeKey, [header]);
+        } else {
+            scope.push(header);
+        }
+    }
+
+    const fetchedAtByKey = new Map<string, string>();
+    const loadFetchedAt = async (candidates: readonly NextPriceTrendRecordKeyHeader[]): Promise<void> => {
+        await Promise.all(candidates
+            .filter((header) => !fetchedAtByKey.has(header.recordKey))
+            .map(async (header) => {
+                const record = await loadRecord(header.recordKey);
+                fetchedAtByKey.set(header.recordKey, record?.fetchedAt ?? "");
+            }));
+    };
+    const compareHeadersNewestFirst = (
+        left: NextPriceTrendRecordKeyHeader,
+        right: NextPriceTrendRecordKeyHeader
+    ): number => (
+        right.stayDate.localeCompare(left.stayDate)
+        || (fetchedAtByKey.get(right.recordKey) ?? "").localeCompare(
+            fetchedAtByKey.get(left.recordKey) ?? ""
+        )
+        || right.recordKey.localeCompare(left.recordKey)
+    );
+
+    const retained: NextPriceTrendRecordKeyHeader[] = [];
+    for (const scope of scopes.values()) {
+        if (scope.length > 1) {
+            await loadFetchedAt(scope);
+            scope.sort(compareHeadersNewestFirst);
+            for (const header of scope.slice(1)) {
+                deletedKeys.add(header.recordKey);
+            }
+        }
+        const newest = scope[0];
+        if (newest !== undefined) {
+            retained.push(newest);
+        }
+    }
+
+    if (retained.length > NEXT_PRICE_TREND_RETENTION_LIMIT) {
+        retained.sort((left, right) => right.stayDate.localeCompare(left.stayDate));
+        const cutStayDate = retained[NEXT_PRICE_TREND_RETENTION_LIMIT]?.stayDate;
+        await loadFetchedAt(retained.filter((header) => header.stayDate === cutStayDate));
+        retained.sort(compareHeadersNewestFirst);
+        for (const header of retained.slice(NEXT_PRICE_TREND_RETENTION_LIMIT)) {
+            deletedKeys.add(header.recordKey);
+        }
+    }
+    return { deletedKeys, headers };
+}
+
+function parseNextPriceTrendRecordKey(recordKey: string): NextPriceTrendRecordKeyHeader | null {
+    const parts = recordKey.split("|");
+    if (parts.length !== 7 || parts[0] !== "next-price-trend") {
+        return null;
+    }
+    const facilityId = readKeyPart(parts[1], "facility:");
+    const stayDate = readKeyPart(parts[2], "stayDate:");
+    const numGuests = readKeyPart(parts[3], "guest:");
+    const mealType = readKeyPart(parts[4], "meal:");
+    const roomType = readKeyPart(parts[5], "room:");
+    const observationDate = readKeyPart(parts[6], "observedOn:");
+    if (
+        facilityId === null
+        || stayDate === null
+        || numGuests === null
+        || mealType === null
+        || roomType === null
+        || observationDate === null
+    ) {
+        return null;
+    }
+    return {
+        recordKey,
+        scopeKey: [facilityId, stayDate, numGuests, mealType, roomType].join("\u001f"),
+        stayDate
+    };
+}
+
+function readKeyPart(part: string | undefined, prefix: string): string | null {
+    return part?.startsWith(prefix) === true ? part.slice(prefix.length) : null;
 }
 
 function buildRetentionScopeKey(record: NextPriceTrendRecord): string {

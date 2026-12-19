@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { FakeIDBKeyRange, createFakeIndexedDb } from "./fake-indexed-db.mjs";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
 
 const model = await importBundledTypeScript(
@@ -711,6 +712,11 @@ assert.equal(storeModule.NEXT_PRICE_TREND_STORE_NAME, "price-trend-records");
 assert.equal(storeModule.NEXT_PRICE_TREND_RETENTION_LIMIT, 11_520);
 assert.equal(storeModule.NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT, 16);
 
+await checkClassicPriceTrendHistoryBeyondSeriesLimit();
+await checkSmallPriceTrendSeriesReadsEveryRecord();
+await checkKeyBasedPruneMatchesRecordBasedPrune();
+await checkCaptureStorePrunesFromKeys();
+
 const styles = view.getPriceTrendComparisonStyles();
 assert.match(styles, /data-ra-next-price-trend-panels/u);
 assert.match(styles, /grid-template-columns: minmax\(0, 1fr\)/u);
@@ -792,6 +798,417 @@ for (const source of [dataSourceSource, runtimeSource, writerSource]) {
 }
 
 console.log("Next Analyze 90-day price trend checks passed");
+
+function installFakeIndexedDb() {
+    const indexedDB = createFakeIndexedDb();
+    globalThis.window = { indexedDB };
+    globalThis.IDBKeyRange = FakeIDBKeyRange;
+    return indexedDB;
+}
+
+function uninstallFakeIndexedDb() {
+    delete globalThis.window;
+    delete globalThis.IDBKeyRange;
+}
+
+function buildClassicPriceTrendKey({ fetchedAt, guestCount, mealType, roomType, stayDate }) {
+    return [
+        "yad:fixture",
+        stayDate,
+        `guest:${guestCount}`,
+        `meal:${mealType}`,
+        `room:${roomType ?? "unspecified"}`,
+        fetchedAt
+    ].join("|");
+}
+
+async function checkClassicPriceTrendHistoryBeyondSeriesLimit() {
+    const indexedDB = installFakeIndexedDb();
+    try {
+        // Classic appends one record per scope per full fetch and never deletes. 32 scopes
+        // fetched 20 times put 640 records under one stay date, beyond the 512-record read.
+        const scopes = [];
+        for (const guestCount of [1, 2, 3, 4]) {
+            for (const mealType of ["BREAKFAST", "BREAKFAST_DINNER", "DINNER", "NONE"]) {
+                for (const roomType of [null, "TWIN"]) {
+                    scopes.push({ guestCount, mealType, roomType });
+                }
+            }
+        }
+        const fetches = Array.from({ length: 20 }, (_, index) => (
+            new Date(Date.UTC(2026, 5, 1 + index, 1)).toISOString()
+        ));
+        const newestFetchedAt = fetches.at(-1);
+        const classicRecords = [];
+        for (const fetchedAt of fetches) {
+            for (const [scopeIndex, scope] of scopes.entries()) {
+                classicRecords.push(createRecord({
+                    ...scope,
+                    fetchedAt,
+                    key: buildClassicPriceTrendKey({ ...scope, fetchedAt, stayDate: "20260812" }),
+                    priceOffset: fetchedAt === newestFetchedAt ? 50 + scopeIndex : 0,
+                    stayDate: "20260812"
+                }));
+            }
+        }
+        // Another stay date of the same facility must not leak into the read.
+        classicRecords.push(createRecord({
+            fetchedAt: "2026-07-01T00:00:00.000Z",
+            guestCount: 1,
+            key: buildClassicPriceTrendKey({
+                fetchedAt: "2026-07-01T00:00:00.000Z",
+                guestCount: 1,
+                mealType: "NONE",
+                roomType: null,
+                stayDate: "20260813"
+            }),
+            mealType: "NONE",
+            stayDate: "20260813"
+        }));
+        indexedDB.seed({
+            name: "revenue-assistant-price-trends",
+            version: 1,
+            storeName: "price-trend-records",
+            keyPath: "recordKey",
+            indexes: { "facility-stayDate": ["facilityId", "stayDate"] },
+            records: classicRecords
+        });
+        const sameStayDateKeys = classicRecords
+            .filter((record) => record.stayDate === "20260812")
+            .map((record) => record.recordKey)
+            .sort();
+        assert.equal(sameStayDateKeys.length, 640);
+        const firstPage = new Set(sameStayDateKeys.slice(0, 512).map((key) => key.split("|").slice(0, 5).join("|")));
+        assert.equal(
+            firstPage.size < scopes.length,
+            true,
+            "fixture must reproduce the scope loss of a plain 512-record getAll"
+        );
+
+        const dataSource = dataSourceModule.createPriceTrendComparisonDataSource({
+            transport: {
+                async read() {
+                    return { yad_no: "fixture", name: "施設A（mock）" };
+                }
+            },
+            windowHost: {}
+        });
+        indexedDB.log.length = 0;
+        const loaded = await dataSource.load("20260812");
+        dataSource.stop();
+        assert.equal(loaded.status, "ready");
+        assert.equal(loaded.truncated, undefined, "every scope fits the bounded read");
+        assert.equal(loaded.records.length, scopes.length, "one newest record per scope must be read");
+        assert.equal(
+            loaded.records.every((record) => record.fetchedAt === newestFetchedAt && record.stayDate === "20260812"),
+            true,
+            "the newest fetch of every scope must be returned"
+        );
+        assert.deepEqual(
+            loaded.records.map((record) => record.recordKey),
+            sameStayDateKeys.filter((key) => key.endsWith(newestFetchedAt)),
+            "selected records keep ascending primary-key order"
+        );
+        assert.equal(
+            indexedDB.log.filter((entry) => entry.kind === "getAll").length,
+            0,
+            "an over-limit Classic history must not be materialized with getAll"
+        );
+        assert.equal(indexedDB.log.filter((entry) => entry.kind === "get").length, scopes.length);
+        assert.equal(
+            indexedDB.log.filter((entry) => entry.kind === "keyCursorStep").length,
+            scopes.length + 1,
+            "the key walk must skip older keys of each scope"
+        );
+        assert.equal(
+            indexedDB.log.every((entry) => entry.kind !== "transaction" || entry.mode === "readonly"),
+            true,
+            "Classic and Next price trend databases must only be read"
+        );
+        assert.equal(
+            indexedDB.primaryKeys("revenue-assistant-price-trends", "price-trend-records").length,
+            classicRecords.length,
+            "Classic history must stay untouched"
+        );
+
+        const viewModel = model.buildPriceTrendComparisonViewModel({
+            facilityId: "yad:fixture",
+            filters: { mealType: "NONE", roomType: null },
+            records: loaded.records,
+            stayDate: "20260812"
+        });
+        assert.equal(viewModel.status, "ready");
+        assert.equal(viewModel.viewModel.latestFetchedAt, newestFetchedAt);
+        assert.equal(
+            viewModel.viewModel.availableFilters.mealTypes.some((option) => option.value === "NONE"),
+            true
+        );
+        const guestFour = viewModel.viewModel.comparisons.find((comparison) => comparison.guestCount === 4);
+        assert.equal(
+            guestFour.points.length > 0,
+            true,
+            "scopes sorting after the first 512 keys (4 guests) must still be compared"
+        );
+    } finally {
+        uninstallFakeIndexedDb();
+    }
+}
+
+async function checkSmallPriceTrendSeriesReadsEveryRecord() {
+    const indexedDB = installFakeIndexedDb();
+    try {
+        const records = ["2026-07-01T00:00:00.000Z", "2026-07-02T00:00:00.000Z"].map((fetchedAt) => createRecord({
+            fetchedAt,
+            guestCount: 2,
+            key: buildClassicPriceTrendKey({
+                fetchedAt,
+                guestCount: 2,
+                mealType: "NONE",
+                roomType: null,
+                stayDate: "20260812"
+            }),
+            mealType: "NONE"
+        }));
+        indexedDB.seed({
+            name: "revenue-assistant-price-trends",
+            version: 1,
+            storeName: "price-trend-records",
+            keyPath: "recordKey",
+            indexes: { "facility-stayDate": ["facilityId", "stayDate"] },
+            records
+        });
+        const dataSource = dataSourceModule.createPriceTrendComparisonDataSource({
+            transport: {
+                async read() {
+                    return { yad_no: "fixture", name: "施設A（mock）" };
+                }
+            },
+            windowHost: {}
+        });
+        const loaded = await dataSource.load("20260812");
+        dataSource.stop();
+        assert.equal(loaded.status, "ready");
+        assert.deepEqual(
+            loaded.records.map((record) => record.recordKey),
+            records.map((record) => record.recordKey),
+            "a series within the read limit keeps every stored record"
+        );
+        assert.equal(indexedDB.log.filter((entry) => entry.kind === "keyCursorStep").length, 0);
+    } finally {
+        uninstallFakeIndexedDb();
+    }
+}
+
+function createPruneFixture() {
+    // 100 in-window stay dates x 120 scopes exceed the 11,520 retention limit, so the cut
+    // falls inside one stay date where fetchedAt decides. Some scopes hold several
+    // observations whose fetchedAt order disagrees with their observedOn order.
+    const records = [];
+    const stayDates = Array.from({ length: 100 }, (_, index) => (
+        new Date(Date.UTC(2026, 7, 1 + index)).toISOString().slice(0, 10).replaceAll("-", "")
+    ));
+    const roomTypes = [null, ...Array.from({ length: 29 }, (_, index) => `ROOM_${String(index).padStart(2, "0")}`)];
+    const mealTypes = ["BREAKFAST", "NONE"];
+    let sequence = 0;
+    const push = ({ fetchedAt, guestCount, mealType, observationDate, roomType, stayDate }) => {
+        const record = createRecord({
+            fetchedAt,
+            guestCount,
+            key: storeModule.buildNextPriceTrendRecordKey({
+                facilityId: "yad:fixture",
+                mealType,
+                numGuests: guestCount,
+                observationDate,
+                roomType,
+                stayDate
+            }),
+            mealType,
+            roomType,
+            stayDate
+        });
+        records.push(record);
+    };
+    for (const stayDate of stayDates) {
+        for (const guestCount of [1, 2]) {
+            for (const mealType of mealTypes) {
+                for (const roomType of roomTypes) {
+                    sequence += 1;
+                    const minute = String((sequence * 37) % 60).padStart(2, "0");
+                    push({
+                        fetchedAt: `2026-07-2${sequence % 3}T01:${minute}:00.000Z`,
+                        guestCount,
+                        mealType,
+                        observationDate: `2026072${sequence % 3}`,
+                        roomType,
+                        stayDate
+                    });
+                    if (sequence % 50 === 0) {
+                        push({
+                            fetchedAt: "2026-07-19T23:00:00.000Z",
+                            guestCount,
+                            mealType,
+                            observationDate: "20260723",
+                            roomType,
+                            stayDate
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for (const stayDate of ["20260720", "20270115"]) {
+        push({
+            fetchedAt: "2026-07-22T01:00:00.000Z",
+            guestCount: 1,
+            mealType: "NONE",
+            observationDate: "20260722",
+            roomType: null,
+            stayDate
+        });
+    }
+    return {
+        records,
+        retentionWindow: { minStayDate: "20260723", maxStayDate: "20261231" }
+    };
+}
+
+async function checkKeyBasedPruneMatchesRecordBasedPrune() {
+    const { records, retentionWindow } = createPruneFixture();
+    assert.equal(records.length > storeModule.NEXT_PRICE_TREND_RETENTION_LIMIT, true);
+    const byKey = new Map(records.map((record) => [record.recordKey, record]));
+    const recordKeys = Array.from(byKey.keys()).sort();
+    const cases = [
+        { name: "over retention limit", keys: recordKeys, window: retentionWindow },
+        {
+            name: "within retention limit",
+            keys: recordKeys.filter((key) => !key.includes("ROOM_2")),
+            window: retentionWindow
+        },
+        {
+            name: "unparseable keys fall back to record values",
+            keys: [...recordKeys.slice(0, 400), "legacy-key"],
+            window: retentionWindow,
+            extra: createRecord({
+                fetchedAt: "2026-07-24T00:00:00.000Z",
+                guestCount: 1,
+                key: "legacy-key",
+                mealType: "BREAKFAST",
+                stayDate: "20260801"
+            })
+        }
+    ];
+    for (const testCase of cases) {
+        const lookup = new Map(byKey);
+        if (testCase.extra !== undefined) {
+            lookup.set(testCase.extra.recordKey, testCase.extra);
+        }
+        const caseRecords = testCase.keys.map((key) => lookup.get(key));
+        const expected = storeModule.selectNextPriceTrendPruneKeys(caseRecords, testCase.window);
+        const loads = [];
+        const actual = await storeModule.selectNextPriceTrendPruneKeysByRecordKey(
+            testCase.keys,
+            testCase.window,
+            async (recordKey) => {
+                loads.push(recordKey);
+                return lookup.get(recordKey);
+            }
+        );
+        assert.deepEqual(
+            Array.from(actual.deletedKeys).sort(),
+            Array.from(expected).sort(),
+            `key-based prune must match record-based prune: ${testCase.name}`
+        );
+        assert.equal(expected.size > 0, true, `fixture must prune something: ${testCase.name}`);
+        assert.equal(
+            loads.length < testCase.keys.length / 10,
+            true,
+            `key-based prune must load only deciding records: ${testCase.name} loaded ${loads.length}`
+        );
+    }
+}
+
+async function checkCaptureStorePrunesFromKeys() {
+    const indexedDB = createFakeIndexedDb();
+    const previousIDBKeyRange = globalThis.IDBKeyRange;
+    globalThis.IDBKeyRange = FakeIDBKeyRange;
+    try {
+        const { records, retentionWindow } = createPruneFixture();
+        const stayDate = "20260801";
+        const added = [1, 2].map((guestCount) => createRecord({
+            fetchedAt: "2026-07-24T02:00:00.000Z",
+            guestCount,
+            key: storeModule.buildNextPriceTrendRecordKey({
+                facilityId: "yad:fixture",
+                mealType: "NONE",
+                numGuests: guestCount,
+                observationDate: "20260724",
+                roomType: null,
+                stayDate
+            }),
+            mealType: "NONE",
+            stayDate
+        }));
+        indexedDB.seed({
+            name: storeModule.NEXT_PRICE_TREND_DB_NAME,
+            version: storeModule.NEXT_PRICE_TREND_DB_VERSION,
+            storeName: storeModule.NEXT_PRICE_TREND_STORE_NAME,
+            keyPath: "recordKey",
+            indexes: {
+                facility: "facilityId",
+                "facility-stayDate": ["facilityId", "stayDate"]
+            },
+            records
+        });
+        const allRecords = [...records, ...added];
+        // The previous implementation pruned from a getAll bounded to the same facility read
+        // limit as the key read, in primary-key order.
+        const expectedDeleted = storeModule.selectNextPriceTrendPruneKeys(
+            allRecords
+                .slice()
+                .sort((left, right) => (left.recordKey < right.recordKey ? -1 : 1))
+                .slice(
+                    0,
+                    storeModule.NEXT_PRICE_TREND_RETENTION_LIMIT
+                        + storeModule.NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT
+                        + 1
+                ),
+            retentionWindow
+        );
+        const expectedRemaining = allRecords
+            .map((record) => record.recordKey)
+            .filter((key) => !expectedDeleted.has(key))
+            .sort();
+        const store = storeModule.createBrowserPriceTrendCaptureStore({ indexedDB });
+        indexedDB.log.length = 0;
+        const result = await store.addAndPrune(added, retentionWindow);
+        assert.equal(result.addedCount, 2);
+        assert.equal(result.deletedCount, expectedDeleted.size);
+        assert.deepEqual(
+            indexedDB.primaryKeys(storeModule.NEXT_PRICE_TREND_DB_NAME, storeModule.NEXT_PRICE_TREND_STORE_NAME),
+            expectedRemaining,
+            "store pruning must keep exactly the records the record-based rule keeps"
+        );
+        assert.deepEqual(
+            result.records.map((record) => record.recordKey),
+            expectedRemaining.filter((key) => key.includes(`|stayDate:${stayDate}|`)),
+            "addAndPrune must still return the retained records of the captured stay date"
+        );
+        assert.equal(
+            indexedDB.log.filter((entry) => entry.kind === "getAll").length,
+            0,
+            "pruning must not materialize every facility record"
+        );
+        assert.equal(indexedDB.log.filter((entry) => entry.kind === "getAllKeys").length, 1);
+        const valueReads = indexedDB.log.filter((entry) => entry.kind === "get").length;
+        assert.equal(
+            valueReads < allRecords.length / 10,
+            true,
+            `pruning must load only deciding records; loaded ${valueReads}`
+        );
+    } finally {
+        globalThis.IDBKeyRange = previousIDBKeyRange;
+    }
+}
 
 function createCompleteDefaultRecords({ fetchedAt, stayDate }) {
     const complete = [];

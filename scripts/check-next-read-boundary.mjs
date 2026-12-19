@@ -78,6 +78,8 @@ const allowedReadonlyIndexedDbMethods = new Set([
     "abort",
     "close",
     "continue",
+    "continuePrimaryKey",
+    "count",
     "databases",
     "get",
     "getAll",
@@ -85,6 +87,7 @@ const allowedReadonlyIndexedDbMethods = new Set([
     "objectStore",
     "open",
     "openCursor",
+    "openKeyCursor",
     "transaction"
 ]);
 const allowedBoundedStoreIndexedDbMethods = new Set([
@@ -107,6 +110,10 @@ const allowedBookingCurveStoreIndexedDbMethods = new Set([
     "continue",
     "openCursor",
     "put",
+    "getAllKeys"
+]);
+const allowedPriceTrendStoreIndexedDbMethods = new Set([
+    ...allowedBoundedStoreIndexedDbMethods,
     "getAllKeys"
 ]);
 const allowedAppendOnlyStoreIndexedDbMethods = new Set([
@@ -443,6 +450,8 @@ function checkIndexedDbBoundary(sources) {
                     ? allowedAppendOnlyStoreIndexedDbMethods
                 : sourcePath === bookingCurveStoreOwner
                     ? allowedBookingCurveStoreIndexedDbMethods
+                : sourcePath === priceTrendStoreOwner
+                    ? allowedPriceTrendStoreIndexedDbMethods
                     : allowedBoundedStoreIndexedDbMethods;
             const isReviewedGapRepairPut = sourcePath === bookingCurveStoreOwner
                 && member.name === "put"
@@ -545,7 +554,30 @@ function checkIndexedDbBoundary(sources) {
         );
     }
     assert.equal(readonlyMethodCounts.get("openCursor"), 1, "readonly range reader must use one cursor");
-    assert.equal(readonlyMethodCounts.get("continue"), 1, "readonly range cursor must have one advance site");
+    assert.equal(readonlyMethodCounts.get("openKeyCursor"), 1, "readonly series selection must use one key-only cursor");
+    assert.equal(readonlyMethodCounts.get("count"), 1, "readonly series reader must use one count guard");
+    assert.equal(
+        readonlyMethodCounts.get("continue"),
+        2,
+        "readonly range cursor and series key cursor must each have one advance site"
+    );
+    assert.equal(
+        readonlyMethodCounts.get("continuePrimaryKey"),
+        1,
+        "readonly series key cursor may skip within one index key through one reviewed site"
+    );
+    const readonlyKeyCursorCalls = readonlyIndexedDbCalls.filter((call) => call.member.name === "openKeyCursor");
+    assert.equal(
+        readonlyKeyCursorCalls[0].node.arguments[1]?.getText(readonlyKeyCursorCalls[0].source),
+        "\"prev\"",
+        "readonly series key cursor must walk newest primary keys first"
+    );
+    const readonlyScanLimitChecks = collectNodes(getProgramSourceFile(indexedDbPath), (node) => (
+        ts.isBinaryExpression(node)
+        && node.operatorToken.kind === ts.SyntaxKind.GreaterThanEqualsToken
+        && node.right.getText(getProgramSourceFile(indexedDbPath)) === "EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT"
+    ));
+    assert.equal(readonlyScanLimitChecks.length, 1, "readonly series key cursor must stop at the fixed scan limit");
     const storeGetAllCalls = getAllCalls.filter((call) => normalizePath(call.source.fileName) === snapshotStoreOwner);
     assert.equal(storeGetAllCalls.length, 1, "snapshot store must have one bounded retention read");
     assert.equal(storeGetAllCalls[0].node.arguments.length, 2);
@@ -580,10 +612,34 @@ function checkIndexedDbBoundary(sources) {
         priceTrendReadHelperCalls.map((call) => (
             call.arguments[2]?.getText(getProgramSourceFile(priceTrendStorePath))
         )).sort(),
-        [
-            "NEXT_PRICE_TREND_RETENTION_LIMIT + NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT + 1",
-            "NEXT_PRICE_TREND_SERIES_READ_LIMIT"
-        ].sort()
+        ["NEXT_PRICE_TREND_SERIES_READ_LIMIT"]
+    );
+    const priceTrendKeyHelperCalls = collectNodes(
+        getProgramSourceFile(priceTrendStorePath),
+        (node) => (
+            ts.isCallExpression(node)
+            && ts.isIdentifier(node.expression)
+            && node.expression.text === "readRecordKeysByIndex"
+        )
+    );
+    assert.deepEqual(
+        priceTrendKeyHelperCalls.map((call) => (
+            call.arguments[2]?.getText(getProgramSourceFile(priceTrendStorePath))
+        )),
+        ["NEXT_PRICE_TREND_RETENTION_LIMIT + NEXT_PRICE_TREND_CAPTURE_SCOPE_COUNT + 1"],
+        "price trend pruning must load only a bounded number of facility record keys"
+    );
+    const priceTrendKeyReads = indexedDbCalls.filter((call) => (
+        normalizePath(call.source.fileName) === priceTrendStoreOwner
+        && call.member.name === "getAllKeys"
+    ));
+    assert.deepEqual(
+        priceTrendKeyReads.map((call) => [
+            call.node.arguments.length,
+            call.node.arguments[1]?.getText(call.source)
+        ]),
+        [[2, "limit"]],
+        "price trend key reads must use one explicitly bounded getAllKeys site"
     );
     const rankLearningStoreGetAllCalls = getAllCalls.filter(
         (call) => normalizePath(call.source.fileName) === rankLearningStoreOwner
@@ -673,6 +729,8 @@ function checkIndexedDbBoundary(sources) {
     assert.equal(priceTrendMethodCounts.get("add"), 1, "price trend store must use one constraint-backed add");
     assert.equal(priceTrendMethodCounts.get("delete"), 1, "price trend store may delete only through one prune site");
     assert.equal(priceTrendMethodCounts.get("getAll"), 1, "price trend store must use one bounded getAll helper");
+    assert.equal(priceTrendMethodCounts.get("getAllKeys"), 1, "price trend store must use one bounded key helper");
+    assert.equal(priceTrendMethodCounts.get("get"), 1, "price trend store must use one exact primary-key read");
     assert.equal(priceTrendMethodCounts.get("createObjectStore"), 1, "price trend store must create one owned store");
     assert.equal(priceTrendMethodCounts.get("createIndex"), 2, "price trend store must create two owned indexes");
     const bookingCurveStoreCalls = indexedDbCalls.filter(
@@ -731,6 +789,7 @@ function checkIndexedDbBoundary(sources) {
                 node.name.text === "EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT"
                 || node.name.text === "EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT"
                 || node.name.text === "EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT"
+                || node.name.text === "EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT"
         )
     ));
     const recordLimits = new Map(recordLimitDeclarations.map((declaration) => [
@@ -739,7 +798,8 @@ function checkIndexedDbBoundary(sources) {
     ]));
     assert.deepEqual(recordLimits, new Map([
         ["EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT", 512],
-        ["EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT", 4_096]
+        ["EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT", 4_096],
+        ["EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT", 65_536]
     ]), "readonly IndexedDB reads must retain reviewed fixed materialization limits");
     const retentionDeclaration = collectNodes(getProgramSourceFile(snapshotStorePath), (node) => (
         ts.isVariableDeclaration(node)
