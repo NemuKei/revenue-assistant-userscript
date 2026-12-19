@@ -98,6 +98,9 @@ export function startPriceTrendComparisonRuntime(
     let activeCaptureRoomType: string | null | undefined;
     let pendingCaptureRoomType: string | null | undefined;
     let captureSequence = 0;
+    // Captures resumed after the surface was hidden mid-capture, per scope, in this stay date.
+    // A partial capture is not stored, so each resume re-reads its scopes; allow one resume.
+    const resumedCaptureRoomTypes = new Set<string>();
     let captureStatus: PriceTrendCaptureStatus = writer === null ? "disabled" : "checking";
     let loadGeneration = 0;
     let scheduledReconcileTimer: number | null = null;
@@ -188,6 +191,10 @@ export function startPriceTrendComparisonRuntime(
         }
         if (activeContext !== null) {
             startCapture(null);
+            if (filters.roomType !== null) {
+                // Resume the selected room type too; startCapture queues it behind an active one.
+                startCapture(filters.roomType);
+            }
         }
     }
 
@@ -199,6 +206,7 @@ export function startPriceTrendComparisonRuntime(
         activeContext = null;
         blockedFacilityLabel = null;
         captureAttemptedRoomTypes.clear();
+        resumedCaptureRoomTypes.clear();
         activeCaptureRoomType = undefined;
         pendingCaptureRoomType = undefined;
         captureStatus = writer === null ? "disabled" : "checking";
@@ -459,11 +467,18 @@ export function startPriceTrendComparisonRuntime(
     function suspendForInactiveSurface(finalState: string): void {
         writer?.cancel();
         if (activeCaptureRoomType !== undefined) {
-            // The cancelled capture did not finish, so allow it to run again when the tab returns.
-            captureAttemptedRoomTypes.delete(activeCaptureRoomType ?? "unspecified");
+            const interruptedKey = activeCaptureRoomType ?? "unspecified";
             captureSequence += 1;
             activeCaptureRoomType = undefined;
-            captureStatus = writer === null ? "disabled" : "checking";
+            if (writer !== null && !resumedCaptureRoomTypes.has(interruptedKey)) {
+                // The cancelled capture did not finish: let it run once more when the tab returns.
+                resumedCaptureRoomTypes.add(interruptedKey);
+                captureAttemptedRoomTypes.delete(interruptedKey);
+                captureStatus = "checking";
+            } else {
+                // Repeated interruptions must not keep re-reading the same scopes.
+                captureStatus = writer === null ? "disabled" : "error";
+            }
         }
         pendingCaptureRoomType = undefined;
         if (state.status === "loading") {
@@ -483,6 +498,7 @@ export function startPriceTrendComparisonRuntime(
         activeStayDate = null;
         blockedFacilityLabel = null;
         captureAttemptedRoomTypes.clear();
+        resumedCaptureRoomTypes.clear();
         activeCaptureRoomType = undefined;
         pendingCaptureRoomType = undefined;
         captureStatus = writer === null ? "disabled" : "checking";

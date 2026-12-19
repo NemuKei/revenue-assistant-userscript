@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright-core";
 import { FakeIDBKeyRange, createFakeIndexedDb } from "./fake-indexed-db.mjs";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
 
@@ -716,6 +720,7 @@ await checkClassicPriceTrendHistoryBeyondSeriesLimit();
 await checkSmallPriceTrendSeriesReadsEveryRecord();
 await checkKeyBasedPruneMatchesRecordBasedPrune();
 await checkCaptureStorePrunesFromKeys();
+await checkRuntimeResumesInterruptedCapturesOnce();
 
 const styles = view.getPriceTrendComparisonStyles();
 assert.match(styles, /data-ra-next-price-trend-panels/u);
@@ -798,6 +803,151 @@ for (const source of [dataSourceSource, runtimeSource, writerSource]) {
 }
 
 console.log("Next Analyze 90-day price trend checks passed");
+
+async function checkRuntimeResumesInterruptedCapturesOnce() {
+    const runtimeBundle = await build({
+        bundle: true,
+        format: "iife",
+        globalName: "PriceTrendRuntimeFixture",
+        platform: "browser",
+        stdin: {
+            contents: 'export * from "./src/next/analyze/priceTrendComparisonRuntime.ts";',
+            loader: "ts",
+            resolveDir: fileURLToPath(new URL("../", import.meta.url))
+        },
+        target: "chrome120",
+        write: false
+    });
+    // A stored TWIN record makes the room-type filter button available.
+    const records = [
+        createRecord({ guestCount: 1, key: "1-none", mealType: "NONE" }),
+        createRecord({ guestCount: 1, key: "1-twin", mealType: "NONE", roomType: "TWIN" })
+    ];
+    const browser = await launchPriceTrendRuntimeBrowser();
+    try {
+        const page = await browser.newPage();
+        await page.route("http://price-trend-runtime.test/", (route) => route.fulfill({
+            body: `<!doctype html><html><head><meta charset="utf-8"></head><body><header><button>施設A（mock）</button></header>
+<main><div data-testid="price-trends-content" style="min-height:40px">native</div></main></body></html>`,
+            contentType: "text/html; charset=utf-8"
+        }));
+        await page.goto("http://price-trend-runtime.test/");
+        await page.addScriptTag({ content: runtimeBundle.outputFiles[0].text });
+        const result = await page.evaluate(async (seedRecords) => {
+            const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+            const content = globalThis.document.querySelector('[data-testid="price-trends-content"]');
+            const captures = [];
+            let pending = null;
+            const writer = {
+                cancel() {
+                    pending?.resolve({ status: "error", reason: "aborted" });
+                    pending = null;
+                },
+                capture(options) {
+                    captures.push(options.roomType ?? "unspecified");
+                    return new Promise((resolve) => { pending = { resolve }; });
+                },
+                stop() {}
+            };
+            const dataSource = {
+                cancel() {},
+                async load() {
+                    return {
+                        contextKey: "yad:fixture|20260812",
+                        facilityId: "yad:fixture",
+                        facilityLabel: "施設A（mock）",
+                        records: seedRecords,
+                        status: "ready"
+                    };
+                },
+                reset() {},
+                stop() {}
+            };
+            const finish = () => {
+                pending?.resolve({
+                    status: "stored",
+                    addedCount: 0,
+                    deletedCount: 0,
+                    hasPriceData: true,
+                    records: [],
+                    requestedCount: 0
+                });
+                pending = null;
+            };
+            const hide = async () => { content.hidden = true; await wait(50); };
+            const show = async () => { content.hidden = false; await wait(50); };
+            const handle = globalThis.PriceTrendRuntimeFixture.startPriceTrendComparisonRuntime(
+                globalThis.document,
+                globalThis.window,
+                { dataSource, resolveStayDate: () => "20260812", writer }
+            );
+            await wait(50);
+            const afterStart = captures.slice();
+            // Hidden twice in the middle of the unspecified capture: one resume, then no more.
+            await hide();
+            await show();
+            const afterFirstResume = captures.slice();
+            await hide();
+            await show();
+            const afterSecondInterruption = captures.slice();
+            const statusText = globalThis.document.body.textContent ?? "";
+            // Select TWIN, interrupt its capture, and come back: the selected room resumes.
+            globalThis.document.querySelector(
+                '[data-ra-next-price-trend-filter-kind="roomType"][data-ra-next-price-trend-filter-value="TWIN"]'
+            )?.dispatchEvent(new globalThis.MouseEvent("click", { bubbles: true }));
+            await wait(50);
+            const afterSelect = captures.slice();
+            await hide();
+            await show();
+            const afterRoomResume = captures.slice();
+            finish();
+            await wait(20);
+            handle.stop();
+            return { afterFirstResume, afterRoomResume, afterSecondInterruption, afterSelect, afterStart, statusText };
+        }, records);
+        assert.deepEqual(result.afterStart, ["unspecified"]);
+        assert.deepEqual(
+            result.afterFirstResume,
+            ["unspecified", "unspecified"],
+            "a capture interrupted by hiding the surface must resume once"
+        );
+        assert.deepEqual(
+            result.afterSecondInterruption,
+            ["unspecified", "unspecified"],
+            "repeated interruptions must not keep re-reading the same scopes"
+        );
+        assert.match(result.statusText, /取得失敗/u, "an abandoned capture must not stay checking");
+        assert.doesNotMatch(result.statusText, /保存状況を確認中/u);
+        assert.deepEqual(result.afterSelect, ["unspecified", "unspecified", "TWIN"]);
+        assert.deepEqual(
+            result.afterRoomResume,
+            ["unspecified", "unspecified", "TWIN", "TWIN"],
+            "the selected room type must resume when the surface returns"
+        );
+    } finally {
+        await browser.close();
+    }
+}
+
+async function launchPriceTrendRuntimeBrowser() {
+    const executablePaths = [
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+        chromium.executablePath(),
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/opt/google/chrome/chrome"
+    ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
+    assert.notEqual(executablePaths.length, 0, "no Chromium or Chrome executable found for price trend runtime fixture");
+    return chromium.launch({
+        args: ["--no-sandbox"],
+        executablePath: executablePaths[0],
+        headless: true
+    });
+}
 
 function installFakeIndexedDb() {
     const indexedDB = createFakeIndexedDb();
