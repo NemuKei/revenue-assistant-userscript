@@ -97,6 +97,7 @@ export function startPriceTrendComparisonRuntime(
     const captureAttemptedRoomTypes = new Set<string>();
     let activeCaptureRoomType: string | null | undefined;
     let pendingCaptureRoomType: string | null | undefined;
+    let captureSequence = 0;
     let captureStatus: PriceTrendCaptureStatus = writer === null ? "disabled" : "checking";
     let loadGeneration = 0;
     let scheduledReconcileTimer: number | null = null;
@@ -282,6 +283,7 @@ export function startPriceTrendComparisonRuntime(
         }
         captureAttemptedRoomTypes.add(captureKey);
         activeCaptureRoomType = roomType;
+        const captureId = ++captureSequence;
         captureStatus = "capturing";
         renderCurrentState();
         const generation = loadGeneration;
@@ -297,6 +299,7 @@ export function startPriceTrendComparisonRuntime(
                 stopped
                 || generation !== loadGeneration
                 || activeContext !== context
+                || captureId !== captureSequence
             ) {
                 return;
             }
@@ -455,9 +458,14 @@ export function startPriceTrendComparisonRuntime(
 
     function suspendForInactiveSurface(finalState: string): void {
         writer?.cancel();
-        activeCaptureRoomType = undefined;
+        if (activeCaptureRoomType !== undefined) {
+            // The cancelled capture did not finish, so allow it to run again when the tab returns.
+            captureAttemptedRoomTypes.delete(activeCaptureRoomType ?? "unspecified");
+            captureSequence += 1;
+            activeCaptureRoomType = undefined;
+            captureStatus = writer === null ? "disabled" : "checking";
+        }
         pendingCaptureRoomType = undefined;
-        captureStatus = writer === null ? "disabled" : "checking";
         if (state.status === "loading") {
             loadGeneration += 1;
             dataSource.cancel();
