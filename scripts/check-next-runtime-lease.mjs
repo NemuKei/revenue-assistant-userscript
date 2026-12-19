@@ -235,8 +235,25 @@ function verifyRuntimeOwnedMutationsAreIgnored() {
         "data-ra-next-booking-curve-reference-root",
         "data-ra-next-competitor-history-root",
         "data-ra-next-price-trend-comparison-root",
-        "data-ra-next-booking-curve-acquisition-root"
+        "data-ra-next-booking-curve-acquisition-root",
+        "data-ra-next-monthly-progress-root",
+        "data-ra-next-bulk-rank-calendar-badge",
+        "data-ra-next-bulk-rank-calendar-legend",
+        "data-ra-next-bulk-rank-calendar-tooltip",
+        "data-ra-next-calendar-group-badge",
+        "data-ra-next-calendar-last-change",
+        "data-ra-next-rank-range-probe-root"
     ]) {
-        assert.match(observedSelector, new RegExp(attribute, "u"));
+        assert.match(observedSelector, new RegExp(`\\[${attribute}\\]`, "u"));
+    }
+    for (const standardOwnedAttribute of [
+        "data-ra-next-bulk-rank-calendar",
+        "data-ra-next-bulk-rank-calendar-pane"
+    ]) {
+        assert.doesNotMatch(
+            observedSelector,
+            new RegExp(`\\[${standardOwnedAttribute}\\]`, "u"),
+            "markers placed on standard UI elements must not hide standard mutations"
+        );
     }
 }
