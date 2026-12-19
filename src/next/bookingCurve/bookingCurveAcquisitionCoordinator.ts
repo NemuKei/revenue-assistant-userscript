@@ -72,6 +72,15 @@ export type NextBookingCurveAcquisitionStopReason =
     | "inactive-route"
     | "stopped";
 
+/** HTTP stops that block every later acquisition request until the page is reloaded. */
+export type NextBookingCurveAcquisitionBlockingStopReason = "http-401" | "http-403" | "http-429";
+
+export function isNextBookingCurveAcquisitionBlockingStopReason(
+    reason: NextBookingCurveAcquisitionStopReason | null
+): reason is NextBookingCurveAcquisitionBlockingStopReason {
+    return reason === "http-401" || reason === "http-403" || reason === "http-429";
+}
+
 export interface NextBookingCurveAcquisitionState {
     errorCount: number;
     mode: NextBookingCurveAcquisitionMode | null;
@@ -192,6 +201,10 @@ export function createNextBookingCurveAcquisitionCoordinator(
     let backgroundRequestLimit = NEXT_BOOKING_CURVE_DAILY_REQUEST_LIMIT;
     let consecutiveErrorCount = 0;
     let latestPrioritizedSelection = 0;
+    // 401 / 403 / 429 stay in force for the page session; only a reload clears them.
+    let blockingStopReason: NextBookingCurveAcquisitionBlockingStopReason | null = null;
+    // A context stopped by consecutive errors is not retried within the same page session.
+    const consecutiveErrorStoppedContextKeys = new Set<string>();
 
     return {
         async ensureCurrent({
@@ -229,7 +242,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
         },
         async prioritizeVisibleCurrent({ scopeKey, stayDates }) {
             const context = currentContext;
-            if (stopped || context === null) {
+            if (stopped || context === null || isAcquisitionBlocked(context)) {
                 return null;
             }
             const selection = ++latestPrioritizedSelection;
@@ -288,7 +301,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             ];
         },
         async startBackground(context) {
-            if (stopped) {
+            if (stopped || isAcquisitionBlocked(context)) {
                 return;
             }
             const performanceGeneration = getPerformanceGeneration();
@@ -373,7 +386,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             scopeKey,
             targetStayDate
         }) {
-            if (stopped) {
+            if (stopped || isAcquisitionBlocked(context)) {
                 return createAcquisitionDiagnostics(0, 0, "aborted");
             }
             await ensureContext(context);
@@ -441,7 +454,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
         tasks: readonly NextBookingCurveAcquisitionTask[];
         waitForCompletion: boolean;
     }): Promise<NextBookingCurveAcquisitionDiagnostics> {
-        if (stopped || options.signal.aborted) {
+        if (stopped || options.signal.aborted || isAcquisitionBlocked(options.context)) {
             return createAcquisitionDiagnostics(0, 0, "aborted");
         }
         await ensureContext(options.context);
@@ -500,9 +513,29 @@ export function createNextBookingCurveAcquisitionCoordinator(
         );
     }
 
+    /**
+     * Returns true when the context must not start any request: after 401 / 403 / 429 for the
+     * rest of the page session, or after consecutive errors for the same context. The stop is
+     * republished so the UI keeps showing its reason instead of a later suspend reason.
+     */
+    function isAcquisitionBlocked(context: NextBookingCurveAcquisitionContext): boolean {
+        const reason: NextBookingCurveAcquisitionStopReason | null = blockingStopReason
+            ?? (consecutiveErrorStoppedContextKeys.has(buildContextKey(context))
+                ? "consecutive-errors"
+                : null);
+        if (reason === null) {
+            return false;
+        }
+        if (state.status !== "stopped" || state.stopReason !== reason) {
+            state = { ...state, status: "stopped", stopReason: reason };
+            emit();
+        }
+        return true;
+    }
+
     async function ensureContext(context: NextBookingCurveAcquisitionContext): Promise<void> {
         const contextKey = buildContextKey(context);
-        if (currentContextKey === contextKey) {
+        if (currentContextKey === contextKey || blockingStopReason !== null) {
             return;
         }
         const facilityChanged = currentFacilityId !== null
@@ -639,6 +672,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
             : NEXT_BOOKING_CURVE_REQUEST_INTERVAL_MS;
         if (
             stopped
+            || blockingStopReason !== null
             || state.status === "stopped"
             || drainTimer !== null
             || activeRequestCount >= concurrencyLimit
@@ -826,6 +860,9 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 return;
             }
             if (consecutiveErrorCount >= NEXT_BOOKING_CURVE_CONSECUTIVE_ERROR_LIMIT) {
+                if (currentContextKey !== null) {
+                    consecutiveErrorStoppedContextKeys.add(currentContextKey);
+                }
                 suspendRun("consecutive-errors", getTaskActivityPerformanceGeneration(queued));
             }
         }
@@ -853,6 +890,9 @@ export function createNextBookingCurveAcquisitionCoordinator(
         reason: NextBookingCurveAcquisitionStopReason,
         performanceGeneration = getPerformanceGeneration()
     ): void {
+        if (isNextBookingCurveAcquisitionBlockingStopReason(reason)) {
+            blockingStopReason ??= reason;
+        }
         if (drainTimer !== null) {
             windowHost.clearTimeout(drainTimer);
             drainTimer = null;
@@ -869,7 +909,8 @@ export function createNextBookingCurveAcquisitionCoordinator(
         state = {
             ...state,
             status: "stopped",
-            stopReason: reason
+            // Later route / hidden / context suspends must not hide a blocking HTTP stop.
+            stopReason: blockingStopReason ?? reason
         };
         emit();
     }

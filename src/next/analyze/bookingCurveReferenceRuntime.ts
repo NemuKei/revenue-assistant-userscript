@@ -189,6 +189,7 @@ export function startBookingCurveReferenceRuntime(
     }
 
     function resetContext(stayDate: string, asOfDate: string | null): void {
+        cancelScheduledDataRefresh();
         loadGeneration += 1;
         rankLoadGeneration += 1;
         dataSource.reset();
@@ -445,17 +446,12 @@ export function startBookingCurveReferenceRuntime(
     }
 
     function scheduleDataRefresh(): void {
-        if (
-            stopped
-            || activeStayDate === null
-            || activeAsOfDate === null
-            || scheduledDataRefreshTimer !== null
-        ) {
+        if (!canRefreshData() || scheduledDataRefreshTimer !== null) {
             return;
         }
         scheduledDataRefreshTimer = windowHost.setTimeout(() => {
             scheduledDataRefreshTimer = null;
-            if (stopped || activeStayDate === null || activeAsOfDate === null) {
+            if (!canRefreshData() || activeStayDate === null || activeAsOfDate === null) {
                 return;
             }
             const stayDate = activeStayDate;
@@ -467,8 +463,12 @@ export function startBookingCurveReferenceRuntime(
                     || generation !== loadGeneration
                     || activeStayDate !== stayDate
                     || activeAsOfDate !== asOfDate
-                    || result.status !== "ready"
                 ) {
+                    return;
+                }
+                // This refresh superseded any in-flight load, so a loading view must settle
+                // on its result; a shown view only swaps in newer ready data.
+                if (result.status !== "ready" && state.status !== "loading") {
                     return;
                 }
                 applyLoadResult(result, stayDate);
@@ -476,7 +476,26 @@ export function startBookingCurveReferenceRuntime(
         }, 1_500);
     }
 
+    /** Stored-source refreshes run only while the reference is mounted on a visible surface. */
+    function canRefreshData(): boolean {
+        return !stopped
+            && !contextBlocked
+            && activeStayDate !== null
+            && activeAsOfDate !== null
+            && root?.isConnected === true
+            && mountTarget !== null
+            && documentHost.visibilityState !== "hidden";
+    }
+
+    function cancelScheduledDataRefresh(): void {
+        if (scheduledDataRefreshTimer !== null) {
+            windowHost.clearTimeout(scheduledDataRefreshTimer);
+            scheduledDataRefreshTimer = null;
+        }
+    }
+
     function suspendForInactiveRoute(): void {
+        cancelScheduledDataRefresh();
         loadGeneration += 1;
         rankLoadGeneration += 1;
         dataSource.reset();
@@ -499,6 +518,7 @@ export function startBookingCurveReferenceRuntime(
     }
 
     function suspendForInactiveSurface(finalState: string): void {
+        cancelScheduledDataRefresh();
         loadGeneration += 1;
         rankLoadGeneration += 1;
         dataSource.cancel();
@@ -535,10 +555,7 @@ export function startBookingCurveReferenceRuntime(
             windowHost.clearTimeout(scheduledReconcileTimer);
             scheduledReconcileTimer = null;
         }
-        if (scheduledDataRefreshTimer !== null) {
-            windowHost.clearTimeout(scheduledDataRefreshTimer);
-            scheduledDataRefreshTimer = null;
-        }
+        cancelScheduledDataRefresh();
         removeBookingCurveReferenceArtifacts(documentHost);
         root = null;
         mountTarget = null;

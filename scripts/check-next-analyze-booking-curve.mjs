@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { chromium } from "playwright-core";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
+
+const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 
 const contract = await importBundledTypeScript(
     "../src/bookingCurveRawSourceContract.ts",
@@ -1513,7 +1519,194 @@ assert.match(fixtureEntry, /fixtureMode === "history"/u);
 assert.match(fixtureEntry, /rankFixtureMode/u);
 assert.doesNotMatch(fixtureEntry, /rankOrder|rank-order|adjustment-response/u);
 
+await verifyReferenceRuntimeStoredRefresh();
+
 console.log("Next Analyze booking curve reference checks passed");
+
+async function verifyReferenceRuntimeStoredRefresh() {
+    const runtimeBundle = await build({
+        bundle: true,
+        format: "iife",
+        globalName: "ReferenceRuntimeFixture",
+        platform: "browser",
+        stdin: {
+            contents: 'export * from "./src/next/analyze/bookingCurveReferenceRuntime.ts";',
+            loader: "ts",
+            resolveDir: projectRoot
+        },
+        target: "chrome120",
+        write: false
+    });
+    const browser = await launchReferenceRuntimeBrowser();
+    try {
+        const page = await browser.newPage();
+        await page.route("http://reference-runtime.test/", (route) => route.fulfill({
+            body: `<!doctype html><html><head><meta charset="utf-8"></head><body><header><button>施設A（mock）</button></header>
+<main><div id="chart"><div data-testid="booking-curve-main-chart-header">main</div><div data-testid="booking-curve-sub-chart-header">sub</div></div></main></body></html>`,
+            contentType: "text/html; charset=utf-8"
+        }));
+        await page.goto("http://reference-runtime.test/");
+        await page.addScriptTag({ content: runtimeBundle.outputFiles[0].text });
+        const result = await page.evaluate(async () => {
+            const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+            const stateAttribute = () => globalThis.document.documentElement
+                .getAttribute("data-ra-next-booking-curve-state");
+            const chart = globalThis.document.querySelector("#chart");
+            const loads = [];
+            let storedListener = null;
+            let pendingLoad = null;
+            let nextLoad = null;
+            const deferred = () => {
+                let resolve;
+                const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
+                return { promise, resolve };
+            };
+            const dataSource = {
+                cancel() {},
+                load(stayDate, asOfDate, scopeKey) {
+                    loads.push(`${stayDate}|${asOfDate}|${scopeKey}`);
+                    // The real data source shares one in-flight promise per load key.
+                    if (pendingLoad !== null) {
+                        return pendingLoad.promise;
+                    }
+                    pendingLoad = nextLoad ?? deferred();
+                    nextLoad = null;
+                    const current = pendingLoad;
+                    void current.promise.then(() => {
+                        if (pendingLoad === current) {
+                            pendingLoad = null;
+                        }
+                    });
+                    return current.promise;
+                },
+                reset() {},
+                stop() {},
+                subscribe(listener) {
+                    storedListener = listener;
+                    return () => { storedListener = null; };
+                }
+            };
+            const rankStatusDataSource = {
+                cancel() {},
+                load() { return new Promise(() => undefined); },
+                reset() {},
+                stop() {}
+            };
+            const handle = globalThis.ReferenceRuntimeFixture.startBookingCurveReferenceRuntime(
+                globalThis.document,
+                globalThis.window,
+                {
+                    dataSource,
+                    rankStatusDataSource,
+                    resolveAsOfDate: () => "20260723",
+                    resolveStayDate: () => "20260812"
+                }
+            );
+            await wait(30);
+            const initialLoads = loads.length;
+            const initialState = stateAttribute();
+            // A stored-source event arrives while the first load is still in flight.
+            storedListener?.("hotel");
+            await wait(1_700);
+            const overlappingLoads = loads.length;
+            pendingLoad?.resolve({ status: "error", contextKey: "20260812|20260723", reason: "read-failed" });
+            await wait(30);
+            const afterNonReady = stateAttribute();
+
+            // Hidden surface: a pending refresh timer is dropped and new events do not refresh.
+            storedListener?.("hotel");
+            await wait(100);
+            chart.hidden = true;
+            await wait(60);
+            const hiddenState = stateAttribute();
+            const loadsWhenHidden = loads.length;
+            storedListener?.("hotel");
+            await wait(1_700);
+            const loadsAfterHiddenEvents = loads.length;
+
+            // Document hidden also stops refreshes.
+            chart.hidden = false;
+            await wait(60);
+            const loadsAfterShown = loads.length;
+            pendingLoad?.resolve({ status: "error", contextKey: "20260812|20260723", reason: "read-failed" });
+            await wait(30);
+            Object.defineProperty(globalThis.document, "visibilityState", {
+                configurable: true,
+                get: () => "hidden"
+            });
+            globalThis.document.dispatchEvent(new Event("visibilitychange"));
+            await wait(60);
+            const loadsWhenDocumentHidden = loads.length;
+            storedListener?.("hotel");
+            await wait(1_700);
+            const loadsAfterDocumentHiddenEvents = loads.length;
+            handle.stop();
+            return {
+                afterNonReady,
+                hiddenState,
+                initialLoads,
+                initialState,
+                loadsAfterDocumentHiddenEvents,
+                loadsAfterHiddenEvents,
+                loadsAfterShown,
+                loadsWhenDocumentHidden,
+                loadsWhenHidden,
+                overlappingLoads
+            };
+        });
+        assert.equal(result.initialLoads, 1);
+        assert.equal(result.initialState, "loading");
+        assert.equal(result.overlappingLoads, 2, "the overlapping refresh shares the in-flight load");
+        assert.equal(
+            result.afterNonReady,
+            "error",
+            "a non-ready result of an overlapping refresh must leave the loading state"
+        );
+        assert.equal(result.hiddenState, "waiting-native-booking-tab");
+        assert.equal(
+            result.loadsAfterHiddenEvents,
+            result.loadsWhenHidden,
+            "a hidden reference must neither run a pending refresh nor schedule a new one"
+        );
+        assert.equal(
+            result.loadsAfterShown,
+            result.loadsWhenHidden + 1,
+            "showing the surface again resumes through the normal load path"
+        );
+        assert.equal(
+            result.loadsAfterDocumentHiddenEvents,
+            result.loadsWhenDocumentHidden,
+            "a hidden document must not refresh stored sources"
+        );
+        await page.close();
+    } finally {
+        await browser.close();
+    }
+}
+
+async function launchReferenceRuntimeBrowser() {
+    const executablePaths = [
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+        chromium.executablePath(),
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/opt/google/chrome/chrome"
+    ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
+    assert.notEqual(
+        executablePaths.length,
+        0,
+        "no Chromium or Chrome executable found for booking curve reference runtime fixture"
+    );
+    return chromium.launch({
+        args: ["--no-sandbox"],
+        executablePath: executablePaths[0],
+        headless: true
+    });
+}
 
 function createRecord({ asOfDate = "20260723", points, scope, stayDate }) {
     const roomGroupId = scope.roomGroupId;

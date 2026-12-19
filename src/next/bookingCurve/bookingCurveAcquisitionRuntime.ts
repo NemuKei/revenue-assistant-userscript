@@ -23,10 +23,11 @@ import {
     createNextBookingCurveScopes,
     type NextBookingCurveAcquisitionContext
 } from "./bookingCurveAcquisitionModel";
-import type {
-    NextBookingCurveAcquisitionCoordinator,
-    NextBookingCurveAcquisitionState,
-    NextBookingCurveAcquisitionStopReason
+import {
+    isNextBookingCurveAcquisitionBlockingStopReason,
+    type NextBookingCurveAcquisitionCoordinator,
+    type NextBookingCurveAcquisitionState,
+    type NextBookingCurveAcquisitionStopReason
 } from "./bookingCurveAcquisitionCoordinator";
 
 export const NEXT_BOOKING_CURVE_ACQUISITION_ROOT_ATTRIBUTE =
@@ -161,6 +162,13 @@ export function startBookingCurveAcquisitionRuntime(
             activeLoadController = null;
             generation += 1;
             setRuntimeState("foreground-only");
+            return;
+        }
+        if (isNextBookingCurveAcquisitionBlockingStopReason(state.stopReason)) {
+            // 401 / 403 / 429 block acquisition until reload, so skip the context reads too.
+            activeLoadController = null;
+            generation += 1;
+            render();
             return;
         }
         const controller = new AbortController();

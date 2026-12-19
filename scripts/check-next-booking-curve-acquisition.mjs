@@ -2395,6 +2395,7 @@ partialErrorCoordinator.stop();
 
 const rateLimitedStates = [];
 const rateLimitedPerformanceEvents = [];
+let rateLimitedReadCount = 0;
 const rateLimitedCoordinator = createCoordinator({
     performanceRecorder: {
         ...performanceRecorder,
@@ -2412,6 +2413,7 @@ const rateLimitedCoordinator = createCoordinator({
     },
     transport: {
         async read() {
+            rateLimitedReadCount += 1;
             throw new transportModule.NextReadHttpError("booking-curve", 429);
         }
     },
@@ -2444,7 +2446,150 @@ assert.equal(
     false,
     "HTTP-stopped background work must not be reported as settled"
 );
+await verifyStickyHttpStop();
 rateLimitedCoordinator.stop();
+await verifyConsecutiveErrorStopIsNotRetriedForSameContext();
+
+async function verifyStickyHttpStop() {
+    assert.equal(rateLimitedReadCount, 1);
+    const stoppedStateIndex = rateLimitedStates.length;
+    const otherContext = { ...oneScopeContext, asOfDate: "20260724", facilityId: "yad:other" };
+    const signal = new AbortController().signal;
+    for (const nextContext of [oneScopeContext, otherContext]) {
+        rateLimitedCoordinator.suspend("document-hidden");
+        rateLimitedCoordinator.suspend("facility-context-changed");
+        const current = await rateLimitedCoordinator.ensureCurrent({
+            context: nextContext,
+            repairInternalGaps: true,
+            signal,
+            stayDate: "20260723"
+        });
+        assert.equal(current.outcome, "aborted", "a blocked current read must report that no request started");
+        assert.equal(current.dueTaskCount, 0);
+        const reference = await rateLimitedCoordinator.startReference({
+            context: nextContext,
+            scopeKey: "hotel",
+            targetStayDate: "20260723"
+        });
+        assert.equal(reference.outcome, "aborted");
+        await rateLimitedCoordinator.ensureVisibleHotelCurrent({ context: nextContext, signal });
+        await rateLimitedCoordinator.startBackground(nextContext);
+        assert.equal(
+            await rateLimitedCoordinator.prioritizeVisibleCurrent({
+                scopeKey: "hotel",
+                stayDates: nextContext.visibleStayDates
+            }),
+            null
+        );
+        await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    assert.equal(
+        rateLimitedReadCount,
+        1,
+        "429 must block every later current, reference, background and prioritized request until reload"
+    );
+    assert.equal(rateLimitedStates.at(-1).status, "stopped");
+    assert.equal(
+        rateLimitedStates.at(-1).stopReason,
+        "http-429",
+        "later hidden / route / context suspends must keep showing the blocking HTTP stop"
+    );
+    assert.equal(rateLimitedStates.at(-1).requestCount, 1);
+    assert.equal(
+        rateLimitedStates.slice(stoppedStateIndex).some((state) => (
+            state.status !== "stopped" || state.stopReason !== "http-429"
+        )),
+        false,
+        "a blocked coordinator must never publish a revived run"
+    );
+    const readOnlyCoordinator = createCoordinator({
+        store: {
+            async addAndPrune() {
+                throw new Error("must not store after 401");
+            },
+            async readLatestBySourceKeys() {
+                return [];
+            }
+        },
+        transport: {
+            async read() {
+                throw new Error("must not request after an external 401 stop");
+            }
+        },
+        windowHost: fakeWindow
+    });
+    readOnlyCoordinator.suspend("http-401");
+    readOnlyCoordinator.suspend("document-hidden");
+    const readOnlyStates = [];
+    readOnlyCoordinator.subscribe((state) => {
+        readOnlyStates.push({ ...state });
+    });
+    await readOnlyCoordinator.ensureCurrent({ context: oneScopeContext, signal, stayDate: "20260723" });
+    await readOnlyCoordinator.startReference({
+        context: oneScopeContext,
+        scopeKey: "hotel",
+        targetStayDate: "20260723"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(readOnlyStates.at(-1).stopReason, "http-401", "an external 401 stop must also be sticky");
+    readOnlyCoordinator.stop();
+}
+
+async function verifyConsecutiveErrorStopIsNotRetriedForSameContext() {
+    const states = [];
+    const requests = [];
+    const failingCoordinator = createCoordinator({
+        legacySeedReader: { async readLatest() { return []; } },
+        store: {
+            async addAndPrune() {
+                throw new Error("must not store failed reads");
+            },
+            async readLatestBySourceKeys() {
+                return [];
+            }
+        },
+        transport: {
+            async read(request) {
+                requests.push(request);
+                throw new Error("booking-curve-fixture-error");
+            }
+        },
+        windowHost: fakeWindow
+    });
+    failingCoordinator.subscribe((state) => {
+        states.push({ ...state });
+    });
+    await failingCoordinator.startBackground(context);
+    for (let attempt = 0; attempt < 40 && states.at(-1)?.status !== "stopped"; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(states.at(-1).stopReason, "consecutive-errors");
+    const stoppedRequestCount = requests.length;
+    failingCoordinator.suspend("document-hidden");
+    await failingCoordinator.startBackground(context);
+    await failingCoordinator.ensureCurrent({
+        context,
+        signal: new AbortController().signal,
+        stayDate: context.visibleStayDates[0]
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(
+        requests.length,
+        stoppedRequestCount,
+        "the same context must not be retried after a consecutive-error stop"
+    );
+    assert.equal(states.at(-1).stopReason, "consecutive-errors");
+    await failingCoordinator.ensureCurrent({
+        context: { ...context, asOfDate: "20260724" },
+        signal: new AbortController().signal,
+        stayDate: context.visibleStayDates[0]
+    });
+    assert.ok(
+        requests.length > stoppedRequestCount,
+        "a different context may still request after a consecutive-error stop"
+    );
+    failingCoordinator.stop();
+}
 
 await verifyPrioritizedVisibleCurrent();
 await verifyContextAndStorageGuards();
@@ -2760,9 +2905,11 @@ async function verifyAcquisitionRuntime(browser) {
             const calls = { background: 0, clear: 0, facilityReads: 0, visibleHotel: 0 };
             let visibleHotelOutcome = "aborted";
             const listeners = new Set();
+            let blockingStopReason = null;
             const emitState = (status) => {
+                const stopReason = status === "stopped" ? blockingStopReason : null;
                 for (const listener of listeners) {
-                    listener({ errorCount: 0, mode: null, processedCount: 0, requestCount: 0, skippedCount: 0, status, stopReason: null, storedCount: 0, totalCount: 0 });
+                    listener({ errorCount: 0, mode: null, processedCount: 0, requestCount: 0, skippedCount: 0, status, stopReason, storedCount: 0, totalCount: 0 });
                 }
             };
             const handle = globalThis.AcquisitionRuntimeFixture.startBookingCurveAcquisitionRuntime(
@@ -2815,8 +2962,26 @@ async function verifyAcquisitionRuntime(browser) {
                 ...calls,
                 state: globalThis.document.documentElement.getAttribute("data-ra-next-booking-curve-acquisition-state")
             };
+            globalThis.document.querySelector("header button").firstChild.data = "施設A（mock）";
+            await wait(60);
+            const beforeBlockingStop = { ...calls };
+            blockingStopReason = "http-429";
+            emitState("stopped");
+            renderMonths("11", "12");
+            await wait(60);
+            const afterBlockingStop = {
+                ...calls,
+                text: globalThis.document.querySelector("[data-ra-next-booking-curve-acquisition-root]")?.textContent ?? ""
+            };
             handle.stop();
-            return { afterFacilityText, afterReadyNavigation, afterStoppedNavigation, initial };
+            return {
+                afterBlockingStop,
+                afterFacilityText,
+                afterReadyNavigation,
+                afterStoppedNavigation,
+                beforeBlockingStop,
+                initial
+            };
         });
         assert.equal(result.initial.background, 1);
         assert.equal(result.afterStoppedNavigation.visibleHotel, 1);
@@ -2833,6 +2998,20 @@ async function verifyAcquisitionRuntime(browser) {
         );
         assert.ok(result.afterFacilityText.clear > result.afterReadyNavigation.clear);
         assert.equal(result.afterFacilityText.background, 2, "a mismatched facility must not start acquisition");
+        assert.deepEqual(
+            {
+                background: result.afterBlockingStop.background,
+                facilityReads: result.afterBlockingStop.facilityReads,
+                visibleHotel: result.afterBlockingStop.visibleHotel
+            },
+            {
+                background: result.beforeBlockingStop.background,
+                facilityReads: result.beforeBlockingStop.facilityReads,
+                visibleHotel: result.beforeBlockingStop.visibleHotel
+            },
+            "a 429 stop must block later context reads and acquisition until reload"
+        );
+        assert.match(result.afterBlockingStop.text, /停止 アクセス頻度制限/u);
     } finally {
         await page.close();
     }
