@@ -512,12 +512,71 @@ assert.deepEqual(captureParser.parseRankLearningCapture({
     reason: "event-out-of-range",
     status: "rejected"
 });
+const afterAsOfCapture = captureParser.parseRankLearningCapture({
+    suggest_statuses: [
+        ...firstCapturePayload.suggest_statuses,
+        rankStatusEvent({
+            accepted_at: "2026-08-13T01:00:00+09:00",
+            after_price_rank_name: "1",
+            before_price_rank_name: "3",
+            date: "20260821",
+            rm_room_group_id: "room-b"
+        })
+    ]
+}, captureContext);
+assert.equal(
+    afterAsOfCapture.status,
+    "ready",
+    "a change reflected after the batch as-of date must not discard the rest of the visible range"
+);
+assert.deepEqual(
+    afterAsOfCapture.events.map((record) => record.recordKey),
+    parsedCapture.events.map((record) => record.recordKey),
+    "only events reflected on or before the as-of date may be stored"
+);
+assert.equal(
+    afterAsOfCapture.events.every((record) => record.reflectedDate <= captureContext.asOfDate),
+    true
+);
+assert.equal(afterAsOfCapture.coverage.asOfDate, captureContext.asOfDate);
+assert.equal(afterAsOfCapture.coverage.validEventCount, 2);
+assert.equal(afterAsOfCapture.coverage.invalidEventCount, 0);
+assert.equal(
+    afterAsOfCapture.coverage.recordKey,
+    parsedCapture.coverage.recordKey,
+    "a skipped post-as-of event must not create a coverage observation beyond the as-of date"
+);
+const laterAsOfCapture = captureParser.parseRankLearningCapture({
+    suggest_statuses: [rankStatusEvent({
+        accepted_at: "2026-08-13T01:00:00+09:00",
+        after_price_rank_name: "1",
+        before_price_rank_name: "3",
+        date: "20260821",
+        rm_room_group_id: "room-b"
+    })]
+}, { ...captureContext, asOfDate: "20260813", capturedAt: "2026-08-13T03:00:00.000Z" });
+assert.equal(laterAsOfCapture.status, "ready");
+assert.equal(
+    laterAsOfCapture.events.length,
+    1,
+    "the skipped change must be stored once a later as-of date covers it"
+);
+assert.deepEqual(captureParser.summarizeRankLearningCapture({
+    suggest_statuses: [
+        rankStatusEvent(),
+        rankStatusEvent({ accepted_at: "2026-08-13T01:00:00+09:00", rm_room_group_id: "room-b" })
+    ]
+}, {
+    asOfDate: captureContext.asOfDate,
+    sourceRangeFrom: captureContext.sourceRangeFrom,
+    sourceRangeTo: captureContext.sourceRangeTo
+}).invalidEventCount, 1, "the count-only probe must keep counting post-as-of events as invalid");
 assert.deepEqual(captureParser.parseRankLearningCapture({
-    suggest_statuses: [rankStatusEvent({ accepted_at: "2026-08-13T01:00:00+09:00" })]
-}, captureContext), {
+    suggest_statuses: [rankStatusEvent({ accepted_at: "2026-08-21T01:00:00+09:00" })]
+}, { ...captureContext, asOfDate: "20260825" }), {
     reason: "invalid-event",
     status: "rejected"
-});
+}, "an event reflected after its stay date must still reject the batch");
 assert.deepEqual(captureParser.parseRankLearningCapture({
     suggest_statuses: Array.from(
         { length: captureStore.RANK_LEARNING_EVENT_RETENTION_READ_LIMIT - 4_096 },

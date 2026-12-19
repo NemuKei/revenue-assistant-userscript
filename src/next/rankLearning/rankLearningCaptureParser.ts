@@ -67,6 +67,7 @@ export interface RankLearningCountOnlySummary {
 type ParsedEvent =
     | { status: "ready"; record: RankLearningEventRecord }
     | { status: "ignored" }
+    | { status: "after-as-of" }
     | { status: "rejected"; reason: "event-out-of-range" | "invalid-event" };
 
 export function parseRankLearningCapture(
@@ -86,7 +87,11 @@ export function parseRankLearningCapture(
         if (parsed.status === "rejected") {
             return parsed;
         }
-        if (parsed.status === "ignored") {
+        if (parsed.status === "ignored" || parsed.status === "after-as-of") {
+            // A change reflected after the batch as-of date is outside this coverage's
+            // as-of horizon. Skipping it keeps the coverage bounded by asOfDate; a later
+            // capture whose as-of reaches that date stores it, so one post-batch change
+            // must not discard the rest of the visible range.
             continue;
         }
         events.push(parsed.record);
@@ -141,7 +146,7 @@ export function summarizeRankLearningCapture(
             ignoredEventCount += 1;
             continue;
         }
-        if (parsed.status === "rejected") {
+        if (parsed.status === "rejected" || parsed.status === "after-as-of") {
             invalidEventCount += 1;
             continue;
         }
@@ -353,12 +358,14 @@ function parseEvent(
         : getDaysBetweenDateKeys(stayDate, reflectedDate);
     if (
         reflectedDate === null
-        || reflectedDate > context.asOfDate
         || daysBeforeStay === null
         || daysBeforeStay < 0
         || daysBeforeStay > RANK_LEARNING_MAX_DAYS_BEFORE_STAY
     ) {
         return { status: "rejected", reason: "invalid-event" };
+    }
+    if (reflectedDate > context.asOfDate) {
+        return { status: "after-as-of" };
     }
     const recordWithoutKey = {
         afterRankName,
