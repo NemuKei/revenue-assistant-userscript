@@ -532,7 +532,7 @@ export function startSalesSettingClassicRuntime(
             rankState: rankState(),
             scopes: activeScopes,
             stayDate: activeStayDate,
-            todayDate: getLocalTodayDate()
+            todayDate: getJstTodayDate()
         });
         renderSalesSettingClassic(root, { status: "ready", viewModel: model }, nativeCards, {
             changedScopeKeys,
@@ -1316,13 +1316,20 @@ function normalizeRoomLabel(value: string): string {
     return value.replace(/\s+/gu, " ").trim();
 }
 
-function getLocalTodayDate(): string {
-    const date = new Date();
-    return [
-        String(date.getFullYear()).padStart(4, "0"),
-        String(date.getMonth() + 1).padStart(2, "0"),
-        String(date.getDate()).padStart(2, "0")
-    ].join("");
+const JST_TODAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: "Asia/Tokyo",
+    year: "numeric"
+});
+
+// Rank change reflected dates are JST, so "today" must be JST regardless of the browser time zone.
+function getJstTodayDate(): string {
+    const parts = JST_TODAY_FORMATTER.formatToParts(new Date());
+    const readPart = (type: Intl.DateTimeFormatPartTypes): string => (
+        parts.find((part) => part.type === type)?.value ?? ""
+    );
+    return `${readPart("year")}${readPart("month")}${readPart("day")}`;
 }
 
 function isVisiblyRendered(element: HTMLElement): boolean {
