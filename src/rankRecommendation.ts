@@ -5,10 +5,7 @@ import type {
     RankRecommendationRankOrderSource
 } from "./rankOrder";
 
-export { resolveRankRecommendationRankChangeDirection } from "./rankOrder";
 export type {
-    RankRecommendationRankChangeDirection,
-    RankRecommendationRankChangeDirectionResolution,
     RankRecommendationRankOrderEntry,
     RankRecommendationRankOrderResolution,
     RankRecommendationRankOrderSource

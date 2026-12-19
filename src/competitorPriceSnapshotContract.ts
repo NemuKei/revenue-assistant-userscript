@@ -76,11 +76,6 @@ export interface PersistCompetitorPriceSnapshotResult {
     reason?: "indexeddb-unavailable" | "no-competitors";
 }
 
-export interface CompetitorPriceSnapshotPair {
-    latestRecord: CompetitorPriceSnapshotRecord | null;
-    previousRecord: CompetitorPriceSnapshotRecord | null;
-}
-
 export interface CompetitorPriceSnapshotSeries {
     records: CompetitorPriceSnapshotRecord[];
     latestRecord: CompetitorPriceSnapshotRecord | null;

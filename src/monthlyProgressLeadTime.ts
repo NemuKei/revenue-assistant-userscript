@@ -53,24 +53,6 @@ export function buildMonthlyProgressLeadTimeSeries(
     };
 }
 
-export function summarizeMonthlyProgressLeadTimeSeries(series: MonthlyProgressLeadTimeSeries): {
-    pointCount: number;
-    nonNullThisYearCount: number;
-    nonNullLastYearCount: number;
-    actThisYearValue: number | null;
-    actLastYearValue: number | null;
-} {
-    const actPoint = series.points.find((point) => point.tick === "ACT") ?? null;
-
-    return {
-        pointCount: series.points.length,
-        nonNullThisYearCount: series.points.filter((point) => point.thisYearValue !== null).length,
-        nonNullLastYearCount: series.points.filter((point) => point.lastYearValue !== null).length,
-        actThisYearValue: actPoint?.thisYearValue ?? null,
-        actLastYearValue: actPoint?.lastYearValue ?? null
-    };
-}
-
 function buildBucketedLeadTimePoint(
     sourcePoints: MonthlyBookingCurveSnapshotPoint[],
     anchorDateKey: string,

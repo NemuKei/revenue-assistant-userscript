@@ -195,16 +195,6 @@ export function createCompetitorHistoryWriter(
     };
 }
 
-export function selectSameDayUnspecifiedRecord(
-    values: readonly unknown[],
-    facilityId: string,
-    stayDate: string,
-    observationDate: string
-): CompetitorPriceSnapshotRecord | null {
-    return selectSameDayCoverageRecords(values, facilityId, stayDate, observationDate)
-        .find((record) => getRoomTypeScope(record) === null) ?? null;
-}
-
 export function selectSameDayCoverageRecords(
     values: readonly unknown[],
     facilityId: string,

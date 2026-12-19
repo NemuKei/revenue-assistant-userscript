@@ -5,8 +5,6 @@ import type {
 import {
     BOOKING_CURVE_REFERENCE_COMPONENT_ATTRIBUTE,
     BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE,
-    BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE,
-    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
     createEmbeddedBookingCurveReference,
     getBookingCurveReferenceStyles
 } from "./bookingCurveReferenceView";
@@ -692,8 +690,3 @@ function getSalesSettingClassicStyles(): string {
 }
 `;
 }
-
-export const SALES_SETTING_CLASSIC_CURVE_CONTROL_ATTRIBUTES = {
-    segment: BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE,
-    visibility: BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE
-} as const;

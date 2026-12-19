@@ -115,8 +115,6 @@ export function parseRankLearningCapture(
     return { status: "ready", coverage, events };
 }
 
-export const parseRankLearningResponse = parseRankLearningCapture;
-
 export function summarizeRankLearningCapture(
     payload: unknown,
     context: RankLearningCountOnlyContext

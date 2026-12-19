@@ -17,10 +17,7 @@ export type PriceTrendComparisonFilters = PriceConditionFilters;
 
 export type PriceTrendComparisonFilterOption = PriceConditionFilterOption;
 
-export {
-    formatPriceConditionMealType as formatPriceTrendComparisonMealType,
-    formatPriceConditionRoomType as formatPriceTrendComparisonRoomType
-};
+export { formatPriceConditionMealType as formatPriceTrendComparisonMealType };
 
 export interface PriceTrendComparisonFacility {
     color: string;

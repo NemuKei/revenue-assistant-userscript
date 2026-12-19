@@ -177,7 +177,7 @@ export function createPriceTrendCaptureWriter(
                 return Promise.resolve({
                     status: "skipped",
                     reason: "already-stored",
-                    hasPriceData: sameDayRecords.some(hasComparablePriceData),
+                    hasPriceData: sameDayRecords.some(hasPriceData),
                     records: sameDayRecords,
                     requestedCount: 0
                 });
@@ -290,7 +290,7 @@ async function capturePriceTrendBatch(options: {
                 options.stayDate,
                 options.observationDate,
                 options.roomType
-            ).some(hasComparablePriceData),
+            ).some(hasPriceData),
             records: selectSameDayRecords(
                 knownRecords,
                 options.facilityId,
@@ -890,10 +890,6 @@ function hasPriceData(record: NextPriceTrendRecord): boolean {
     return record.payload.yads.some((yad) => (
         yad.points.some((point) => point.priceIncludingTax !== null)
     ));
-}
-
-function hasComparablePriceData(record: NextPriceTrendRecord): boolean {
-    return hasPriceData(record);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

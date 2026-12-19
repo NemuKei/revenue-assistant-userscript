@@ -51,10 +51,6 @@ const referenceCurveRequestScheduler = createIntervalRequestScheduler({
     intervalMs: DEFAULT_REFERENCE_CURVE_REQUEST_INTERVAL_MS
 });
 
-export function setReferenceCurveRequestConcurrency(concurrency: number): void {
-    referenceCurveRequestScheduler.setConcurrency(concurrency);
-}
-
 export function buildReferenceCurveCacheKey(parts: ReferenceCurveCacheKeyParts): string {
     return [
         `facility:${parts.facilityId}`,

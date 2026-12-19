@@ -434,10 +434,6 @@ export function cleanupMonthlyProgressPage(): void {
     cleanupMonthlyProgressPreview();
 }
 
-export function getMonthlyProgressFeatureStorageKey(): string {
-    return MONTHLY_PROGRESS_FEATURE_STORAGE_KEY;
-}
-
 function ensureMonthlyProgressObserver(): void {
     if (monthlyProgressObserver !== null) {
         return;

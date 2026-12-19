@@ -8,7 +8,6 @@ import {
     type CompetitorPriceRequestContextBase,
     type CompetitorPriceSnapshotCompetitor,
     type CompetitorPriceSnapshotHotel,
-    type CompetitorPriceSnapshotPair,
     type CompetitorPriceSnapshotPayload,
     type CompetitorPriceSnapshotPlan,
     type CompetitorPriceSnapshotRecord,
@@ -30,7 +29,6 @@ export type {
     CompetitorPriceRequestContextBase,
     CompetitorPriceSnapshotCompetitor,
     CompetitorPriceSnapshotHotel,
-    CompetitorPriceSnapshotPair,
     CompetitorPriceSnapshotPayload,
     CompetitorPriceSnapshotPlan,
     CompetitorPriceSnapshotRecord,
@@ -127,17 +125,6 @@ export async function readLatestCompetitorPriceSnapshot(
         const snapshots = await getSnapshotRecordsByFacilityAndCondition(index, facilityId, conditionSignature);
         return selectLatestCompetitorPriceSnapshotRecord(snapshots);
     });
-}
-
-export async function readLatestCompetitorPriceSnapshotPairForStayDate(
-    facilityId: string,
-    stayDate: string
-): Promise<CompetitorPriceSnapshotPair> {
-    const series = await readCompetitorPriceSnapshotSeriesForStayDate(facilityId, stayDate);
-    return {
-        latestRecord: series.latestRecord,
-        previousRecord: series.previousRecord
-    };
 }
 
 export async function readCompetitorPriceSnapshotSeriesForStayDate(
