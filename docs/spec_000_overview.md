@@ -152,8 +152,8 @@ React + Vite + UI ライブラリへの完全移行は、Revenue Assistant 本�
 - booking curve core logic の入出力、算出規則、予測モデル候補、予測評価候補は `docs/spec_002_curve_core.md` を正本とする。
 - トップ decision workspace、推奨ランク方向、user decision、candidate lifecycle、rank response、future bulk apply は `docs/spec_003_rank_recommendation_signal.md` を正本とする。
 - Next公開artifact、GitHub Pages配置、version、自動更新、Classic保全、rollbackは `docs/spec_004_next_distribution.md` を正本とする。
-- `tasks_backlog` に task を追加しただけでは `spec` を確定しない。
-- `spec-impact: yes | unknown` の task は、実装開始前に `spec` 更新要否を再判定する。
+- [現行仕様/課題](https://github.com/NemuKei/revenue-assistant-userscript/issues/29) に task を追加しただけでは `spec` を確定しない。
+- `spec` への影響が有る、または不明な task は、実装開始前に `spec` 更新要否を再判定する。
 - 外部から見える挙動、入出力契約、受け入れ条件、非機能要件に影響する場合は、実装前を主 checkpoint として `spec` を更新する。
 - 新しい `spec_*.md` は、独立した外部契約、受け入れ条件、更新単位のいずれかがある場合だけ作る。
 
@@ -179,9 +179,9 @@ RAU の上位前提、Profile、非目的、安全境界、source-of-truth role 
 - 全面刷新より、Classicで実務に定着したUIを維持し、`booking curveを毎回全件取得すること`、`再描画で表示が重複・消失・不整合になること`、`表形式の料金調整候補を入口にすること`の3点を優先して直す。これら以外は、標準UI干渉、意味の誤り、または判断時間悪化を確認した場合だけ局所変更する。
 - `request 数を増やして比較系列を豊かにすること` と `画面遷移、タブ切替、フォーカス復帰で安定して動くこと` が競合する場合は、後者を優先する。
 - `表示範囲外の取得や学習用coverageを早く増やすこと` と `Top / Analyzeで現在の判断に必要な情報がSLO（Service Level Objective、操作から判断可能になるまでの目標時間）内に揃うこと` が競合する場合は、後者を優先する。interactiveなcurrent表示、表示中summary、利用者が開いたroom / tabを先にし、prefetch、欠損補完、学習用backgroundはその待ち時間を悪化させない余力だけで進める。速い空表示で達成したことにせず、latencyと利用可能なsource coverage、partial / error / stopを分けて測る。
-- `Topのbackground coverageを早く完了すること` と `Analyzeで全体、各room current、利用者が開いたroomの根拠をテンポよく確認できること` が競合する場合は、Analyzeを優先する。Top backgroundの件数budgetとAnalyze foregroundを分け、AnalyzeはTopの800 / 200上限へ達しても`budget-reached`にしない。ここでいう上限なしは、現在のAnalyze表示と利用者が開いたroomに必要な有限のdue taskへ件数上限を置かない意味であり、未選択roomのreference prefetch、取得scope、50msの開始間隔、同時20件、dedupe、停止条件を無制限化する意味ではない。coldでも全体と各currentを数秒、選択room根拠を5秒程度で判断可能にすることを目標とし、数十秒の待機を通常UXとして許容しない。
+- `Topのbackground coverageを早く完了すること` と `Analyzeで全体、各room current、利用者が開いたroomの根拠をテンポよく確認できること` が競合する場合は、Analyzeを優先する。Top backgroundの件数budgetとAnalyze foregroundを分け、AnalyzeはTopの800 / 200上限へ達しても`budget-reached`にしない。ここでいう上限なしは、現在のAnalyze表示と利用者が開いたroomに必要な有限のdue taskへ件数上限を置かない意味であり、未選択roomのreference prefetch、取得scope、35msの開始間隔、同時20件、dedupe、停止条件を無制限化する意味ではない。coldでも全体と各currentを数秒、選択room根拠を5秒程度で判断可能にすることを目標とし、数十秒の待機を通常UXとして許容しない。
 - `request開始を一律に遅くすること` と `保存済みsourceを再利用して総request数を減らすこと` が競合する場合は、後者を優先する。取得対象、session上限、重複回避、401 / 403 / 429停止を維持したうえで、全件再取得を差分取得へ置き換え、開始間隔と同時数は既に実運用した範囲へ戻す。無制限化や取得範囲の拡張は行わない。
-- Nextの実行内容を変える作業は、利用者が未配信で止めると明示しない限り、実装、検証、commit / pushだけで区切らず、同じ作業内でNext公開版の配信、公開版照合、Tampermonkey更新、実画面確認まで進める。実行内容が変わらない文書・記録だけの更新とClassic再公開は含めない。配信中に検証失敗、安全境界の拡大、または依頼時の想定を超える外部影響が判明した場合は停止する。
+- Nextの実行内容を変える作業は、利用者が未配信で止めると明示しない限り、実装、検証、commit / pushだけで区切らず、同じ作業内でlocal gate、main同期後のmanual publication、公開artifact / Classic照合まで進める（`AGENTS.md`と同じ範囲）。Tampermonkey dashboardの更新操作は利用者の明示許可がある場合だけ行う。実行内容が変わらない文書・記録だけの更新とClassic再公開は含めない。配信中に検証失敗、安全境界の拡大、または依頼時の想定を超える外部影響が判明した場合は停止する。
 - `Analyze 画面へ最短で直置きすること` と `booking curve core logic を UI、API 取得、storage から分離して再利用可能にすること` が競合する場合は、first wave の進行を大きく遅らせない範囲で後者を優先する。
 - `予測モデルを早く表示すること` と `予測評価に使える入力、出力、diagnostics を先に固定すること` が競合する場合は、後者を優先する。
 - `rank変更後を部屋タイプごとに1件ずつ振り返ること` と `次の調整時に、どの部屋タイプを何段動かすと個人予約がどの程度変わりそうかを短時間で判断できること` が競合する場合は、後者を優先する。過去eventの個別表示は期待値の根拠を監査する詳細として残し、主導線にはしない。期待値を出す前に、週ブロックなど同じ判断で行った変更を独立事例へ水増しせず、3日後 / 7日後のexactな個人予約観測、再変更による打ち切り、比較可能な据え置き群、事例数と不確実性を確認する。

@@ -19,14 +19,14 @@
 - 次回調整のrank期待範囲へ向けたfirst sliceは、Top calendarが可視範囲へ既に行うrank status 1 GETのruntime validation済みresponseだけを再利用する。追加GETを開始せず、非PIIのrank change eventと取得range coverageをNext専用IndexedDB `revenue-assistant-next-rank-learning`へbounded保存する。facility最大4,096 event / 120 coverage、valid event batch最大512、施設Web Lock、deterministic key、constraint-backed `add`、atomic pruneを使う。raw response、room名、reflector名、価格・在庫、予約・顧客情報は保存しない。first sliceは期待値や成功率を表示せず、隣接1段変更の独立decision clusterとexact 3日 / 7日個人pickupをsynthetic dataで評価する。event 0件を`変更なし`へ推測しない。
 - Next のAnalyze entryは、可視な標準競合価格本文の末尾へClassic / Nextのbrowser-local履歴を統合表示する。facility labelが一致する未保存日の現在stay dateだけ、既存の競合一覧 / 競合価格GETを各最大1回使い、部屋 / 食事指定なし・1〜6名のsnapshotをJST日単位でNext専用IndexedDBへ最大1件保存する。週・月・周辺日程のbackground prefetch、raw response保存、Classic DB変更、Revenue Assistant write操作は行わない。
 - Next公開版`0.2.0.21`は、販売設定と標準booking curveのrank読取をpage-memoryで共有する`0.2.0.20`を維持しつつ、販売設定で部屋cardを開く際のnative DOM remountをroute離脱と誤認し、同一施設のrank sequencesを再取得する不具合を修正した。一時的なremountではpending read / snapshot / open scopeを保持し、実際の非表示ではcancel、route / stay date変更ではresetする。focused / full checks、実ブラウザfixture、main同期、manual publication、公開artifact / Classic baseline照合に加え、installed runtime `0.2.0.21`の通常Chrome受け入れを完了した。販売設定で2 roomを開き、標準booking curveへ移動してroom scopeを選び、販売設定へ戻る安定した監視区間では、Next由来のrank status / rank sequencesは各1 GET、Revenue Assistant request 30件はすべてGET、失敗0件で、Revenue Assistant writeは0だった。標準UI、root cleanup、consoleにも異常はなかった。Classic再公開は引き続き別gateとする。
-- 現在のNext公開版`0.2.0.45`は、Topの標準月送りで可視3か月が変わった場合も、保存済みの団体cueを先に返し、不足する可視hotel currentだけを有限foregroundで継続取得する。初回表示は従来のTop background内、月送り後はTop 800 / 200の残枠外で35ms / concurrency 20とし、次の月送りでは古いrangeを止めて最新rangeへ追従する。room group、reference、画面外日、半年prefetchは追加しない。90日価格推移の部屋タイプ / 食事filter、競合価格と価格推移Tooltipの共通正負色、Analyze販売設定のroom scope順ランク変更履歴、保存済み表示先行、停止guard、Revenue Assistant write 0を維持する。20 sample未満のSLOは引き続きprovisionalとする。
+- 現在の公開Nextのversionは[release.json](https://nemukei.github.io/revenue-assistant-userscript/next/release.json)を正とする。Next公開版`0.2.0.45`は、Topの標準月送りで可視3か月が変わった場合も、保存済みの団体cueを先に返し、不足する可視hotel currentだけを有限foregroundで継続取得する。初回表示は従来のTop background内、月送り後はTop 800 / 200の残枠外で35ms / concurrency 20とし、次の月送りでは古いrangeを止めて最新rangeへ追従する。room group、reference、画面外日、半年prefetchは追加しない。90日価格推移の部屋タイプ / 食事filter、競合価格と価格推移Tooltipの共通正負色、Analyze販売設定のroom scope順ランク変更履歴、保存済み表示先行、停止guard、Revenue Assistant write 0を維持する。20 sample未満のSLOは引き続きprovisionalとする。
 
 現在のNext導入リンク: [Revenue Assistant NextをTampermonkeyでインストール / 更新](https://nemukei.github.io/revenue-assistant-userscript/next/revenue-assistant-next.user.js)
 - `RAU-RR-66`のTop calendar live gateも完了した。通常Chromeの次月表示 / 今月復帰でrank status各1 GET、rank sequences 0、Revenue Assistant write 0を確認し、値を出さないreadonly probeでrank-learning DBのschema、件数、field allowlistを照合した。実分布は`RAU-RR-67`の停止条件に達していないため、上下判断UIはまだ実装しない。詳細なlive snapshotは[現行仕様/課題](https://github.com/NemuKei/revenue-assistant-userscript/issues/29)を正とする。
 
 ## 前提
 
-1. Node.js 22 LTS 以上
+1. Node.js `^22.13.0` または 24 以上（`package.json` の `engines`）
 2. Google Chrome
 3. Chrome 拡張の Tampermonkey
 4. `npm run chrome:debug` を使う場合は PowerShell 7 (`pwsh`)
@@ -208,13 +208,13 @@ fixture は raw response body、request body、HAR、Cookie、token、credential
 
 Chrome DevTools Protocol の `/json/version` と `/json/list` は応答するが、Playwright の `connectOverCDP` が websocket connected 後に timeout する場合があります。この場合、helper は対象 page の `webSocketDebuggerUrl` へ直接接続する fallback を使い、同じ selector 件数、console / page error 件数、監視対象 write API POST 件数を出力します。fallback でも各 CDP command は timeout するため、長時間止まらずに接続段階、navigation、selector 待ちのどこで失敗したかを確認できます。fallback を明示的に確認する場合は `--cdp-connection page` を付けます。既定の `--cdp-connection auto` は、まず Playwright の browser-level 接続を使い、失敗した場合だけ page websocket fallback へ切り替えます。page websocket fallback は、対象 URL が既に開いている場合は reload せず、現在の DOM を読みます。これは browser-level attach が失敗したときの代替証跡取得を目的にし、通常の reload smoke は browser-level path で確認するためです。
 
-UI component marker の構造だけを CI で確認する場合は、Revenue Assistant 認証、Tampermonkey、通常 Chrome profile、GitHub Pages 公開版 version を使いません。`npm run build:vite:fixture` で fixture bundle を生成し、`npm run check:fixture-markers` で React server render された fixture snapshot から RAU root、React marker、workspace rail、3つの作業状態、task list、選択 detail、OH / 個人 / 団体、判断根拠 host、review open CTA、pending decision、write result state を数えます。また初期 DOM に final write CTA がなく、自動送信 countdown と旧9列表 marker が残っていないことも確認します。この確認は実ログイン画面の smoke を置き換えません。実アカウントの表示、Tampermonkey installed version、監視対象 write API POST 0 件、console / page error 0 件は、必要に応じて CDP 接続付き通常 Chrome の `smoke:distribution` または一時注入確認で別に扱います。
+UI component marker の構造だけを CI で確認する場合は、Revenue Assistant 認証、Tampermonkey、通常 Chrome profile、GitHub Pages 公開版 version を使いません。`npm run check:fixture-markers` は fixture entry を自前で bundle し、React server render された fixture snapshot から RAU root、React marker、workspace rail、3つの作業状態、task list、選択 detail、OH / 個人 / 団体、判断根拠 host、review open CTA、pending decision、write result state を数えます。また初期 DOM に final write CTA がなく、自動送信 countdown と旧9列表 marker が残っていないことも確認します。この確認は実ログイン画面の smoke を置き換えません。実アカウントの表示、Tampermonkey installed version、監視対象 write API POST 0 件、console / page error 0 件は、必要に応じて CDP 接続付き通常 Chrome の `smoke:distribution` または一時注入確認で別に扱います。
 
 RAU userscript root count が `0` の場合は、次の順に確認します。まず Revenue Assistant がログイン済み画面かを `login form candidate` と `calendar candidate` で確認します。ログイン画面らしい selector がある場合は再ログインしてから smoke を再実行します。ログイン済み画面らしいのに RAU userscript root count が `0` の場合は、Tampermonkey dashboard で `Revenue Assistant Userscript` の installed version が GitHub Pages 公開版 version と一致しているか、対象 script が有効か、`https://ra.jalan.net/*` で発火する設定かを確認します。公開版 version の反映待ちが疑われる場合は少し待ってから再実行します。Tampermonkey 手動更新が必要な場合は、dashboard で対象 script を更新し、期待 version と一致した状態で `--version-policy fail` を付けて再確認します。
 
 `非表示中も取得` の hidden-tab 実測は、Chrome / CDP の環境によって `document.visibilityState` が常に `visible` と見える場合があります。その場合は hidden 判定そのものを合格条件にせず、`非表示中も取得` を ON にしたうえで、Revenue Assistant tab を開いたまま別タブを foreground にし、RAU warm cache request count、status detail の進行、worker 表示、監視対象 write API POST 0 件を証跡にします。OFF の確認では、同じ手順で `タブ非表示` 停止または request 進行なしを確認します。ログイン画面、HTTP 401、HTTP 403 は自動再ログインせず、`ログイン確認` または `権限確認` として止めます。raw trace、HAR、request body、response body、Cookie、token、credential、価格や在庫の非公開データは保存しません。
 
-version の扱いは `--version-policy warn | fail` で指定します。既定は `warn` です。local build は GitHub Pages 配布時の run number を含まないことがあるため、local version と published version の不一致は常に warning として出力します。配布版として完了扱いにする確認では、Tampermonkey dashboard で更新した後に `--version-policy fail` を付けます。この場合、published version が取得できない、または手入力した installed version と published version が一致しないと command は失敗します。意図的に installed version の不一致を許容する一時確認では、既定の `warn` のまま実行するか、`--allow-version-mismatch` を明示します。
+version の扱いは `--version-policy warn | fail` で指定します。既定は `warn` です。local build は GitHub Pages 配布時の run number を含まないことがあるため、local version と published version の不一致は常に warning として出力します。配布版として完了扱いにする確認では、Tampermonkey dashboard で更新した後に `--version-policy fail` を付けます。この場合、published version が取得できない、または手入力した installed version と published version が一致しないと command は失敗します。意図的に installed version の不一致を許容する一時確認では、既定の `warn` のまま実行します。
 
 価格推移の failure / skip fixture のように、graph panel と SVG が出ないこと自体を確認したい場合だけ、`--allow-empty-price-trends` を付けます。この option は `--mode price-trends` の tab、content、RAU overview の存在確認は維持し、panel と SVG の 0 件だけを許可します。通常の配布版 smoke ではこの option を使わず、価格推移 graph が描画されることを確認します。
 
@@ -273,11 +273,11 @@ Nextは`/monthly-progress/YYYY-MM`だけで起動し、既存top / analyzeの同
 Next公開 userscript URL:
 [https://nemukei.github.io/revenue-assistant-userscript/next/revenue-assistant-next.user.js](https://nemukei.github.io/revenue-assistant-userscript/next/revenue-assistant-next.user.js)
 
-現在の公開Nextはversion `0.2.0.43`、source `1ac3f8244a3632857ae9b45b77b75689ba7501b1`、manual workflow run `31874152258`です。userscriptは373,944 bytes、SHA-256 `66C244F8AF6AADD46B6D924A16A2E95F57AD5537E3AC77DC738805BCA9944243`、source mapは1,502,591 bytes、SHA-256 `2A6534FF92DD03080347AE29EDA17D953428E14083BE9EDD33DAB5C4601F963F`でrelease manifestと一致し、Classic userscript / source mapは固定baselineと同一byte列です。
+現在の公開Nextのversion、source commit、manual workflow run、userscript / source mapのbytesとSHA-256は[release.json](https://nemukei.github.io/revenue-assistant-userscript/next/release.json)を正とします。公開workflowは、Classic userscript / source mapが固定baselineと同一byte列であることも照合します。
 
 将来Classic release gateを再開する場合、production metadata付きbuildには `GITHUB_PAGES_BASE_URL` を使えますが、現verify-only workflowはbuildも配布も行いません。
 
-2026-07-22にfresh確認したClassic公開baselineは、source commit `659d998254c7527ecc40b45a3e22513f049168de`、GitHub Actions run 442、`@version 0.1.0.442`、662,626 bytes、SHA-256 `6C4635639376A6ECA2259FC9EA7916141CFE1A40BD3AE1364E49F577030802EB` です。metadataを含む正本は `.github/classic-publication-baseline.json` に置きます。
+Classic公開baselineは、source commit `659d998254c7527ecc40b45a3e22513f049168de`、GitHub Actions run 442、`@version 0.1.0.442`、662,626 bytes、SHA-256 `6C4635639376A6ECA2259FC9EA7916141CFE1A40BD3AE1364E49F577030802EB` です。metadataを含む正本は `.github/classic-publication-baseline.json` に置きます。
 
 localの `.github/workflows/publish-userscript.yml` は、`main` pushによるClassic自動公開を廃止し、manual dispatchによる公開baselineのread-only照合だけを行います。Pages / OIDCの書込権限、source build、artifact upload、deploy処理は持ちません。Classicを再公開または更新する機能は意図的に凍結しています。
 

@@ -342,7 +342,7 @@ BCL-tuned first wave の定義:
 - 同じ derived cache key の計算が進行中の場合、重複 request を発行せず、進行中の計算結果を共有する
 - 室タイプ別 reference curve は card が開かれた時点で取得・計算する。初期表示で全室タイプ分の履歴を一括取得しない
 - 室タイプ別 booking curve は、まず current の実系列を表示し、reference curve は IndexedDB raw source と derived cache を優先して非同期で補う。これにより、室タイプ card を開く操作が reference curve 用の複数 API request の完了待ちで止まらないようにする。
-- request 並列数は小さく制限する。初期値は 2 から 3 を候補とし、GUI 確認で体感遅延または API エラーが出る場合は下げる
+- request 並列数と開始間隔は、下記「負荷制限」の profile（Classic）と冒頭の Next request profile に従う
 
 ### Warm Cache Queue
 
