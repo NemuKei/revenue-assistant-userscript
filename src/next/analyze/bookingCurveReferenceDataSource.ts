@@ -31,11 +31,12 @@ import {
     buildNextBookingCurveCurrentTasks,
     buildNextBookingCurveReferenceTasks
 } from "../bookingCurve/bookingCurveAcquisitionModel";
-import type {
-    NextBookingCurveAcquisitionCoordinator,
-    NextBookingCurveAcquisitionDiagnostics,
-    NextBookingCurveCurrentPriority,
-    NextBookingCurveReferencePriority
+import {
+    getNextBookingCurveAcquisitionHttpStopReason,
+    type NextBookingCurveAcquisitionCoordinator,
+    type NextBookingCurveAcquisitionDiagnostics,
+    type NextBookingCurveCurrentPriority,
+    type NextBookingCurveReferencePriority
 } from "../bookingCurve/bookingCurveAcquisitionCoordinator";
 import {
     createBrowserNextReadTransport,
@@ -283,6 +284,7 @@ export function createBookingCurveReferenceDataSource(
                     context: acquisitionContext,
                     priority: referencePriority,
                     scopeKey,
+                    signal,
                     targetStayDate: compactStayDate
                 });
             }).catch(() => undefined);
@@ -321,6 +323,13 @@ async function loadBookingCurveReferenceData(options: {
     const contextKey = `${options.stayDate}|${options.asOfDate}`;
     try {
         const reusableContext = options.context?.contextKey === contextKey ? options.context : null;
+        if (
+            reusableContext === null
+            && (options.acquisition?.getBlockingStopReason() ?? null) !== null
+        ) {
+            // 401 / 403 / 429 block every Next read until reload, including these context reads.
+            return { status: "error", contextKey, reason: "read-failed" };
+        }
         const resolvedContext = reusableContext ?? await loadBookingCurveReferenceContext({
             asOfDate: options.asOfDate,
             signal: options.signal,
@@ -373,6 +382,10 @@ async function loadBookingCurveReferenceData(options: {
                 stayDate: options.stayDate,
                 waitForCompletion: options.waitForCurrent
             });
+            if (options.signal.aborted) {
+                // A closed tab or changed stay date must not start reference acquisition afterwards.
+                return { status: "error", contextKey, reason: "aborted" };
+            }
             const reference: NextBookingCurveAcquisitionDiagnostics =
                 options.referencePriority === null
                     ? { candidateTaskCount: 0, dueTaskCount: 0, outcome: "ready" }
@@ -380,6 +393,7 @@ async function loadBookingCurveReferenceData(options: {
                         context: acquisitionContext,
                         priority: options.referencePriority,
                         scopeKey: scope.key,
+                        signal: options.signal,
                         targetStayDate: options.stayDate
                     });
             if (isAcquisitionDiagnostics(current) && isAcquisitionDiagnostics(reference)) {
@@ -429,6 +443,11 @@ async function loadBookingCurveReferenceData(options: {
             stayDate: options.stayDate
         };
     } catch (error: unknown) {
+        const httpStopReason = getNextBookingCurveAcquisitionHttpStopReason(error);
+        if (httpStopReason !== null) {
+            // Record a context-read 401 / 403 / 429 so later Analyze and Top reads stay stopped.
+            options.acquisition?.suspend(httpStopReason);
+        }
         return {
             status: "error",
             contextKey,

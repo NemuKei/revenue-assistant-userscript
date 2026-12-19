@@ -24,6 +24,7 @@ import {
     type NextBookingCurveAcquisitionContext
 } from "./bookingCurveAcquisitionModel";
 import {
+    getNextBookingCurveAcquisitionHttpStopReason,
     isNextBookingCurveAcquisitionBlockingStopReason,
     type NextBookingCurveAcquisitionCoordinator,
     type NextBookingCurveAcquisitionState,
@@ -164,7 +165,10 @@ export function startBookingCurveAcquisitionRuntime(
             setRuntimeState("foreground-only");
             return;
         }
-        if (isNextBookingCurveAcquisitionBlockingStopReason(state.stopReason)) {
+        if (
+            options.coordinator.getBlockingStopReason() !== null
+            || isNextBookingCurveAcquisitionBlockingStopReason(state.stopReason)
+        ) {
             // 401 / 403 / 429 block acquisition until reload, so skip the context reads too.
             activeLoadController = null;
             generation += 1;
@@ -217,7 +221,14 @@ export function startBookingCurveAcquisitionRuntime(
                 }
             }
             await options.coordinator.startBackground(context);
-        }).catch(() => {
+        }).catch((error: unknown) => {
+            const httpStopReason = getNextBookingCurveAcquisitionHttpStopReason(error);
+            if (httpStopReason !== null) {
+                // A 401 / 403 / 429 on a context read blocks later context reads and acquisition.
+                options.calendarSummary?.clear();
+                options.coordinator.suspend(httpStopReason);
+                return;
+            }
             if (!controller.signal.aborted) {
                 options.calendarSummary?.clear();
                 setRuntimeState("context-error");

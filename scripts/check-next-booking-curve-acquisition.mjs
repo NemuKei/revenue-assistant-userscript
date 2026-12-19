@@ -2449,6 +2449,63 @@ assert.equal(
 await verifyStickyHttpStop();
 rateLimitedCoordinator.stop();
 await verifyConsecutiveErrorStopIsNotRetriedForSameContext();
+await verifyConsecutiveErrorsAreCountedPerContext();
+await verifyAbortedReferenceCallerDoesNotQueue();
+
+async function verifyAbortedReferenceCallerDoesNotQueue() {
+    const requests = [];
+    let releaseRead;
+    let holdRead = false;
+    const referenceCoordinator = createCoordinator({
+        legacySeedReader: { async readLatest() { return []; } },
+        now: () => new Date("2026-07-23T01:00:00.000Z"),
+        store: {
+            async addAndPrune(records) {
+                return { addedCount: records.length, deletedCount: 0 };
+            },
+            async readLatestBySourceKeys() {
+                if (holdRead) {
+                    holdRead = false;
+                    await new Promise((resolve) => { releaseRead = resolve; });
+                }
+                return [];
+            }
+        },
+        transport: {
+            async read(request) {
+                requests.push(request);
+                return { booking_curve: [], stay_date: request.stayDate };
+            }
+        },
+        windowHost: fakeWindow
+    });
+    const abortedBefore = new AbortController();
+    abortedBefore.abort();
+    const before = await referenceCoordinator.startReference({
+        context,
+        scopeKey: "hotel",
+        signal: abortedBefore.signal,
+        targetStayDate: "20260723"
+    });
+    assert.equal(before.outcome, "aborted");
+    const abortedDuring = new AbortController();
+    holdRead = true;
+    const during = referenceCoordinator.startReference({
+        context,
+        scopeKey: "hotel",
+        signal: abortedDuring.signal,
+        targetStayDate: "20260723"
+    });
+    for (let attempt = 0; attempt < 20 && releaseRead === undefined; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    abortedDuring.abort();
+    releaseRead();
+    assert.equal((await during).outcome, "aborted");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.deepEqual(requests, [], "an aborted reference caller must not queue any request");
+    referenceCoordinator.stop();
+}
 
 async function verifyStickyHttpStop() {
     assert.equal(rateLimitedReadCount, 1);
@@ -2589,6 +2646,83 @@ async function verifyConsecutiveErrorStopIsNotRetriedForSameContext() {
         "a different context may still request after a consecutive-error stop"
     );
     failingCoordinator.stop();
+}
+
+async function verifyConsecutiveErrorsAreCountedPerContext() {
+    const states = [];
+    const requests = [];
+    const contextB = { ...context, asOfDate: "20260724" };
+    const perContextCoordinator = createCoordinator({
+        legacySeedReader: { async readLatest() { return []; } },
+        now: () => new Date("2026-07-24T01:00:00.000Z"),
+        store: {
+            async addAndPrune(records) {
+                return { addedCount: records.length, deletedCount: 0 };
+            },
+            async readLatestBySourceKeys() {
+                return [];
+            }
+        },
+        transport: {
+            async read(request) {
+                requests.push(request);
+                const contextBRequestIndex = requests.length - stoppedRequestCountOfA;
+                if (stoppedRequestCountOfA === null || contextBRequestIndex === 1) {
+                    throw new Error("booking-curve-fixture-error");
+                }
+                return {
+                    booking_curve: [{
+                        all: { this_year_room_sum: 1 },
+                        date: "2026-07-24",
+                        group: { this_year_room_sum: 0 },
+                        transient: { this_year_room_sum: 1 }
+                    }],
+                    stay_date: request.stayDate
+                };
+            }
+        },
+        windowHost: fakeWindow
+    });
+    let stoppedRequestCountOfA = null;
+    perContextCoordinator.subscribe((state) => {
+        states.push({ ...state });
+    });
+    await perContextCoordinator.startBackground(context);
+    for (let attempt = 0; attempt < 40 && states.at(-1)?.status !== "stopped"; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(states.at(-1).stopReason, "consecutive-errors");
+    stoppedRequestCountOfA = requests.length;
+    const stateIndexOfB = states.length;
+    const currentOfB = await perContextCoordinator.ensureCurrent({
+        context: contextB,
+        signal: new AbortController().signal,
+        stayDate: contextB.visibleStayDates[0]
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(currentOfB.dueTaskCount > 1, "the fixture needs several current sources of context B");
+    assert.equal(
+        requests.length - stoppedRequestCountOfA,
+        currentOfB.dueTaskCount,
+        "context B must keep requesting after its first failure instead of inheriting A's error count"
+    );
+    assert.equal(
+        states.slice(stateIndexOfB).some((state) => state.stopReason === "consecutive-errors"),
+        false,
+        "one failure of context B must not stop it as consecutive errors"
+    );
+    const requestCountAfterB = requests.length;
+    perContextCoordinator.suspend("document-hidden");
+    await perContextCoordinator.ensureCurrent({
+        context: contextB,
+        signal: new AbortController().signal,
+        stayDate: contextB.visibleStayDates[1]
+    });
+    assert.ok(
+        requests.length > requestCountAfterB,
+        "context B must not be recorded as consecutive-error stopped for the page session"
+    );
+    perContextCoordinator.stop();
 }
 
 await verifyPrioritizedVisibleCurrent();
@@ -2922,6 +3056,7 @@ async function verifyAcquisitionRuntime(browser) {
                         stop() {}
                     },
                     coordinator: {
+                        getBlockingStopReason() { return blockingStopReason; },
                         async ensureVisibleHotelCurrent() {
                             calls.visibleHotel += 1;
                             emitState("idle");
@@ -3012,9 +3147,108 @@ async function verifyAcquisitionRuntime(browser) {
             "a 429 stop must block later context reads and acquisition until reload"
         );
         assert.match(result.afterBlockingStop.text, /停止 アクセス頻度制限/u);
+        await verifyContextReadHttpStop(page);
     } finally {
         await page.close();
     }
+}
+
+/** A 429 on the Top context reads must become the sticky acquisition stop. */
+async function verifyContextReadHttpStop(page) {
+    const result = await page.evaluate(async () => {
+        const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+        const renderMonths = (...months) => {
+            globalThis.document.querySelector("#strip").innerHTML = months.map((month) => (
+                `<section data-testid="monthly-calendar">${Array.from({ length: 28 }, (_, index) => {
+                    const stayDate = `2026-${month}-${String(index + 1).padStart(2, "0")}`;
+                    return `<a data-testid="calendar-date-${stayDate}"><b data-testid="room-num-${stayDate}">1</b></a>`;
+                }).join("")}</section>`
+            )).join("");
+        };
+        globalThis.document.querySelector("header button").firstChild.data = "施設A（mock）";
+        renderMonths("08", "09");
+        const calls = { background: 0, transportReads: 0, visibleHotel: 0 };
+        const suspendReasons = [];
+        const listeners = new Set();
+        let blockingStopReason = null;
+        let status = "idle";
+        let stopReason = null;
+        const emitState = () => {
+            for (const listener of listeners) {
+                listener({ errorCount: 0, mode: null, processedCount: 0, requestCount: 0, skippedCount: 0, status, stopReason, storedCount: 0, totalCount: 0 });
+            }
+        };
+        const handle = globalThis.AcquisitionRuntimeFixture.startBookingCurveAcquisitionRuntime(
+            globalThis.document,
+            globalThis.window,
+            {
+                coordinator: {
+                    getBlockingStopReason() { return blockingStopReason; },
+                    async ensureVisibleHotelCurrent() {
+                        calls.visibleHotel += 1;
+                        return { candidateTaskCount: 0, dueTaskCount: 0, outcome: "ready" };
+                    },
+                    async startBackground() { calls.background += 1; },
+                    stop() {},
+                    subscribe(listener) {
+                        listeners.add(listener);
+                        emitState();
+                        return () => listeners.delete(listener);
+                    },
+                    suspend(reason) {
+                        suspendReasons.push(reason);
+                        if (["http-401", "http-403", "http-429"].includes(reason)) {
+                            blockingStopReason ??= reason;
+                        }
+                        status = "stopped";
+                        stopReason = blockingStopReason ?? reason;
+                        emitState();
+                    }
+                },
+                transport: {
+                    async read(request) {
+                        calls.transportReads += 1;
+                        if (request.kind === "facility") {
+                            const error = new Error("Next read request failed: facility (429)");
+                            error.name = "NextReadHttpError";
+                            error.status = 429;
+                            throw error;
+                        }
+                        return { suggest_output_current_settings: [] };
+                    }
+                }
+            }
+        );
+        await wait(60);
+        const afterRateLimit = { ...calls };
+        renderMonths("09", "10");
+        await wait(60);
+        globalThis.document.dispatchEvent(new Event("visibilitychange"));
+        await wait(60);
+        const afterNavigation = {
+            ...calls,
+            state: globalThis.document.documentElement.getAttribute("data-ra-next-booking-curve-acquisition-state"),
+            suspendReasons,
+            text: globalThis.document.querySelector("[data-ra-next-booking-curve-acquisition-root]")?.textContent ?? ""
+        };
+        handle.stop();
+        return { afterNavigation, afterRateLimit };
+    });
+    assert.ok(result.afterRateLimit.transportReads > 0, "the fixture must reach the context reads once");
+    assert.equal(
+        result.afterNavigation.suspendReasons.includes("http-429"),
+        true,
+        "a 429 on a Top context read must be recorded as the acquisition HTTP stop"
+    );
+    assert.equal(
+        result.afterNavigation.transportReads,
+        result.afterRateLimit.transportReads,
+        "after a context-read 429, month navigation and re-show must not read the context again"
+    );
+    assert.equal(result.afterNavigation.visibleHotel, 0);
+    assert.equal(result.afterNavigation.background, 0);
+    assert.equal(result.afterNavigation.state, "stopped");
+    assert.match(result.afterNavigation.text, /停止 アクセス頻度制限/u);
 }
 
 async function launchStoreFixtureBrowser() {

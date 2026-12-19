@@ -1025,6 +1025,9 @@ const priorityDataSource = dataSourceModule.createBookingCurveReferenceDataSourc
             });
             return { candidateTaskCount: 1, dueTaskCount: 0, outcome: "ready" };
         },
+        getBlockingStopReason() {
+            return null;
+        },
         async readLatest() {
             return [];
         },
@@ -1102,6 +1105,9 @@ const guardedDataSource = dataSourceModule.createBookingCurveReferenceDataSource
         async ensureCurrent() {
             guardedAcquisitionStartCount += 1;
         },
+        getBlockingStopReason() {
+            return null;
+        },
         async readLatest() {
             return [];
         },
@@ -1149,6 +1155,176 @@ assert.equal(
     "Analyze acquisition must not start before the visible facility label guard passes"
 );
 guardedDataSource.stop();
+
+await verifyAnalyzeContextReadsFollowHttpStop();
+await verifyAbortedCurrentDoesNotStartReference();
+
+/** Analyze context reads must respect and record the page-session 401 / 403 / 429 stop. */
+async function verifyAnalyzeContextReadsFollowHttpStop() {
+    let blockingStopReason = null;
+    const suspendReasons = [];
+    const acquisitionStarts = [];
+    const contextReads = [];
+    const createAcquisition = () => ({
+        async ensureCurrent() {
+            acquisitionStarts.push("current");
+            return { candidateTaskCount: 0, dueTaskCount: 0, outcome: "aborted" };
+        },
+        getBlockingStopReason() {
+            return blockingStopReason;
+        },
+        async readLatest() {
+            return [];
+        },
+        async startBackground() {
+            acquisitionStarts.push("background");
+        },
+        async startReference() {
+            acquisitionStarts.push("reference");
+            return { candidateTaskCount: 0, dueTaskCount: 0, outcome: "aborted" };
+        },
+        subscribeStored() {
+            return () => undefined;
+        },
+        suspend(reason) {
+            suspendReasons.push(reason);
+            if (["http-401", "http-403", "http-429"].includes(reason)) {
+                blockingStopReason ??= reason;
+            }
+        },
+        stop() {}
+    });
+    const createHttpStopDataSource = () => dataSourceModule.createBookingCurveReferenceDataSource({
+        acquisition: createAcquisition(),
+        documentHost: {
+            querySelectorAll() {
+                return [visibleFacilityElement];
+            }
+        },
+        primaryKeyReader: async () => ({ status: "ready", records: [] }),
+        transport: {
+            async read(request) {
+                contextReads.push(request.kind);
+                if (request.kind === "facility") {
+                    // Same shape as NextReadHttpError from the separately bundled transport.
+                    const error = new Error("Next read request failed: facility (429)");
+                    error.name = "NextReadHttpError";
+                    error.status = 429;
+                    throw error;
+                }
+                return { suggest_output_current_settings: [] };
+            }
+        },
+        windowHost: {}
+    });
+
+    const rateLimitedDataSource = createHttpStopDataSource();
+    const rateLimitedLoad = await rateLimitedDataSource.load("20260812", "20260723", "hotel");
+    assert.equal(rateLimitedLoad.status, "error");
+    assert.equal(rateLimitedLoad.reason, "read-failed");
+    assert.deepEqual(
+        suspendReasons,
+        ["http-429"],
+        "a 429 on an Analyze context read must be recorded as the acquisition HTTP stop"
+    );
+    const contextReadCountAfterRateLimit = contextReads.length;
+    assert.ok(contextReadCountAfterRateLimit > 0);
+    rateLimitedDataSource.stop();
+
+    // A later Analyze page (new data source, other stay date) must not read its context again.
+    const blockedDataSource = createHttpStopDataSource();
+    const blockedLoads = await Promise.all([
+        blockedDataSource.load("20260813", "20260723", "hotel"),
+        blockedDataSource.load("20260813", "20260723", "room:single", { readProfile: "current-only" })
+    ]);
+    assert.deepEqual(
+        blockedLoads.map((load) => [load.status, load.reason]),
+        [["error", "read-failed"], ["error", "read-failed"]]
+    );
+    assert.equal(
+        contextReads.length,
+        contextReadCountAfterRateLimit,
+        "after an acquisition 429, Analyze must not read the facility or current settings"
+    );
+    assert.deepEqual(acquisitionStarts, []);
+    blockedDataSource.stop();
+}
+
+/** A load aborted while its current sources are acquired must not start reference acquisition. */
+async function verifyAbortedCurrentDoesNotStartReference() {
+    const referenceCalls = [];
+    let releaseCurrent;
+    let currentStarted;
+    const currentStartedPromise = new Promise((resolve) => { currentStarted = resolve; });
+    const abortDataSource = dataSourceModule.createBookingCurveReferenceDataSource({
+        acquisition: {
+            async ensureCurrent(options) {
+                if (releaseCurrent === undefined) {
+                    currentStarted();
+                    await new Promise((resolve) => { releaseCurrent = resolve; });
+                }
+                return {
+                    candidateTaskCount: 1,
+                    dueTaskCount: 1,
+                    outcome: options.signal.aborted ? "aborted" : "ready"
+                };
+            },
+            getBlockingStopReason() {
+                return null;
+            },
+            async readLatest() {
+                return [];
+            },
+            async startBackground() {},
+            async startReference(options) {
+                referenceCalls.push({ signalAborted: options.signal?.aborted ?? null });
+                return { candidateTaskCount: 1, dueTaskCount: 1, outcome: "ready" };
+            },
+            subscribeStored() {
+                return () => undefined;
+            },
+            suspend() {},
+            stop() {}
+        },
+        documentHost: {
+            querySelectorAll() {
+                return [visibleFacilityElement];
+            }
+        },
+        primaryKeyReader: async () => ({ status: "ready", records: [] }),
+        transport: {
+            async read(request) {
+                if (request.kind === "facility") {
+                    return { yad_no: "fixture", name: "施設A（mock）" };
+                }
+                return {
+                    suggest_output_current_settings: [{ stay_date: "20260812", rm_room_groups: [] }]
+                };
+            }
+        },
+        windowHost: {}
+    });
+    const abortedLoad = abortDataSource.load("20260812", "20260723", "hotel");
+    await currentStartedPromise;
+    abortDataSource.cancel();
+    releaseCurrent();
+    const abortedResult = await abortedLoad;
+    assert.equal(abortedResult.status, "error");
+    assert.equal(abortedResult.reason, "aborted");
+    assert.deepEqual(
+        referenceCalls,
+        [],
+        "an aborted current acquisition must not start reference acquisition"
+    );
+    const readyLoad = await abortDataSource.load("20260812", "20260723", "hotel");
+    assert.equal(readyLoad.status, "ready");
+    assert.deepEqual(
+        referenceCalls,
+        [{ signalAborted: false }],
+        "reference acquisition must receive the caller signal so a later abort stops its planning"
+    );
+    abortDataSource.stop();
+}
 
 const rankRequests = [];
 const rankDataSource = rankDataSourceModule.createBookingCurveRankStatusDataSource({
