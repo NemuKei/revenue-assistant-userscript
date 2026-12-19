@@ -676,9 +676,105 @@ assert.equal(budgetDataSource.snapshot()?.progress.stopReason, "request-budget-e
 assert.equal(budgetDataSource.snapshot()?.progress.networkRequestCount, 15);
 budgetDataSource.stop();
 
+// An http-403 on the facility GET blocks every later load in the page session,
+// including loads in a new context and after reset().
+const facilityStopCalls = [];
+const facilityStopDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+    documentHost: {},
+    legacySeedReader: createEmptyLegacyReader(),
+    readFacilityContextHints: () => ["施設A（mock）"],
+    schedule: (task) => setTimeout(task, 0),
+    store: createMemoryStore(),
+    transport: {
+        async read(request) {
+            facilityStopCalls.push(request);
+            if (request.kind === "facility") {
+                throw new transportModule.NextReadHttpError("facility", 403);
+            }
+            return createRawPayload(request.yearMonth);
+        }
+    },
+    wait: async () => undefined,
+    windowHost: {}
+});
+assert.deepEqual(await facilityStopDataSource.load("202608", "20260810", 1), {
+    status: "error",
+    reason: "request-failed"
+});
+assert.equal((await facilityStopDataSource.load("202608", "20260810", 2)).status, "error");
+assert.equal((await facilityStopDataSource.load("202609", "20260810", 1)).status, "error");
+facilityStopDataSource.reset();
+assert.equal((await facilityStopDataSource.load("202608", null, 1)).status, "error");
+assert.deepEqual(
+    facilityStopCalls.map(describeRequest),
+    ["facility"],
+    "an http-403 facility stop must not be retried in the same page session"
+);
+facilityStopDataSource.stop();
+
+// A facility switch while a fetched month is in flight must not write that month
+// under the previous facility id, and stops acquisition without further requests.
+const persistSwitchCalls = [];
+const persistSwitchStore = createMemoryStore();
+let persistSwitchHints = ["施設A（mock）"];
+let releasePersistSwitchMonth = null;
+const persistSwitchDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+    documentHost: {},
+    legacySeedReader: createEmptyLegacyReader(),
+    readFacilityContextHints: () => persistSwitchHints,
+    schedule: (task) => setTimeout(task, 0),
+    store: persistSwitchStore,
+    transport: {
+        read(request) {
+            persistSwitchCalls.push(request);
+            if (request.kind === "facility") {
+                return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+            }
+            if (request.yearMonth === "202609") {
+                return new Promise((resolve) => {
+                    releasePersistSwitchMonth = () => resolve(createRawPayload(request.yearMonth));
+                });
+            }
+            return Promise.resolve(createRawPayload(request.yearMonth));
+        }
+    },
+    wait: async () => undefined,
+    windowHost: {}
+});
+assert.equal((await persistSwitchDataSource.load("202608", "20260810", 1)).status, "ready");
+await waitUntil(() => releasePersistSwitchMonth !== null, "background month 202609 in flight");
+persistSwitchHints = ["施設B（mock）"];
+releasePersistSwitchMonth();
+await waitForTerminalPhase(persistSwitchDataSource);
+assert.equal(persistSwitchDataSource.snapshot()?.progress.phase, "stopped");
+assert.equal(
+    persistSwitchDataSource.snapshot()?.progress.stopReason,
+    "facility-context-mismatch"
+);
+assert.deepEqual(Array.from(persistSwitchStore.records.values()).map(
+    (record) => record.yearMonth
+), ["202608"]);
+assert.deepEqual(await persistSwitchDataSource.load("202608", "20260810", 1), {
+    status: "error",
+    reason: "facility-context-mismatch"
+});
+assert.equal(persistSwitchDataSource.snapshot(), null);
+assert.deepEqual(await persistSwitchDataSource.load("202608", "20260810", 2), {
+    status: "error",
+    reason: "facility-context-mismatch"
+});
+assert.deepEqual(persistSwitchCalls.map(describeRequest), [
+    "facility",
+    "monthly:202608",
+    "monthly:202609"
+]);
+persistSwitchDataSource.stop();
+
 await checkRuntimeResumesAfterHide();
 await checkRuntimeAppliesCompareChangedWhileLoading();
 await checkRuntimeKeepsCompareChosenBeforePreferences();
+await checkRuntimeHttpStopIsSticky();
+await checkRuntimeFacilitySwitchStopsResume();
 
 const [
     dataSourceSource,
@@ -969,6 +1065,153 @@ async function checkRuntimeKeepsCompareChosenBeforePreferences() {
     assert.equal(storage.get(`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`), "3");
     await controlled.resolveNext();
     assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 3]);
+    harness.handle.stop();
+}
+
+async function checkRuntimeHttpStopIsSticky() {
+    const calls = [];
+    let rejectCurrent = null;
+    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+        documentHost: {},
+        legacySeedReader: createEmptyLegacyReader(),
+        readFacilityContextHints: () => ["施設A（mock）"],
+        schedule: (task) => setTimeout(task, 0),
+        store: createMemoryStore(),
+        transport: {
+            read(request) {
+                calls.push(request);
+                if (request.kind === "facility") {
+                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+                }
+                if (request.yearMonth === "202608") {
+                    return new Promise((_resolve, reject) => {
+                        rejectCurrent = () => reject(
+                            new transportModule.NextReadHttpError("monthly-booking-curve", 429)
+                        );
+                    });
+                }
+                return Promise.resolve(createRawPayload(request.yearMonth));
+            }
+        },
+        wait: async () => undefined,
+        windowHost: {}
+    });
+    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
+    await waitUntil(
+        () => rejectCurrent !== null && harness.hasCompareButton(2),
+        "current month in flight with compare buttons rendered"
+    );
+    // The compare change waits for the pending load, which then stops on 429.
+    harness.clickCompare(2);
+    rejectCurrent();
+    await waitUntil(
+        () => runtimeDataSource.snapshot()?.compareYearsAgo === 2,
+        "compare 2 loaded after the 429 stop"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(
+        calls.map(describeRequest),
+        ["facility", "monthly:202608"],
+        "a compare change after an http-429 stop must not start requests"
+    );
+    assert.equal(harness.state(), "ready-stopped");
+    const assertStopped = (compareYearsAgo) => {
+        const snapshot = runtimeDataSource.snapshot();
+        assert.equal(snapshot?.compareYearsAgo, compareYearsAgo);
+        assert.equal(snapshot?.progress.phase, "stopped");
+        assert.equal(snapshot?.progress.stopReason, "http-429");
+    };
+    assertStopped(2);
+    harness.clickCompare(3);
+    await waitUntil(
+        () => runtimeDataSource.snapshot()?.compareYearsAgo === 3,
+        "compare 3 re-rendered after the 429 stop"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assertStopped(3);
+    const nextContextLoad = await runtimeDataSource.load("202609", "20260810", 1);
+    assert.equal(nextContextLoad.status, "ready");
+    assert.equal(nextContextLoad.snapshot.progress.phase, "stopped");
+    assert.equal(nextContextLoad.snapshot.progress.stopReason, "http-429");
+    runtimeDataSource.reset();
+    assert.equal((await runtimeDataSource.load("202608", null, 1)).status, "error");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(
+        calls.map(describeRequest),
+        ["facility", "monthly:202608"],
+        "an http-429 stop must block every later request in the page session"
+    );
+    harness.handle.stop();
+}
+
+async function checkRuntimeFacilitySwitchStopsResume() {
+    const calls = [];
+    const runtimeStore = createMemoryStore();
+    const storeAdd = runtimeStore.add;
+    let addCallsAfterSwitch = 0;
+    let switched = false;
+    runtimeStore.add = async (values) => {
+        if (switched) {
+            addCallsAfterSwitch += 1;
+        }
+        return storeAdd(values);
+    };
+    let hints = ["施設A（mock）"];
+    let holdMonth = "202610";
+    let inFlight = null;
+    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
+        documentHost: {},
+        legacySeedReader: createEmptyLegacyReader(),
+        readFacilityContextHints: () => hints,
+        schedule: (task) => setTimeout(task, 0),
+        store: runtimeStore,
+        transport: {
+            read(request, signal) {
+                calls.push(request);
+                if (request.kind === "facility") {
+                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
+                }
+                if (request.yearMonth === holdMonth) {
+                    holdMonth = null;
+                    return createAbortableHold(signal, (hold) => {
+                        inFlight = hold;
+                    });
+                }
+                return Promise.resolve(createRawPayload(request.yearMonth));
+            }
+        },
+        wait: async () => undefined,
+        windowHost: {}
+    });
+    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
+    await waitUntil(() => inFlight !== null, "runtime background month 202610 in flight");
+    harness.documentHost.visibilityState = "hidden";
+    harness.handle.reconcile();
+    await inFlight.settled;
+    // Same route month and batch date, but the visible facility is now B.
+    hints = ["施設B（mock）"];
+    switched = true;
+    const callCountBeforeShow = calls.length;
+    const recordKeysBeforeShow = Array.from(runtimeStore.records.keys());
+    harness.documentHost.visibilityState = "visible";
+    harness.handle.reconcile();
+    await waitUntil(
+        () => harness.state() === "error-facility-context-mismatch",
+        "runtime facility mismatch after re-show"
+    );
+    assert.equal(runtimeDataSource.snapshot(), null);
+    harness.handle.reconcile();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(harness.state(), "error-facility-context-mismatch");
+    assert.equal(calls.length, callCountBeforeShow);
+    assert.deepEqual(calls.map(describeRequest), [
+        "facility",
+        "monthly:202608",
+        "monthly:202609",
+        "monthly:202610"
+    ]);
+    assert.equal(addCallsAfterSwitch, 0, "no store write after the facility switch");
+    assert.deepEqual(Array.from(runtimeStore.records.keys()), recordKeysBeforeShow);
     harness.handle.stop();
 }
 

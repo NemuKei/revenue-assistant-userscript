@@ -22,6 +22,7 @@ const NEXT_MONTHLY_PROGRESS_STATE_ATTRIBUTE = "data-ra-next-monthly-progress-sta
 const MONTHLY_PROGRESS_RESERVATION_CHART_TEST_ID =
     "chart-content-numberOfRoomsSold-dateOfReservationBasis";
 const MONTHLY_PROGRESS_PREFERENCE_PREFIX = "revenue-assistant:next:monthly-progress:v1:";
+const FACILITY_CONTEXT_MISMATCH = "facility-context-mismatch";
 
 export interface NextMonthlyProgressRuntimeHandle {
     reconcile(): void;
@@ -142,8 +143,13 @@ export function startNextMonthlyProgressRuntime(
         } else if (acquisitionInterrupted) {
             // Hiding the page cancelled an in-flight acquisition. Resume it; the data
             // source skips months that are already stored or recorded as failed.
-            renderSnapshot();
+            // Start the load first: it synchronously drops the snapshot when the
+            // visible facility changed, so the previous facility is never re-rendered.
             loadData();
+            renderSnapshot();
+            if (loadPending) {
+                setState("loading");
+            }
         } else {
             renderSnapshot();
         }
@@ -188,6 +194,9 @@ export function startNextMonthlyProgressRuntime(
 
     function applyLoadResult(result: NextMonthlyProgressDataLoadResult): void {
         if (result.status === "error") {
+            if (result.reason === "facility-context-mismatch") {
+                forgetFacility();
+            }
             if (result.reason !== "aborted") {
                 renderRuntimeError(result.reason);
                 setState(`error-${result.reason}`);
@@ -222,6 +231,14 @@ export function startNextMonthlyProgressRuntime(
         if (root === null || snapshot === null) {
             return;
         }
+        if (snapshot.progress.stopReason === FACILITY_CONTEXT_MISMATCH) {
+            // A write was refused because the visible facility changed: do not keep
+            // showing the previous facility's chart.
+            forgetFacility();
+            renderRuntimeError(FACILITY_CONTEXT_MISMATCH);
+            setState(`error-${FACILITY_CONTEXT_MISMATCH}`);
+            return;
+        }
         const model = buildNextMonthlyProgressViewModel({
             data: snapshot,
             secondaryMetric
@@ -244,6 +261,13 @@ export function startNextMonthlyProgressRuntime(
             root
         });
         setState(model.progress.phase === "complete" ? "ready" : `ready-${model.progress.phase}`);
+    }
+
+    function forgetFacility(): void {
+        // Preferences belong to the previous facility and must not be written again.
+        activeFacilityId = null;
+        preferencesLoaded = false;
+        compareChangedBeforePreferences = false;
     }
 
     function savePreferences(facilityId: string | null): void {

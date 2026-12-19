@@ -29,6 +29,11 @@ import {
 
 const MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS = 100;
 const MONTHLY_PROGRESS_SESSION_REQUEST_LIMIT = 15;
+const FACILITY_CONTEXT_MISMATCH = "facility-context-mismatch";
+
+type FacilityFailureReason =
+    | "facility-context-mismatch"
+    | "facility-response-invalid";
 
 type MonthlyProgressPayloadReadResult =
     | { status: "ready"; attemptId: number; payload: NextMonthlyProgressSnapshotPayload }
@@ -117,6 +122,13 @@ export function createNextMonthlyProgressDataSource(
     let loadGeneration = 0;
     let attemptSequence = 0;
     let stopped = false;
+    // Context-scoped reason returned again when the facility check already ran in
+    // this context, so repeated loads neither re-request nor change the message.
+    let facilityFailure: FacilityFailureReason | null = null;
+    // http-401/403/429 stop all acquisition for the rest of the page session. It is
+    // deliberately not cleared by reset() or a context change.
+    let blockingStopReason: string | null = null;
+    let blockingFacility: NextFacilityContext | null = null;
 
     const cancel = (): void => {
         loadGeneration += 1;
@@ -136,7 +148,30 @@ export function createNextMonthlyProgressDataSource(
         recordsByYearMonth.clear();
         attemptedYearMonths.clear();
         failedYearMonthReasons.clear();
+        facilityFailure = null;
         progress = createIdleProgress();
+    };
+
+    // The visible facility changed while the route month and batch stayed the same.
+    // Drop everything loaded for the previous facility, but keep the context and its
+    // facility-request guard so no request is started until the context changes.
+    const dropFacilityContext = (): void => {
+        const contextKey = activeContextKey;
+        const routeYearMonth = activeRouteYearMonth;
+        const batchDateKey = activeBatchDateKey;
+        reset();
+        activeContextKey = contextKey;
+        activeRouteYearMonth = routeYearMonth;
+        activeBatchDateKey = batchDateKey;
+        facilityRequestCount = 1;
+        facilityFailure = "facility-context-mismatch";
+    };
+
+    const recordBlockingStop = (reason: string): void => {
+        if (isBlockingStopReason(reason) && blockingStopReason === null) {
+            blockingStopReason = reason;
+            blockingFacility = facility;
+        }
     };
 
     return {
@@ -155,6 +190,14 @@ export function createNextMonthlyProgressDataSource(
             const contextChanged = activeContextKey === null
                 || activeRouteYearMonth !== normalizedRouteYearMonth
                 || (batchDateKey !== null && activeBatchDateKey !== batchDateKey);
+            if (
+                !contextChanged
+                && facility !== null
+                && !hasLiveFacilityContextLabel(readFacilityContextHints(), facility.facilityLabel)
+            ) {
+                dropFacilityContext();
+                return { status: "error", reason: "facility-context-mismatch" };
+            }
             if (contextChanged) {
                 reset();
                 activeContextKey = `${normalizedRouteYearMonth}|${batchDateKey ?? "bootstrap"}`;
@@ -178,22 +221,41 @@ export function createNextMonthlyProgressDataSource(
                 return { status: "error", reason: "aborted" };
             };
 
+            if (blockingStopReason !== null) {
+                return loadBlockedSnapshot(
+                    normalizedRouteYearMonth,
+                    compareYearsAgo,
+                    generation,
+                    controller.signal
+                );
+            }
+
             try {
                 if (facility === null) {
                     if (facilityRequestCount >= 1) {
-                        return { status: "error", reason: "request-failed" };
+                        return { status: "error", reason: facilityFailure ?? "request-failed" };
                     }
                     facilityRequestCount += 1;
-                    const payload = await transport.read({ kind: "facility" }, controller.signal);
+                    let payload: unknown;
+                    try {
+                        payload = await transport.read({ kind: "facility" }, controller.signal);
+                    } catch (error: unknown) {
+                        if (!controller.signal.aborted) {
+                            recordBlockingStop(toStopReason(error));
+                        }
+                        throw error;
+                    }
                     if (!isCurrent(generation, controller.signal)) {
                         return { status: "error", reason: "aborted" };
                     }
                     const resolvedFacility = parseNextFacilityContext(payload);
                     if (resolvedFacility === null) {
+                        facilityFailure = "facility-response-invalid";
                         return { status: "error", reason: "facility-response-invalid" };
                     }
                     const facilityHints = readFacilityContextHints();
                     if (!hasLiveFacilityContextLabel(facilityHints, resolvedFacility.facilityLabel)) {
+                        facilityFailure = "facility-context-mismatch";
                         return { status: "error", reason: "facility-context-mismatch" };
                     }
                     facility = resolvedFacility;
@@ -256,13 +318,17 @@ export function createNextMonthlyProgressDataSource(
                 ) {
                     const bootstrapFailure = await persistMonthlyProgressPayload({
                         batchDateKey: resolvedBatchDateKey,
-                        facilityId: facility.facilityId,
+                        facility,
                         payload: bootstrapPayload,
                         signal: controller.signal,
                         yearMonth: normalizedRouteYearMonth
                     });
                     if (!isCurrent(generation, controller.signal)) {
                         return abortLoad();
+                    }
+                    if (bootstrapFailure === FACILITY_CONTEXT_MISMATCH) {
+                        dropFacilityContext();
+                        return { status: "error", reason: "facility-context-mismatch" };
                     }
                     if (bootstrapFailure !== null) {
                         progress = createProgress({
@@ -303,11 +369,18 @@ export function createNextMonthlyProgressDataSource(
                     progress.currentYearMonth = normalizedRouteYearMonth;
                     notify();
                     const currentResult = await acquireYearMonth(
-                        facility.facilityId,
+                        facility,
                         normalizedRouteYearMonth,
                         resolvedBatchDateKey,
                         controller.signal
                     );
+                    if (currentResult === FACILITY_CONTEXT_MISMATCH) {
+                        if (!isCurrent(generation, controller.signal)) {
+                            return abortLoad();
+                        }
+                        dropFacilityContext();
+                        return { status: "error", reason: "facility-context-mismatch" };
+                    }
                     progress.processedCount += 1;
                     progress.currentYearMonth = null;
                     if (currentResult !== null) {
@@ -333,7 +406,7 @@ export function createNextMonthlyProgressDataSource(
                 } else {
                     progress.phase = "background";
                     notify();
-                    const facilityId = facility.facilityId;
+                    const acquisitionFacility = facility;
                     schedule(() => {
                         if (!isCurrent(generation, controller.signal)) {
                             return;
@@ -341,7 +414,7 @@ export function createNextMonthlyProgressDataSource(
                         void runBackgroundQueue({
                             batchDateKey: resolvedBatchDateKey,
                             controller,
-                            facilityId,
+                            facility: acquisitionFacility,
                             generation,
                             initialConsecutiveErrors: consecutiveErrors,
                             yearMonths: backgroundYearMonths
@@ -371,6 +444,54 @@ export function createNextMonthlyProgressDataSource(
             return () => listeners.delete(listener);
         }
     };
+
+    // After an http-401/403/429 stop no request is started for the rest of the page
+    // session; compare/metric switching re-renders from browser-local records only.
+    async function loadBlockedSnapshot(
+        routeYearMonth: string,
+        compareYearsAgo: NextMonthlyProgressCompareYearsAgo,
+        generation: number,
+        signal: AbortSignal
+    ): Promise<NextMonthlyProgressDataLoadResult> {
+        const stopReason = blockingStopReason ?? "request-failed";
+        const blockedFacility = facility ?? blockingFacility;
+        const batchDateKey = activeBatchDateKey;
+        if (blockedFacility === null || batchDateKey === null) {
+            return { status: "error", reason: "request-failed" };
+        }
+        if (!hasLiveFacilityContextLabel(readFacilityContextHints(), blockedFacility.facilityLabel)) {
+            if (facility !== null) {
+                dropFacilityContext();
+            }
+            return { status: "error", reason: "facility-context-mismatch" };
+        }
+        facility = blockedFacility;
+        const targetYearMonths = buildNextMonthlyProgressTargetYearMonths(
+            routeYearMonth,
+            compareYearsAgo
+        );
+        await loadStoredRecords(blockedFacility.facilityId, batchDateKey, targetYearMonths);
+        if (!isCurrent(generation, signal)) {
+            return { status: "error", reason: "aborted" };
+        }
+        const unresolvedYearMonths = targetYearMonths.filter(
+            (yearMonth) => !recordsByYearMonth.has(yearMonth)
+        );
+        progress = createProgress({
+            phase: "stopped",
+            failedCount: unresolvedYearMonths.filter(
+                (yearMonth) => failedYearMonthReasons.has(yearMonth)
+            ).length,
+            processedCount: unresolvedYearMonths.filter(
+                (yearMonth) => attemptedYearMonths.has(yearMonth)
+            ).length,
+            targetYearMonths: unresolvedYearMonths
+        });
+        progress.networkRequestCount = monthlyRequestCount;
+        progress.stopReason = stopReason;
+        notify();
+        return { status: "ready", snapshot: requireSnapshot() };
+    }
 
     async function loadStoredRecords(
         facilityId: string,
@@ -403,7 +524,7 @@ export function createNextMonthlyProgressDataSource(
     async function runBackgroundQueue(options: {
         batchDateKey: string;
         controller: AbortController;
-        facilityId: string;
+        facility: NextFacilityContext;
         generation: number;
         initialConsecutiveErrors: number;
         yearMonths: readonly string[];
@@ -416,7 +537,7 @@ export function createNextMonthlyProgressDataSource(
             progress.currentYearMonth = yearMonth;
             notify();
             const failureReason = await acquireYearMonth(
-                options.facilityId,
+                options.facility,
                 yearMonth,
                 options.batchDateKey,
                 options.controller.signal
@@ -446,7 +567,7 @@ export function createNextMonthlyProgressDataSource(
     }
 
     async function acquireYearMonth(
-        facilityId: string,
+        acquisitionFacility: NextFacilityContext,
         yearMonth: string,
         batchDateKey: string,
         signal: AbortSignal
@@ -462,7 +583,7 @@ export function createNextMonthlyProgressDataSource(
         }
         const persistResult = await persistMonthlyProgressPayload({
             batchDateKey,
-            facilityId,
+            facility: acquisitionFacility,
             payload: readResult.payload,
             signal,
             yearMonth
@@ -552,6 +673,7 @@ export function createNextMonthlyProgressDataSource(
                 releaseAbortedAttempt(yearMonth, attemptId);
                 return { status: "error", reason };
             }
+            recordBlockingStop(reason);
             return { status: "error", reason: rememberFailure(yearMonth, reason) };
         }
     }
@@ -570,13 +692,25 @@ export function createNextMonthlyProgressDataSource(
 
     async function persistMonthlyProgressPayload(options: {
         batchDateKey: string;
-        facilityId: string;
+        facility: NextFacilityContext;
         payload: NextMonthlyProgressSnapshotPayload;
         signal: AbortSignal;
         yearMonth: string;
     }): Promise<string | null> {
+        // The visible facility may have changed while the request was in flight:
+        // never write a payload under a facility that is no longer shown.
+        if (!hasLiveFacilityContextLabel(
+            readFacilityContextHints(),
+            options.facility.facilityLabel
+        )) {
+            // An aborted attempt may belong to a context that was already reset, so
+            // its failure must not be recorded into the current context.
+            return options.signal.aborted
+                ? "aborted"
+                : rememberFailure(options.yearMonth, FACILITY_CONTEXT_MISMATCH);
+        }
         const record = createNextMonthlyProgressSnapshotRecord({
-            facilityId: options.facilityId,
+            facilityId: options.facility.facilityId,
             yearMonth: options.yearMonth,
             batchDateKey: options.batchDateKey,
             fetchedAt: new Date(now()).toISOString(),
@@ -700,11 +834,16 @@ function isValidBatchDateKey(value: string): boolean {
         && parsed.getUTCDate() === day;
 }
 
+function isBlockingStopReason(reason: string): boolean {
+    return reason === "http-401"
+        || reason === "http-403"
+        || reason === "http-429";
+}
+
 function shouldStopImmediately(reason: string): boolean {
     return reason === "aborted"
-        || reason === "http-401"
-        || reason === "http-403"
-        || reason === "http-429"
+        || isBlockingStopReason(reason)
+        || reason === FACILITY_CONTEXT_MISMATCH
         || reason === "request-budget-exceeded"
         || reason === "store-write-conflict"
         || reason === "store-write-failed";
@@ -721,6 +860,16 @@ function cloneProgress(
 
 function toStopReason(error: unknown): string {
     if (error instanceof NextReadHttpError) {
+        return `http-${error.status}`;
+    }
+    // Same shape check as the booking-curve coordinator: a NextReadHttpError from
+    // another bundle copy must still stop on 401/403/429.
+    if (
+        error instanceof Error
+        && error.name === "NextReadHttpError"
+        && "status" in error
+        && (error.status === 401 || error.status === 403 || error.status === 429)
+    ) {
         return `http-${error.status}`;
     }
     if (error instanceof DOMException && error.name === "AbortError") {
