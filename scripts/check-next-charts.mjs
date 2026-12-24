@@ -14,7 +14,7 @@ const bundle = await build({
     stdin: {
         contents: [
             'export * from "./src/next/analyze/priceTrendComparisonView.ts";',
-            'export * from "./src/next/analyze/bookingCurveReferenceView.ts";',
+            'export * from "./src/next/analyze/bookingCurveChart.ts";',
             'export * from "./src/next/monthlyProgress/monthlyProgressView.ts";',
             'export { LEAD_TIME_BUCKET_TICKS } from "./src/leadTimeBuckets.ts";'
         ].join("\n"),
@@ -156,48 +156,44 @@ function renderLonePriceTrendFacility() {
 function renderBookingCurveGap() {
     const { document, NextCharts } = globalThis;
     document.body.replaceChildren();
-    const root = NextCharts.createBookingCurveReferenceRoot(document);
-    document.body.append(root);
     const ticks = NextCharts.LEAD_TIME_BUCKET_TICKS;
     const series = (id, valueAt) => ({
         id,
         label: id,
         missingReason: null,
-        points: ticks.map((tick, index) => ({ interpolated: false, tick, value: valueAt(index) })),
-        sourceStayDateCount: 1
+        points: ticks.map((tick, index) => ({ interpolated: false, tick, value: valueAt(index) }))
     });
     const panel = (segment, valueAt) => ({
         current: series("current", valueAt),
         rankMarkers: [],
         recent: series("recent", (index) => index),
         seasonal: series("seasonal", (index) => index + 1),
-        segment,
-        title: segment
+        segment
     });
-    const scope = { key: "hotel", kind: "hotel", label: "hotel", roomGroupId: null };
-    NextCharts.renderBookingCurveReference(root, {
-        rankHistory: { status: "scope-required" },
-        status: "ready",
-        viewModel: {
-            adjustmentReviewEvents: [],
-            asOfDate: "20260808",
-            capacityRooms: 60,
-            invalidRecordCount: 0,
-            futureRecordCount: 0,
-            panels: [
-                // Only the tenth value exists, so no line segment can show it.
-                panel("all", (index) => (index === 9 ? 12 : null)),
-                panel("transient", (index) => (index < 12 ? index : null))
-            ],
-            reusedRecordCount: 0,
-            scope,
-            scopes: [scope],
-            secondarySegment: "transient",
-            sourceRecordCount: 1,
-            stayDate: "20260812",
-            visibility: { recent: true, seasonal: true }
-        }
-    }, { narrow: false });
+    const summary = { currentValue: null };
+    const curve = {
+        adjustmentReviewEvents: [],
+        asOfDate: "20260808",
+        capacityRooms: 60,
+        currentSummary: { all: summary, group: summary, transient: summary },
+        panels: [
+            // Only the tenth value exists, so no line segment can show it.
+            panel("all", (index) => (index === 9 ? 12 : null)),
+            panel("transient", (index) => (index < 12 ? index : null))
+        ],
+        scope: { key: "hotel", kind: "hotel", label: "hotel", roomGroupId: null },
+        secondarySegment: "transient",
+        stayDate: "20260812"
+    };
+    const root = document.createElement("section");
+    root.append(...["all", "transient"].map((segment) => NextCharts.createBookingCurveChart(document, {
+        curve,
+        height: 240,
+        segment,
+        visibility: { recent: true, seasonal: true },
+        width: 760
+    })));
+    document.body.append(root);
     const read = (segment) => Array.from(root.querySelectorAll(
         `[data-ra-next-booking-curve-reference-svg="${segment}"] [data-ra-next-booking-curve-reference-isolated-point]`
     ));

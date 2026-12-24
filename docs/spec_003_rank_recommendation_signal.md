@@ -168,7 +168,7 @@ Next は Classic の画面配置を複製しない。実務上の責務を、`�
 | Revenue Assistant標準calendarの黒い値 | 保持 | 標準の黒い値要素の文字、子構造、位置を変更しない。date linkもwrap / reparentせず、position、focus、highlightを変更しない。黒い値をOHへ読み替えず、Next由来のOH / 個人 / 団体とは別契約にする | Revenue Assistant標準画面でlive観測済み。Next shellの非干渉をlive QA済み | desktop / 狭幅 / 再描画後に標準geometryと既存値が不変 |
 | Classicが追加する青い`団n` badge | 保持、再構築 | カレンダー上でOH相当の既存黒値と団体数を視覚的に切り分ける役割を残し、団体はhotel scopeの直接取得値だけを青い`団n`表記で示す。room group値を合算せず、標準date linkへ独立した子要素として追加するが標準値要素を上書きせず、0、未取得、非表示を混同しない | Nextはcurrent as-ofのhotel scope exact keyをreadonlyで読み、0は`団0`、欠損 / stale / 不一致は非表示にする。標準値非干渉、表示toggle、再描画、狭幅、cleanup、GET / write境界をfixture / live QA済み | cutover候補として確認済み。Next公開、Tampermonkey switchは別gate |
 | Analyze | 保持、入口再設計 | 全部屋タイプと詳細根拠を確認する深掘り画面として残す。標準の日付clickで対象日へ遷移し、旧候補表は再現しない | Nextは対象日を維持してAnalyzeへ遷移し、Topの補助表示をroute-scopedに外す。標準3 tabを残し、booking curve、競合価格履歴、90日価格推移の補助表示をClassic UI baselineで再接続した | 入口、標準UI非干渉、3補助表示をfixture / liveで確認済み。今後は公開更新ごとの実画面smokeで維持を確認する |
-| booking curve | 保持 | 全体、個人、団体、reference、rank marker、tooltip、ACT空表示を機能契約として維持する。Nextでは選択中日から必要時に開き、全日分を常時展開しない | 標準2 chartを残し、current / 直近型 / 季節型を2 panelへ再接続した。room scopeのrank履歴は最大1 GETでmarker / tableへ接続し、欠損位置を推測しない。Classic / Next保存済みsourceから不足tailだけを補う | ready / 0 / ACT / 欠損 / tooltip / marker、差分取得、標準chart非干渉をfixtureで維持し、公開更新後にClassic seedと現行profile（Top background 50ms / concurrency 20、foreground 35ms / concurrency 20）をlive確認する |
+| booking curve | 保持 | 全体、個人、団体、reference、rank marker、tooltip、ACT空表示を機能契約として維持する。Nextでは選択中日から必要時に開き、全日分を常時展開しない | 標準2 chartを残し、current / 直近型 / 季節型を標準chartの上の1 graphと日ごとの差へまとめた（`spec_001`の`Booking Curve Tab`）。room scopeのrank履歴は最大1 GETでmarker / tableへ接続し、欠損位置を推測しない。Classic / Next保存済みsourceから不足tailだけを補う | ready / 0 / ACT / 欠損 / tooltip / marker、差分取得、標準chart非干渉をfixtureで維持し、公開更新後にClassic seedと現行profile（Top background 50ms / concurrency 20、foreground 35ms / concurrency 20）をlive確認する |
 | 競合価格 | 保持、入口再構築 | 保存済みsnapshot、人数別graph、部屋タイプ対応の注意を再利用し、選択中日から必要時だけ開く。競合価格だけで候補方向や推奨金額を断定しない | 標準本文を残し、Next専用の日次bounded保存とClassic / Next履歴統合、部屋 / 食事filter、1〜4名の4 panel、5列tooltipを再接続した | snapshot / empty / error、4 panel、同日重複取得0、標準表非干渉をfixture / liveで確認済み |
 | 価格推移graph | 保持 | 好評な90日graph、人数別series、filter、tooltip、failure時の次操作をAnalyzeで維持する。Nextカレンダーへの常時埋込みは初期cutover条件にしない | 標準graphを残し、Next専用の不足scope取得とbounded保存、部屋 / 食事filter、1〜4名の4 panel、5列tooltipをClassic UI baselineで再接続した | graph / empty / error / filter / tooltip / own-root overflow、同日再取得0をfixture / liveで確認済み |
 | OH / 個人 / 団体 | 必須再接続 | 3軸を別の直接取得値として表示し、0、未取得、未接続を区別する。`all - group`などの差し引きで推測しない | Topはcalendarの団体表記と一括反映dialogの個人 / 団体込みの増減、Analyzeは全体 / 個人 / 団体を表示する | source / as-of / room type一致と、0と欠損の区別を維持する |
@@ -623,7 +623,7 @@ rank response dataset の first contract:
 
 Analyze試験表示の廃止 (`RAU-RR-64`, `RAU-UX-169`):
 
-- `RAU-RR-64`で追加したevent別`調整後のペース`は、履歴件数に比例して肥大化し、booking curve、rank marker、Tooltip、折りたたみrank履歴と重複するため、standalone / embeddedの双方で表示しない。
+- `RAU-RR-64`で追加したevent別`調整後のペース`は、履歴件数に比例して肥大化し、booking curve、rank marker、Tooltip、調整の履歴と重複するため、販売設定とブッキングカーブのどちらのタブでも表示しない。
 - event別pace評価と方向解釈をruntime view modelから外し、その目的だけで開始していた`GET /api/v1/rank_sequences`もAnalyze表示時に実行しない。既存rank status最大1 GET、rank marker / Tooltip / detailsを維持する。`RAU-UX-170`以降、optional `reflector_name`はpage-memoryのTooltip / aria labelだけで表示できるが、details表、storage、console、diagnostics、rank-learning DBへは渡さない。
 - `RAU-RR-64`の表示廃止は`RAU-RR-66`のsanitized rank-learning DB、coverage、episode modelを削除または移行する理由にしない。次回判断に使う傾向はevent全件の再掲ではなく、guard済みの集約として`RAU-RR-67`で扱う。
 

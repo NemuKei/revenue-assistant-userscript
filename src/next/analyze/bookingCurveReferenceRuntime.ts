@@ -1,24 +1,18 @@
-import { detectLegacyClassicRuntime } from "../runtimeLease";
-import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
+import type { CurveSegment } from "../../curveCore";
+import { getJstTodayDate } from "../jstToday";
 import {
     hasLiveFacilityContextLabel,
     readLiveFacilityContextHints
 } from "../live/liveCalendarDomAdapter";
 import { parseLiveAsOfDate } from "../live/liveTopPageContext";
-import {
-    createBookingCurveReferenceDataSource,
-    type BookingCurveReferenceDataLoadResult,
-    type BookingCurveReferenceDataSource
-} from "./bookingCurveReferenceDataSource";
-import {
-    buildBookingCurveReferenceViewModel,
-    type BookingCurveReferenceSecondarySegment,
-    type BookingCurveReferenceVisibility,
-    type BookingCurveReferenceViewModel
-} from "./bookingCurveReferenceModel";
+import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
+import { detectLegacyClassicRuntime } from "../runtimeLease";
+import { parseSegment } from "../ui/segmentButtons";
+import { createWaitTimer, UNREAD_RANKS_NOTICE, UNREAD_ROOMS_NOTICE } from "../ui/waitTimer";
+import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveChart";
+import { resolveLeadDays } from "./bookingCurveComparison";
 import {
     buildBookingCurveRankHistoryViewState,
-    type BookingCurveRankHistoryViewState,
     type BookingCurveRankStatusSnapshot
 } from "./bookingCurveRankMarkerModel";
 import {
@@ -27,37 +21,53 @@ import {
     type BookingCurveRankStatusLoadResult
 } from "./bookingCurveRankStatusDataSource";
 import {
+    createBookingCurveReferenceDataSource,
+    type BookingCurveReferenceDataLoadResult,
+    type BookingCurveReferenceDataSource,
+    type BookingCurveReferenceScope
+} from "./bookingCurveReferenceDataSource";
+import {
+    buildBookingCurveReferenceViewModel,
+    type BookingCurveReferenceSecondarySegment,
+    type BookingCurveReferenceVisibility,
+    type BookingCurveReferenceViewModel
+} from "./bookingCurveReferenceModel";
+import {
     BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE,
     BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE,
     BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE,
-    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
+    BOOKING_CURVE_REFERENCE_VALUES_ATTRIBUTE,
     createBookingCurveReferenceRoot,
     ensureBookingCurveReferenceStyles,
     removeBookingCurveReferenceArtifacts,
-    renderBookingCurveReference,
-    type BookingCurveReferenceRenderState
+    renderBookingCurveReference
 } from "./bookingCurveReferenceView";
+import {
+    isStandardRoomButton,
+    isVisiblyRendered,
+    normalizeRoomLabel,
+    readStandardRoomChoice
+} from "./standardAnalyzePage";
 
 const NEXT_BOOKING_CURVE_STATE_ATTRIBUTE = "data-ra-next-booking-curve-state";
-const BOOKING_CURVE_MAIN_HEADER_SELECTOR = '[data-testid="booking-curve-main-chart-header"]';
-const BOOKING_CURVE_SUB_HEADER_SELECTOR = '[data-testid="booking-curve-sub-chart-header"]';
+/** Sits between the standard room buttons and the standard charts. */
+const STANDARD_CHART_HEADER_SELECTOR = '[data-testid="booking-curve-main-chart-header"]';
+const HOTEL_SCOPE_KEY = "hotel";
+const REFRESH_DELAY_MS = 250;
 
-type BookingCurveReferenceRuntimeState =
-    | { status: "idle" }
-    | { status: "loading"; stayDate: string }
-    | {
-        status: "empty";
-        controls?: Pick<BookingCurveReferenceViewModel, "scope" | "scopes">;
-        rankHistory?: BookingCurveRankHistoryViewState;
-        reason: string;
-        stayDate: string;
-    }
-    | { status: "error"; reason: string; stayDate: string }
-    | {
-        status: "ready";
-        rankHistory: BookingCurveRankHistoryViewState;
-        viewModel: BookingCurveReferenceViewModel;
-    };
+type ReadyData = Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }>;
+
+interface BuiltCurve {
+    curve: BookingCurveReferenceViewModel | null;
+    data: ReadyData;
+    rankSnapshot: BookingCurveRankStatusSnapshot | null;
+    secondarySegment: BookingCurveReferenceSecondarySegment;
+}
+
+interface BookingCurveSurface {
+    anchor: HTMLElement;
+    mountTarget: HTMLElement;
+}
 
 export interface BookingCurveReferenceRuntimeHandle {
     reconcile(): void;
@@ -98,43 +108,61 @@ export function startBookingCurveReferenceRuntime(
     const resolveStayDate = options.resolveStayDate
         ?? ((location: Location) => parseBookingCurveReferenceAnalyzeStayDate(location.pathname));
     const resolveAsOfDate = options.resolveAsOfDate ?? parseLiveAsOfDate;
-    let state: BookingCurveReferenceRuntimeState = { status: "idle" };
-    let activeData: Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }> | null = null;
+    let stopped = false;
     let activeStayDate: string | null = null;
     let activeAsOfDate: string | null = null;
-    let activeRankSnapshot: BookingCurveRankStatusSnapshot | null = null;
+    let contextBlocked = false;
+    /** The browser tab is hidden or the standard tab is closed, so nothing is read until both are back. */
+    let readingSuspended = false;
+    /** Kept between stay dates, so the room chosen on the standard page is read first on the next one too. */
+    let scopes: readonly BookingCurveReferenceScope[] = [];
+    /** Null when the standard page shows a room type that has no comparison. */
+    let selectedScopeKey: string | null = HOTEL_SCOPE_KEY;
+    let offersRoomChoice = false;
+    /** A room the user returns to is shown from here while it is read again. */
+    const dataByScope = new Map<string, ReadyData>();
+    const curveByScope = new Map<string, BuiltCurve>();
+    let hasStarted = false;
+    let isReading = false;
+    let hasFailed = false;
+    let isDirty = false;
+    let loadGeneration = 0;
+    let rankSnapshot: BookingCurveRankStatusSnapshot | null = null;
     let rankLoadError: Extract<BookingCurveRankStatusLoadResult, { status: "error" }>["reason"] | null = null;
     let rankLoading = false;
-    let selectedScopeKey = "hotel";
-    let secondarySegment: BookingCurveReferenceSecondarySegment = "transient";
+    let rankGeneration = 0;
+    let segment: CurveSegment = "transient";
+    let showsValues = false;
     let visibility: BookingCurveReferenceVisibility = { recent: true, seasonal: true };
     let root: HTMLElement | null = null;
-    let mountTarget: HTMLElement | null = null;
-    let contextBlocked = false;
-    let loadGeneration = 0;
-    let rankLoadGeneration = 0;
-    let scheduledReconcileTimer: number | null = null;
-    let scheduledDataRefreshTimer: number | null = null;
-    let narrow = windowHost.innerWidth <= 680;
-    let stopped = false;
+    let renderedWidth = 0;
+    let reconcileTimer: number | null = null;
+    let refreshTimer: number | null = null;
+    const roomsWait = createWaitTimer(windowHost, render);
+    const referenceWait = createWaitTimer(windowHost, render);
     const abortController = new AbortController();
+    // The callback only asks for the next frame, because redrawing changes the observed element.
+    const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
     const observer = new MutationObserver((records) => {
-        if (shouldReconcileForDomMutations(records)) {
+        if (!shouldReconcileForDomMutations(records)) {
+            return;
+        }
+        if (isOutOfStepWithStandardTab()) {
+            reconcile();
+        } else {
             scheduleReconcile();
         }
     });
-    const unsubscribeDataSource = dataSource.subscribe?.(scheduleDataRefresh)
-        ?? (() => undefined);
+    const unsubscribeDataSource = dataSource.subscribe?.(handleStoredSource) ?? (() => undefined);
 
-    documentHost.addEventListener("click", handleDocumentClick, {
-        capture: true,
-        signal: abortController.signal
-    });
-    windowHost.addEventListener("load", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("pageshow", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("popstate", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("resize", handleResize, { signal: abortController.signal });
-    documentHost.addEventListener("visibilitychange", scheduleReconcile, { signal: abortController.signal });
+    const { signal } = abortController;
+    documentHost.addEventListener("click", handleClick, { capture: true, signal });
+    documentHost.addEventListener("change", handleChange, { capture: true, signal });
+    documentHost.addEventListener("transitionend", handleTransitionEnd, { capture: true, signal });
+    documentHost.addEventListener("visibilitychange", scheduleReconcile, { signal });
+    windowHost.addEventListener("load", scheduleReconcile, { signal });
+    windowHost.addEventListener("pageshow", scheduleReconcile, { signal });
+    windowHost.addEventListener("popstate", scheduleReconcile, { signal });
     observer.observe(documentHost.body, {
         attributeFilter: ["aria-hidden", "class", "data-testid", "hidden", "inert", "style"],
         attributes: true,
@@ -158,9 +186,18 @@ export function startBookingCurveReferenceRuntime(
             suspendForInactiveRoute();
             return;
         }
-        const target = resolveBookingCurveReferenceMountTarget(documentHost);
-        if (documentHost.visibilityState === "hidden" || target === null) {
-            suspendForInactiveSurface(target === null ? "waiting-native-booking-tab" : "suspended-hidden");
+        if (activeStayDate !== null && activeStayDate !== stayDate) {
+            resetContext(stayDate, null);
+        }
+        const isHidden = documentHost.visibilityState === "hidden";
+        if (isHidden) {
+            stopReading();
+        }
+        const surface = resolveBookingCurveSurface(documentHost);
+        if (surface === null) {
+            stopReading();
+            removeMountedArtifacts();
+            setRuntimeMarker("waiting-native-booking-tab");
             return;
         }
         const asOfDate = resolveAsOfDate(documentHost);
@@ -168,425 +205,489 @@ export function startBookingCurveReferenceRuntime(
             resetContext(stayDate, asOfDate);
         }
         if (contextBlocked) {
-            removeBookingCurveReferenceArtifacts(documentHost);
-            root = null;
-            mountTarget = null;
-            documentHost.documentElement.setAttribute(
-                NEXT_BOOKING_CURVE_STATE_ATTRIBUTE,
-                "suspended-facility-context-mismatch"
-            );
+            removeMountedArtifacts();
+            setRuntimeMarker("suspended-facility-context-mismatch");
             return;
         }
-        ensureMountedRoot(target);
+        if (!ensureMountedRoot(surface)) {
+            return;
+        }
+        if (isHidden) {
+            setRuntimeMarker("suspended-hidden");
+            return;
+        }
         if (asOfDate === null) {
-            state = { status: "error", reason: "as-of-missing", stayDate };
-            renderCurrentState();
+            setRuntimeMarker("comparison-preparing");
             return;
         }
-        if (state.status === "idle") {
-            startLoad(stayDate, asOfDate, selectedScopeKey);
+        const isResuming = readingSuspended;
+        readingSuspended = false;
+        followStandardRoom();
+        if (!hasStarted) {
+            hasStarted = true;
+            readSelectedScope();
+            render();
+        } else if (isResuming && !isReading) {
+            resumeReading();
         }
     }
 
-    function resetContext(stayDate: string, asOfDate: string | null): void {
-        cancelScheduledDataRefresh();
+    /** The block comes and goes with the standard tab before the browser draws it, so the charts never jump. */
+    function isOutOfStepWithStandardTab(): boolean {
+        const hasStandardTab = documentHost.querySelector(STANDARD_CHART_HEADER_SELECTOR) !== null;
+        return !contextBlocked && hasStandardTab !== (root?.isConnected === true);
+    }
+
+    function resetContext(stayDate: string | null, asOfDate: string | null): void {
         loadGeneration += 1;
-        rankLoadGeneration += 1;
+        rankGeneration += 1;
         dataSource.reset();
         rankStatusDataSource.reset();
         activeStayDate = stayDate;
         activeAsOfDate = asOfDate;
-        activeData = null;
-        activeRankSnapshot = null;
+        contextBlocked = false;
+        selectedScopeKey = HOTEL_SCOPE_KEY;
+        offersRoomChoice = false;
+        dataByScope.clear();
+        curveByScope.clear();
+        hasStarted = false;
+        isReading = false;
+        hasFailed = false;
+        isDirty = false;
+        rankSnapshot = null;
         rankLoadError = null;
         rankLoading = false;
-        contextBlocked = false;
-        selectedScopeKey = "hotel";
-        secondarySegment = "transient";
-        visibility = { recent: true, seasonal: true };
-        state = { status: "idle" };
-        removeMountedRoot();
+        showsValues = false;
+        clearRefreshTimer();
+        removeMountedArtifacts();
+        startWaits();
     }
 
-    function startLoad(stayDate: string, asOfDate: string, scopeKey: string): void {
+    /** The standard room buttons choose the room. The block offers a choice of its own when it cannot follow them. */
+    function followStandardRoom(): void {
+        const choice = readStandardRoomChoice(documentHost);
+        if (scopes.length === 0 || choice.status === "unclear") {
+            return;
+        }
+        const canFollow = choice.status === "chosen"
+            && (choice.labels.length === 0 || choice.labels.some((label) => findRoomScopeKey(label) !== null));
+        if (offersRoomChoice === canFollow) {
+            offersRoomChoice = !canFollow;
+            render();
+        }
+        if (!canFollow) {
+            return;
+        }
+        const scopeKey = choice.label === null ? HOTEL_SCOPE_KEY : findRoomScopeKey(choice.label);
+        if (scopeKey !== selectedScopeKey) {
+            selectScope(scopeKey);
+        }
+    }
+
+    function findRoomScopeKey(label: string): string | null {
+        const matches = scopes.filter((scope) => (
+            scope.kind === "roomGroup" && normalizeRoomLabel(scope.label) === label
+        ));
+        return matches.length === 1 ? matches[0]?.key ?? null : null;
+    }
+
+    function selectScope(scopeKey: string | null): void {
+        selectedScopeKey = scopeKey;
+        hasFailed = false;
+        startWaits();
+        if (hasStarted) {
+            readSelectedScope();
+        }
+        render();
+    }
+
+    /** Asks for this room only. Stored sources are shown at once, missing ones follow as they arrive. */
+    function readSelectedScope(): void {
+        const stayDate = activeStayDate;
+        const asOfDate = activeAsOfDate;
+        const scopeKey = selectedScopeKey;
+        clearRefreshTimer();
+        isDirty = false;
         const generation = ++loadGeneration;
         dataSource.cancel();
-        state = { status: "loading", stayDate };
-        renderCurrentState();
-        void dataSource.load(stayDate, asOfDate, scopeKey).then((result) => {
-            if (
-                stopped
-                || generation !== loadGeneration
-                || activeStayDate !== stayDate
-                || activeAsOfDate !== asOfDate
-            ) {
-                return;
-            }
-            applyLoadResult(result, stayDate);
-        });
-    }
-
-    function applyLoadResult(result: BookingCurveReferenceDataLoadResult, stayDate: string): void {
-        if (result.status === "error") {
-            if (result.reason === "aborted") {
-                return;
-            }
-            activeData = null;
-            state = { status: "error", stayDate, reason: result.reason };
-            renderCurrentState();
+        isReading = stayDate !== null && asOfDate !== null && scopeKey !== null;
+        if (stayDate === null || asOfDate === null || scopeKey === null) {
             return;
         }
-        const facilityHints = readLiveFacilityContextHints(documentHost);
-        if (!hasLiveFacilityContextLabel(facilityHints, result.facilityLabel)) {
-            activeData = null;
-            activeRankSnapshot = null;
-            rankLoadError = null;
-            rankLoading = false;
-            rankLoadGeneration += 1;
-            rankStatusDataSource.reset();
-            contextBlocked = true;
-            state = { status: "error", stayDate, reason: "facility-context-mismatch" };
-            removeBookingCurveReferenceArtifacts(documentHost);
-            root = null;
-            mountTarget = null;
-            documentHost.documentElement.setAttribute(
-                NEXT_BOOKING_CURVE_STATE_ATTRIBUTE,
-                "suspended-facility-context-mismatch"
-            );
-            return;
-        }
-        contextBlocked = false;
-        activeData = result;
-        selectedScopeKey = result.scope.key;
-        rebuildState();
-    }
-
-    function rebuildState(): void {
-        if (activeData === null) {
-            return;
-        }
-        const rankHistory = resolveRankHistory(activeData.scope);
-        const model = buildBookingCurveReferenceViewModel({
-            asOfDate: activeData.asOfDate,
-            facilityId: activeData.facilityId,
-            readStatus: activeData.readStatus,
-            records: activeData.records,
-            rankAssessmentEvents: activeRankSnapshot?.assessmentEvents ?? [],
-            rankEvents: rankHistory.status === "ready" ? rankHistory.events : [],
-            rankHistory,
-            scope: activeData.scope,
-            scopes: activeData.scopes,
-            secondarySegment,
-            stayDate: activeData.stayDate,
-            visibility
-        });
-        state = model.status === "ready"
-            ? { status: "ready", rankHistory, viewModel: model.viewModel }
-            : {
-                status: "empty",
-                controls: { scope: activeData.scope, scopes: activeData.scopes },
-                rankHistory,
-                stayDate: activeData.stayDate,
-                reason: model.reason
-            };
-        renderCurrentState();
-        if (
-            activeData.scope.kind === "roomGroup"
-            && activeRankSnapshot === null
-            && rankLoadError === null
-            && !rankLoading
-        ) {
-            startRankLoad(activeData.facilityId, activeData.stayDate);
-        }
-    }
-
-    function resolveRankHistory(
-        scope: BookingCurveReferenceViewModel["scope"]
-    ): BookingCurveRankHistoryViewState {
-        if (scope.kind !== "roomGroup") {
-            return { status: "scope-required" };
-        }
-        if (activeRankSnapshot !== null) {
-            return buildBookingCurveRankHistoryViewState(activeRankSnapshot, scope);
-        }
-        if (rankLoadError !== null) {
-            return { status: "error", reason: rankLoadError };
-        }
-        return { status: "loading" };
-    }
-
-    function startRankLoad(facilityId: string, stayDate: string): void {
-        const generation = ++rankLoadGeneration;
-        rankLoading = true;
-        rankLoadError = null;
-        rebuildState();
-        void rankStatusDataSource.load(facilityId, stayDate).then((result) => {
-            if (
-                stopped
-                || generation !== rankLoadGeneration
-                || activeStayDate !== stayDate
-                || activeData?.facilityId !== facilityId
-            ) {
+        void dataSource.load(stayDate, asOfDate, scopeKey, {
+            currentPriority: "critical-current",
+            readProfile: "full",
+            referencePriority: "selected-reference",
+            waitForCurrent: false
+        }).then((result) => {
+            if (stopped || generation !== loadGeneration) {
                 return;
             }
-            rankLoading = false;
+            isReading = false;
             if (result.status === "error") {
-                rankLoadError = result.reason;
-                activeRankSnapshot = null;
-            } else {
-                activeRankSnapshot = result.snapshot;
-                rankLoadError = null;
+                handleLoadError(result.reason, scopeKey);
+                return;
             }
-            rebuildState();
+            if (!hasLiveFacilityContextLabel(readLiveFacilityContextHints(documentHost), result.facilityLabel)) {
+                blockMismatchedContext();
+                return;
+            }
+            hasFailed = false;
+            scopes = result.scopes;
+            dataByScope.set(scopeKey, result);
+            // The names of the rooms may only be known now.
+            followStandardRoom();
+            startRankLoad(result);
+            render();
+            setRuntimeMarker("mounted-booking-comparison");
+            scheduleRefresh();
         });
     }
 
-    function ensureMountedRoot(target: HTMLElement): void {
+    function handleLoadError(
+        reason: Extract<BookingCurveReferenceDataLoadResult, { status: "error" }>["reason"],
+        scopeKey: string
+    ): void {
+        if (reason === "aborted") {
+            return;
+        }
+        if (reason === "facility-context-mismatch") {
+            blockMismatchedContext();
+            return;
+        }
+        if (reason === "scope-invalid" && scopeKey !== HOTEL_SCOPE_KEY) {
+            // The remembered rooms belong to another facility. The hotel brings the rooms of this one.
+            scopes = [];
+            selectScope(HOTEL_SCOPE_KEY);
+            return;
+        }
+        hasFailed = true;
+        render();
+        setRuntimeMarker("mounted-booking-comparison");
+    }
+
+    function handleStoredSource(scopeKey?: string): void {
+        // Another room is read again when it is chosen.
+        if (scopeKey === undefined || scopeKey === selectedScopeKey) {
+            isDirty = true;
+            scheduleRefresh();
+        }
+    }
+
+    function scheduleRefresh(): void {
+        if (stopped || readingSuspended || !isDirty || isReading || root === null) {
+            return;
+        }
+        if (refreshTimer !== null) {
+            if (!isWaitingForReferencesOnly()) {
+                return;
+            }
+            // The sources of the usual lines arrive one by one, so they are drawn once after the last one.
+            clearRefreshTimer();
+        }
+        refreshTimer = windowHost.setTimeout(() => {
+            refreshTimer = null;
+            readSelectedScope();
+        }, REFRESH_DELAY_MS);
+    }
+
+    function isWaitingForReferencesOnly(): boolean {
+        const data = readSelectedData();
+        return data !== undefined && !isCurrentUnread(data) && isReferenceUnread(data);
+    }
+
+    function readSelectedData(): ReadyData | undefined {
+        return selectedScopeKey === null ? undefined : dataByScope.get(selectedScopeKey);
+    }
+
+    function isCurrentUnread(data: ReadyData): boolean {
+        return (data.acquisitionDiagnostics?.current.dueTaskCount ?? 0) > 0;
+    }
+
+    function isReferenceUnread(data: ReadyData): boolean {
+        return (data.acquisitionDiagnostics?.reference.dueTaskCount ?? 0) > 0;
+    }
+
+    function startRankLoad(data: ReadyData): void {
+        const stayDate = activeStayDate;
+        if (
+            data.scope.kind !== "roomGroup"
+            || stayDate === null
+            || rankLoading
+            || rankSnapshot !== null
+            || rankLoadError !== null
+        ) {
+            return;
+        }
+        const generation = ++rankGeneration;
+        rankLoading = true;
+        void rankStatusDataSource.load(data.facilityId, stayDate).then((result) => {
+            if (stopped || generation !== rankGeneration) {
+                return;
+            }
+            rankLoading = false;
+            if (result.status === "ready") {
+                rankSnapshot = result.snapshot;
+            } else if (result.reason !== "aborted") {
+                rankLoadError = result.reason;
+            }
+            render();
+        });
+    }
+
+    function resolveCurve(): BookingCurveReferenceViewModel | null {
+        const data = readSelectedData();
+        if (data === undefined) {
+            return null;
+        }
+        const usedSnapshot = data.scope.kind === "roomGroup" ? rankSnapshot : null;
+        const secondarySegment = segment === "group" ? "group" : "transient";
+        const built = curveByScope.get(data.scope.key);
+        if (
+            built !== undefined
+            && built.data === data
+            && built.rankSnapshot === usedSnapshot
+            && (segment === "all" || built.secondarySegment === secondarySegment)
+        ) {
+            return built.curve;
+        }
+        const history = usedSnapshot === null
+            ? null
+            : buildBookingCurveRankHistoryViewState(usedSnapshot, data.scope);
+        const result = buildBookingCurveReferenceViewModel({
+            asOfDate: data.asOfDate,
+            facilityId: data.facilityId,
+            rankAssessmentEvents: usedSnapshot?.assessmentEvents ?? [],
+            rankEvents: history?.status === "ready" ? history.events : [],
+            readStatus: data.readStatus,
+            records: data.records,
+            scope: data.scope,
+            secondarySegment,
+            stayDate: data.stayDate
+        });
+        const curve = result.status === "ready" ? result.viewModel : null;
+        curveByScope.set(data.scope.key, { curve, data, rankSnapshot: usedSnapshot, secondarySegment });
+        return curve;
+    }
+
+    function render(): void {
+        if (root === null || !root.isConnected || activeStayDate === null) {
+            return;
+        }
+        const data = readSelectedData();
+        const hasChoice = selectedScopeKey !== null;
+        const isUnread = data === undefined ? !hasFailed : isCurrentUnread(data);
+        const pending = hasChoice && !roomsWait.expired && isUnread;
+        const hasMissingRooms = hasChoice
+            && !pending
+            && (data === undefined || data.readStatus.status !== "ready" || isCurrentUnread(data));
+        const isRoom = data?.scope.kind === "roomGroup";
+        const curve = resolveCurve();
+        renderedWidth = root.clientWidth;
+        renderBookingCurveReference(root, {
+            curve,
+            emptyText: hasChoice ? UNREAD_ROOMS_NOTICE : "この部屋タイプの比較はありません。",
+            leadDays: resolveLeadDays({
+                asOfDate: activeAsOfDate ?? getJstTodayDate(),
+                stayDate: activeStayDate
+            }) ?? 0,
+            // Without a curve the same sentence already stands in its place.
+            notice: hasMissingRooms
+                ? curve === null ? null : UNREAD_ROOMS_NOTICE
+                : isRoom && rankLoadError !== null ? UNREAD_RANKS_NOTICE : null,
+            pending,
+            referencePending: hasChoice
+                && !referenceWait.expired
+                && (data === undefined ? !hasFailed : isReferenceUnread(data)),
+            roomChoices: offersRoomChoice ? scopes.map(({ key, label }) => ({ key, label })) : [],
+            scopeKey: selectedScopeKey ?? "",
+            segment,
+            showsValues,
+            visibility,
+            width: renderedWidth
+        });
+    }
+
+    function renderAfterResize(): void {
+        if (!stopped && root !== null && root.clientWidth !== renderedWidth) {
+            render();
+        }
+    }
+
+    /** Returns false when the page already holds two blocks, which means that another copy is running. */
+    function ensureMountedRoot({ anchor, mountTarget }: BookingCurveSurface): boolean {
         const candidates = Array.from(
             documentHost.querySelectorAll<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}]`)
         );
         if (candidates.length > 1) {
             stop("suspended-duplicate-root");
-            return;
+            return false;
         }
-        const candidate = candidates[0] ?? null;
-        if (candidate !== null && candidate.parentElement !== target) {
-            candidate.remove();
+        for (const candidate of candidates) {
+            if (candidate !== root) {
+                candidate.remove();
+            }
         }
-        if (root?.isConnected !== true || root.parentElement !== target) {
-            root = candidate?.parentElement === target
-                ? candidate
-                : createBookingCurveReferenceRoot(documentHost);
-            target.append(root);
-            mountTarget = target;
-            ensureBookingCurveReferenceStyles(documentHost);
-            renderCurrentState();
-            return;
+        const isMounted = root?.isConnected === true;
+        root ??= createBookingCurveReferenceRoot(documentHost);
+        if (root.nextElementSibling !== anchor) {
+            mountTarget.insertBefore(root, anchor);
         }
         ensureBookingCurveReferenceStyles(documentHost);
-    }
-
-    function renderCurrentState(): void {
-        if (root === null || !root.isConnected || mountTarget === null) {
-            return;
+        if (!isMounted) {
+            resizeObserver.disconnect();
+            resizeObserver.observe(root);
+            render();
         }
-        const renderState: BookingCurveReferenceRenderState = state.status === "idle"
-            ? { status: "loading", stayDate: activeStayDate ?? "" }
-            : state;
-        renderBookingCurveReference(root, renderState, { narrow });
-        documentHost.documentElement.setAttribute(
-            NEXT_BOOKING_CURVE_STATE_ATTRIBUTE,
-            state.status === "ready" ? "mounted-local-reference" : state.status
-        );
+        return true;
     }
 
-    function handleDocumentClick(event: MouseEvent): void {
+    function handleClick(event: MouseEvent): void {
         if (stopped || root === null || !(event.target instanceof Element) || !root.contains(event.target)) {
             return;
         }
-        const scopeButton = event.target.closest<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE}]`);
-        if (scopeButton !== null) {
-            const scopeKey = scopeButton.getAttribute(BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE) ?? "";
-            if (
-                scopeKey !== ""
-                && scopeKey !== selectedScopeKey
-                && activeStayDate !== null
-                && activeAsOfDate !== null
-            ) {
-                event.preventDefault();
-                selectedScopeKey = scopeKey;
-                startLoad(activeStayDate, activeAsOfDate, selectedScopeKey);
-            }
+        const { target } = event;
+        const read = (attribute: string): string | null => (
+            target.closest(`[${attribute}]`)?.getAttribute(attribute) ?? null
+        );
+        const nextSegment = parseSegment(read(BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE));
+        const referenceId = read(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE);
+        if (nextSegment !== null) {
+            segment = nextSegment;
+        } else if (referenceId === "recent" || referenceId === "seasonal") {
+            visibility = { ...visibility, [referenceId]: !visibility[referenceId] };
+        } else if (read(BOOKING_CURVE_REFERENCE_VALUES_ATTRIBUTE) !== null) {
+            showsValues = !showsValues;
+        } else {
             return;
         }
-        const segmentButton = event.target.closest<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE}]`);
-        if (segmentButton !== null) {
-            const value = segmentButton.getAttribute(BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE);
-            if (value === "transient" || value === "group") {
-                event.preventDefault();
-                secondarySegment = value;
-                rebuildState();
-                root?.querySelector<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE}="${value}"]`)
-                    ?.focus({ preventScroll: true });
-            }
-            return;
-        }
-        const visibilityButton = event.target.closest<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE}]`);
-        if (visibilityButton === null) {
-            return;
-        }
-        const value = visibilityButton.getAttribute(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE);
-        if (value !== "recent" && value !== "seasonal") {
-            return;
-        }
-        event.preventDefault();
-        visibility = { ...visibility, [value]: !visibility[value] };
-        rebuildState();
-        root?.querySelector<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE}="${value}"]`)
-            ?.focus({ preventScroll: true });
+        render();
     }
 
-    function handleResize(): void {
-        const nextNarrow = windowHost.innerWidth <= 680;
-        if (nextNarrow === narrow) {
-            return;
+    /** A standard button may fade to its new colour, so the choice is only clear after the fade. */
+    function handleTransitionEnd(event: Event): void {
+        if (isStandardRoomButton(event.target)) {
+            scheduleReconcile();
         }
-        narrow = nextNarrow;
-        renderCurrentState();
+    }
+
+    function handleChange(event: Event): void {
+        const { target } = event;
+        if (
+            !stopped
+            && offersRoomChoice
+            && root !== null
+            && target instanceof HTMLSelectElement
+            && target.hasAttribute(BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE)
+            && root.contains(target)
+            && scopes.some((scope) => scope.key === target.value)
+        ) {
+            selectScope(target.value);
+        }
     }
 
     function scheduleReconcile(): void {
-        if (stopped || scheduledReconcileTimer !== null) {
+        if (stopped || reconcileTimer !== null) {
             return;
         }
-        scheduledReconcileTimer = windowHost.setTimeout(() => {
-            scheduledReconcileTimer = null;
+        reconcileTimer = windowHost.setTimeout(() => {
+            reconcileTimer = null;
             reconcile();
         }, 0);
     }
 
-    function scheduleDataRefresh(): void {
-        if (!canRefreshData() || scheduledDataRefreshTimer !== null) {
-            return;
+    /** The block stays when the browser tab is hidden, so the charts are in the same place when it is shown again. */
+    function stopReading(): void {
+        readingSuspended = true;
+        clearRefreshTimer();
+        loadGeneration += 1;
+        isReading = false;
+        dataSource.cancel();
+        if (rankLoading) {
+            rankGeneration += 1;
+            rankLoading = false;
         }
-        scheduledDataRefreshTimer = windowHost.setTimeout(() => {
-            scheduledDataRefreshTimer = null;
-            if (!canRefreshData() || activeStayDate === null || activeAsOfDate === null) {
-                return;
-            }
-            const stayDate = activeStayDate;
-            const asOfDate = activeAsOfDate;
-            const generation = ++loadGeneration;
-            void dataSource.load(stayDate, asOfDate, selectedScopeKey).then((result) => {
-                if (
-                    stopped
-                    || generation !== loadGeneration
-                    || activeStayDate !== stayDate
-                    || activeAsOfDate !== asOfDate
-                ) {
-                    return;
-                }
-                // This refresh superseded any in-flight load, so a loading view must settle
-                // on its result; a shown view only swaps in newer ready data.
-                if (result.status !== "ready" && state.status !== "loading") {
-                    return;
-                }
-                applyLoadResult(result, stayDate);
-            });
-        }, 1_500);
+        rankStatusDataSource.cancel();
+        roomsWait.clear();
+        referenceWait.clear();
     }
 
-    /** Stored-source refreshes run only while the reference is mounted on a visible surface. */
-    function canRefreshData(): boolean {
-        return !stopped
-            && !contextBlocked
-            && activeStayDate !== null
-            && activeAsOfDate !== null
-            && root?.isConnected === true
-            && mountTarget !== null
-            && documentHost.visibilityState !== "hidden";
+    /** Reads what was stored meanwhile and asks again only for the sources that are still missing. */
+    function resumeReading(): void {
+        const data = readSelectedData();
+        if (isDirty || data === undefined || isCurrentUnread(data) || isReferenceUnread(data)) {
+            hasFailed = false;
+            startWaits();
+            readSelectedScope();
+        } else {
+            startRankLoad(data);
+        }
+        render();
+        setRuntimeMarker("mounted-booking-comparison");
     }
 
-    function cancelScheduledDataRefresh(): void {
-        if (scheduledDataRefreshTimer !== null) {
-            windowHost.clearTimeout(scheduledDataRefreshTimer);
-            scheduledDataRefreshTimer = null;
+    function startWaits(): void {
+        roomsWait.start();
+        referenceWait.start();
+    }
+
+    function clearRefreshTimer(): void {
+        if (refreshTimer !== null) {
+            windowHost.clearTimeout(refreshTimer);
+            refreshTimer = null;
         }
+    }
+
+    function blockMismatchedContext(): void {
+        stopReading();
+        contextBlocked = true;
+        removeMountedArtifacts();
+        setRuntimeMarker("suspended-facility-context-mismatch");
     }
 
     function suspendForInactiveRoute(): void {
-        cancelScheduledDataRefresh();
-        loadGeneration += 1;
-        rankLoadGeneration += 1;
-        dataSource.reset();
-        rankStatusDataSource.reset();
-        activeData = null;
-        activeRankSnapshot = null;
-        rankLoadError = null;
-        rankLoading = false;
-        contextBlocked = false;
-        activeStayDate = null;
-        activeAsOfDate = null;
-        selectedScopeKey = "hotel";
-        secondarySegment = "transient";
-        visibility = { recent: true, seasonal: true };
-        state = { status: "idle" };
-        removeBookingCurveReferenceArtifacts(documentHost);
-        root = null;
-        mountTarget = null;
-        documentHost.documentElement.setAttribute(NEXT_BOOKING_CURVE_STATE_ATTRIBUTE, "suspended-route");
+        if (activeStayDate !== null || root !== null) {
+            resetContext(null, null);
+            roomsWait.clear();
+            referenceWait.clear();
+        }
+        setRuntimeMarker("suspended-route");
     }
 
-    function suspendForInactiveSurface(finalState: string): void {
-        cancelScheduledDataRefresh();
-        loadGeneration += 1;
-        rankLoadGeneration += 1;
-        dataSource.cancel();
-        rankStatusDataSource.cancel();
-        activeData = null;
-        rankLoading = false;
-        contextBlocked = false;
-        state = { status: "idle" };
-        removeBookingCurveReferenceArtifacts(documentHost);
-        root = null;
-        mountTarget = null;
-        documentHost.documentElement.setAttribute(NEXT_BOOKING_CURVE_STATE_ATTRIBUTE, finalState);
-    }
-
-    function removeMountedRoot(): void {
+    function removeMountedArtifacts(): void {
+        // The standard tab can leave the page with the block inside, where a document query no longer finds it.
         root?.remove();
+        removeBookingCurveReferenceArtifacts(documentHost);
+        resizeObserver.disconnect();
         root = null;
-        mountTarget = null;
+    }
+
+    function setRuntimeMarker(value: string): void {
+        documentHost.documentElement.setAttribute(NEXT_BOOKING_CURVE_STATE_ATTRIBUTE, value);
     }
 
     function stop(finalState = "stopped-local-reference"): void {
         if (stopped) {
             return;
         }
+        stopReading();
         stopped = true;
-        loadGeneration += 1;
-        rankLoadGeneration += 1;
         unsubscribeDataSource();
         dataSource.stop();
         rankStatusDataSource.stop();
         abortController.abort();
         observer.disconnect();
-        if (scheduledReconcileTimer !== null) {
-            windowHost.clearTimeout(scheduledReconcileTimer);
-            scheduledReconcileTimer = null;
+        if (reconcileTimer !== null) {
+            windowHost.clearTimeout(reconcileTimer);
+            reconcileTimer = null;
         }
-        cancelScheduledDataRefresh();
-        removeBookingCurveReferenceArtifacts(documentHost);
-        root = null;
-        mountTarget = null;
-        documentHost.documentElement.setAttribute(NEXT_BOOKING_CURVE_STATE_ATTRIBUTE, finalState);
+        removeMountedArtifacts();
+        setRuntimeMarker(finalState);
     }
 }
 
-export function resolveBookingCurveReferenceMountTarget(documentHost: Document): HTMLElement | null {
-    const mainHeader = documentHost.querySelector<HTMLElement>(BOOKING_CURVE_MAIN_HEADER_SELECTOR);
-    if (mainHeader === null || !isVisiblyRendered(mainHeader)) {
-        return null;
-    }
-    const target = mainHeader.parentElement;
-    if (!(target instanceof HTMLElement)) {
-        return null;
-    }
-    const subHeader = target.querySelector<HTMLElement>(BOOKING_CURVE_SUB_HEADER_SELECTOR);
-    return subHeader !== null && isVisiblyRendered(subHeader) ? target : null;
-}
-
-function isVisiblyRendered(element: HTMLElement): boolean {
-    if (
-        element.hidden
-        || element.closest('[hidden], [aria-hidden="true"], [inert]') !== null
-        || element.getClientRects().length === 0
-    ) {
-        return false;
-    }
-    const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-    return style?.display !== "none"
-        && style?.visibility !== "hidden"
-        && style?.visibility !== "collapse"
-        && Number(style?.opacity ?? "1") > 0;
+function resolveBookingCurveSurface(documentHost: Document): BookingCurveSurface | null {
+    const anchor = documentHost.querySelector<HTMLElement>(STANDARD_CHART_HEADER_SELECTOR);
+    const mountTarget = anchor?.parentElement ?? null;
+    return anchor !== null && mountTarget !== null && isVisiblyRendered(anchor) ? { anchor, mountTarget } : null;
 }

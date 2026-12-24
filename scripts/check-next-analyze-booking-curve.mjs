@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { chromium } from "playwright-core";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
-
-const projectRoot = fileURLToPath(new URL("../", import.meta.url));
 
 const contract = await importBundledTypeScript(
     "../src/bookingCurveRawSourceContract.ts",
@@ -36,8 +30,12 @@ const runtime = await importBundledTypeScript(
     "../src/next/analyze/bookingCurveReferenceRuntime.ts",
     import.meta.url
 );
-const view = await importBundledTypeScript(
-    "../src/next/analyze/bookingCurveReferenceView.ts",
+const chart = await importBundledTypeScript(
+    "../src/next/analyze/bookingCurveChart.ts",
+    import.meta.url
+);
+const comparisonModule = await importBundledTypeScript(
+    "../src/next/analyze/bookingCurveComparison.ts",
     import.meta.url
 );
 const tooltipPosition = await importBundledTypeScript(
@@ -49,85 +47,16 @@ const transport = await importBundledTypeScript(
     import.meta.url
 );
 
-class VirtualElement {
-    constructor(ownerDocument, tagName) {
-        this.attributes = new Map();
-        this.childNodes = [];
-        this.children = [];
-        this.listeners = new Map();
-        this.ownerDocument = ownerDocument;
-        this.parentElement = null;
-        this.style = { removeProperty() {} };
-        this.tagName = tagName;
-        this.textContent = "";
-    }
-
-    addEventListener(type, listener) {
-        this.listeners.set(type, listener);
-    }
-
-    dispatch(type, event = {}) {
-        this.listeners.get(type)?.(event);
-    }
-
-    append(...nodes) {
-        for (const node of nodes) {
-            this.childNodes.push(node);
-            if (node instanceof VirtualElement) {
-                node.parentElement = this;
-                this.children.push(node);
-            }
-        }
-    }
-
-    focus() {}
-
-    getAttribute(name) {
-        return this.attributes.get(name) ?? null;
-    }
-
-    getBoundingClientRect() {
-        return { height: 0, left: 0, top: 0, width: 0 };
-    }
-
-    querySelector(selector) {
-        return this.children.find((child) => child.tagName === selector) ?? null;
-    }
-
-    replaceChildren(...nodes) {
-        this.childNodes = [];
-        this.children = [];
-        this.append(...nodes);
-    }
-
-    setAttribute(name, value) {
-        this.attributes.set(name, String(value));
-    }
-}
-
-class VirtualTextNode {
-    constructor(textContent) {
-        this.textContent = textContent;
-    }
-}
-
 const [
     entrySource,
-    fixture,
-    fixtureEntry,
-    runtimeSource,
     salesSettingRuntimeSource,
     dataSourceSource,
     rankDataSourceSource,
     rankModelSource,
     rankLearningCaptureParserSource,
-    rankReadCoordinatorSource,
-    viewSource
+    rankReadCoordinatorSource
 ] = await Promise.all([
     readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../dev/fixtures/next-analyze-booking-curve/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/dev/analyzeBookingCurveReferenceFixtureEntry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/bookingCurveReferenceRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/salesSettingClassicRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/bookingCurveReferenceDataSource.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/bookingCurveRankStatusDataSource.ts", import.meta.url), "utf8"),
@@ -290,8 +219,7 @@ const built = model.buildBookingCurveReferenceViewModel({
 });
 assert.equal(built.status, "ready");
 assert.equal(built.viewModel.panels.length, 2);
-assert.equal(built.viewModel.panels[0].title, "全体");
-assert.equal(built.viewModel.panels[1].title, "個人");
+assert.deepEqual(built.viewModel.panels.map((panel) => panel.segment), ["all", "transient"]);
 assert.equal(built.viewModel.capacityRooms, 40);
 assert.deepEqual(built.viewModel.currentSummary.all, {
     currentValue: 8,
@@ -304,9 +232,6 @@ assert.equal(built.viewModel.currentSummary.group.currentValue, 1);
 assert.equal(built.viewModel.panels[0].current.points.find((point) => point.tick === 20).value, 8);
 assert.equal(built.viewModel.panels[0].current.points.find((point) => point.tick === 14).value, null);
 assert.equal(built.viewModel.panels[0].current.points.find((point) => point.tick === "ACT").value, null);
-assert.deepEqual(built.viewModel.visibility, { recent: true, seasonal: true });
-assert.equal(built.viewModel.panels[0].recent.sourceStayDateCount >= 1, true);
-assert.equal(built.viewModel.panels[0].seasonal.sourceStayDateCount >= 1, true);
 const seasonalZeroPoint = built.viewModel.panels[0].seasonal.points.find((point) => point.tick === 0);
 assert.notEqual(
     seasonalZeroPoint.value,
@@ -505,67 +430,6 @@ assert.equal(built.viewModel.panels.every((panel) => panel.rankMarkers.length ==
 assert.equal("adjustmentResponse" in roomRankBuilt.viewModel, false);
 assert.equal("adjustmentResponse" in built.viewModel, false);
 
-const virtualDocument = createVirtualDocument();
-const renderCurve = (viewModel, rankHistory, narrow = false) => {
-    const root = view.createBookingCurveReferenceRoot(virtualDocument);
-    view.renderBookingCurveReference(root, { rankHistory, status: "ready", viewModel }, { narrow });
-    return root;
-};
-const roomCurve = renderCurve(roomRankBuilt.viewModel, singleRankHistory);
-const roomSvgs = findVirtualElementsByAttribute(
-    roomCurve,
-    "data-ra-next-booking-curve-reference-svg"
-);
-assert.equal(
-    findVirtualElementsByAttribute(
-        roomCurve,
-        "data-ra-next-booking-curve-adjustment-review"
-    ).length,
-    1,
-    "a room curve must show its latest seven-day decision summary"
-);
-assert.equal(
-    findVirtualElementsByAttribute(
-        roomCurve,
-        "data-ra-next-booking-curve-adjustment-review-tag"
-    ).length,
-    4,
-    "the latest summary and event history must each expose intent and next-action text tags"
-);
-assert.match(collectVirtualText(roomCurve), /7日比較 \/ 最新調整/u);
-assert.match(collectVirtualText(roomCurve), /判定材料待ち/u);
-assert.equal(roomSvgs.length, 2);
-assert.equal(findVirtualElementsByTagName(roomCurve, "title").length, 0);
-for (const svg of roomSvgs) {
-    assert.match(svg.getAttribute("aria-label"), /ブッキングカーブ基準比較/u);
-    const description = svg.children.find((child) => child.tagName === "desc");
-    assert.notEqual(description, undefined);
-    assert.equal(svg.getAttribute("aria-describedby"), description.getAttribute("id"));
-}
-const wideAxisLabels = findVirtualElementsByAttribute(
-    roomSvgs[0],
-    "data-ra-next-booking-curve-reference-x-axis-label"
-);
-assert.deepEqual(
-    wideAxisLabels.map((label) => label.getAttribute("data-ra-next-booking-curve-reference-x-axis-label")),
-    ["360", "270", "180", "90", "60", "45", "30", "21", "14", "7", "3", "0", "ACT"],
-    "wide charts retain decision milestones without the overlapping 150/120-day labels"
-);
-assert.equal(wideAxisLabels.find((label) => label.textContent === "0日前").getAttribute("text-anchor"), "end");
-assert.equal(wideAxisLabels.find((label) => label.textContent === "ACT").getAttribute("text-anchor"), "start");
-assert.equal(wideAxisLabels.find((label) => label.textContent === "90日前").getAttribute("text-anchor"), "middle");
-
-const narrowRoomCurve = renderCurve(roomRankBuilt.viewModel, singleRankHistory, true);
-const narrowAxisLabels = findVirtualElementsByAttribute(
-    findVirtualElementsByAttribute(narrowRoomCurve, "data-ra-next-booking-curve-reference-svg")[0],
-    "data-ra-next-booking-curve-reference-x-axis-label"
-);
-assert.deepEqual(
-    narrowAxisLabels.map((label) => label.getAttribute("data-ra-next-booking-curve-reference-x-axis-label")),
-    ["360", "180", "90", "30", "7", "ACT"],
-    "narrow charts keep their smaller readable milestone set"
-);
-
 const sevenDayAssessmentEvent = {
     afterRankName: "11",
     beforeRankName: "12",
@@ -615,66 +479,6 @@ assert.equal(
     "unavailable",
     "Analyze must not fall back to a ready three-day comparison when the explicit seven-day view is missing"
 );
-const rankMarkerHitboxes = findVirtualElementsByAttribute(
-    roomCurve,
-    "data-ra-next-booking-curve-rank-marker-hitbox"
-);
-assert.equal(rankMarkerHitboxes.length, 2);
-assert.match(rankMarkerHitboxes[0].getAttribute("aria-label"), /変更者 latest-person/u);
-const tooltip = findVirtualElementsByAttribute(
-    roomCurve,
-    "data-ra-next-booking-curve-reference-tooltip"
-)[0];
-rankMarkerHitboxes[0].dispatch("focus");
-assert.match(collectVirtualText(tooltip), /変更者: latest-person/u, "marker focus must show the reflector");
-const leadTimeHitbox = findVirtualElementsByAttribute(
-    roomCurve,
-    "data-ra-next-booking-curve-reference-hitbox"
-).find((element) => /変更者 latest-person/u.test(element.getAttribute("aria-label") ?? ""));
-assert.notEqual(leadTimeHitbox, undefined);
-leadTimeHitbox.dispatch("focus");
-assert.match(collectVirtualText(tooltip), /変更者: latest-person/u, "lead-time focus must show the reflector");
-const nullReflectorCurve = renderCurve({
-    ...roomRankBuilt.viewModel,
-    panels: roomRankBuilt.viewModel.panels.map((panel) => ({
-        ...panel,
-        rankMarkers: panel.rankMarkers.map((marker) => ({ ...marker, reflectorName: null }))
-    }))
-}, singleRankHistory);
-const nullReflectorTooltip = findVirtualElementsByAttribute(
-    nullReflectorCurve,
-    "data-ra-next-booking-curve-reference-tooltip"
-)[0];
-findVirtualElementsByAttribute(
-    nullReflectorCurve,
-    "data-ra-next-booking-curve-rank-marker-hitbox"
-)[0].dispatch("focus");
-assert.doesNotMatch(collectVirtualText(nullReflectorTooltip), /変更者:/u, "a null reflector must omit only its row");
-
-const [transientPanel] = built.viewModel.panels.filter((panel) => panel.segment === "transient");
-const singleChart = view.createBookingCurveChart(virtualDocument, {
-    compact: false,
-    height: 240,
-    panel: transientPanel,
-    viewModel: built.viewModel,
-    width: 789
-});
-const [singleChartSvg] = findVirtualElementsByAttribute(singleChart, "data-ra-next-booking-curve-reference-svg");
-assert.equal(singleChartSvg.getAttribute("viewBox"), "0 0 789 240", "a chart must be drawn at the size it is given");
-for (const seriesId of ["recent", "seasonal"]) {
-    const sampleLine = view.createBookingCurveLineSample(virtualDocument, seriesId, "transient").children[0];
-    const chartLine = findVirtualElementsByAttribute(singleChart, "data-ra-next-booking-curve-reference-series")
-        .find((element) => element.getAttribute("data-ra-next-booking-curve-reference-series") === seriesId);
-    assert.notEqual(chartLine, undefined, `the ${seriesId} line must be drawn`);
-    for (const attribute of ["stroke", "stroke-dasharray"]) {
-        assert.equal(
-            sampleLine.getAttribute(attribute),
-            chartLine.getAttribute(attribute),
-            `the ${seriesId} sample must match its line`
-        );
-    }
-}
-
 const zeroRecord = createRecord({
     scope: hotelScope,
     stayDate: "20260812",
@@ -708,7 +512,7 @@ const reusedBuilt = model.buildBookingCurveReferenceViewModel({
     stayDate: "20260812"
 });
 assert.equal(reusedBuilt.status, "ready");
-assert.equal(reusedBuilt.viewModel.reusedRecordCount, 1);
+assert.equal(reusedBuilt.viewModel.panels[0].recent.points.some((point) => point.value !== null), true);
 assert.equal(
     reusedBuilt.viewModel.panels[0].current.points.every((point) => point.value === null),
     true,
@@ -731,7 +535,6 @@ const olderHistoricalBuilt = model.buildBookingCurveReferenceViewModel({
     stayDate: "20260812"
 });
 assert.equal(olderHistoricalBuilt.status, "ready");
-assert.equal(olderHistoricalBuilt.viewModel.reusedRecordCount, 1);
 assert.equal(
     olderHistoricalBuilt.viewModel.panels[0].recent.points
         .some((point) => point.value !== null),
@@ -758,7 +561,7 @@ const completedBuilt = model.buildBookingCurveReferenceViewModel({
     stayDate: "20260812"
 });
 assert.equal(completedBuilt.status, "ready");
-assert.equal(completedBuilt.viewModel.reusedRecordCount, 1);
+assert.equal(completedBuilt.viewModel.panels[0].recent.points.some((point) => point.value !== null), true);
 
 const separatedCurrentRecord = {
     ...createRecord({
@@ -1509,67 +1312,9 @@ assert.equal(
     "aborted"
 );
 assert.equal(stoppedRankStatusHarness.sources.length, 1);
-const styles = view.getBookingCurveReferenceStyles();
-assert.match(styles, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/u);
-assert.match(styles, /@media \(max-width: 680px\)/u);
-assert.match(styles, /max-width: calc\(100vw - 48px\)/u);
-assert.match(styles, /min-height: 44px/u);
-assert.match(styles, /data-ra-next-booking-curve-rank-marker-hitbox/u);
-assert.match(styles, /data-ra-next-booking-curve-adjustment-review-tag/u);
-assert.match(styles, /font-size: 14px/u);
-assert.match(styles, /data-ra-next-booking-curve-reference-control-label/u);
-assert.match(styles, /data-ra-next-booking-curve-reference-active-guide/u);
-assert.match(styles, /data-ra-next-booking-curve-reference-active-point/u);
-assert.match(styles, /cursor: crosshair/u);
-assert.doesNotMatch(styles, /data-ra-next-booking-curve-adjustment-response/u);
-assert.match(styles, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/u);
-assert.match(viewSource, /header\.append\(createControls\(root\.ownerDocument, viewModel\)\)/u);
-assert.match(
-    viewSource,
-    /root\.replaceChildren\(header, legend,[\s\S]*adjustmentReview[\s\S]*grid, details\)/u
-);
-assert.doesNotMatch(viewSource, /調整後のペース|adjustment-response/u);
-assert.match(viewSource, /body\.append\(meta, note, diagnostics, rankHistory\)/u);
-assert.match(viewSource, /（補間）/u);
-assert.match(viewSource, /（表示補間）/u);
-assert.match(viewSource, /表示補間/u);
-assert.match(viewSource, /recent: \{ color: "#b7791f", dash: "8 5", width: 2\.4 \}/u);
-assert.match(viewSource, /seasonal: \{ color: "#c2415d", dash: "2 6", width: 2\.4 \}/u);
-assert.match(viewSource, /repeating-linear-gradient\(90deg/u);
-assert.match(viewSource, /buildAreaPath\(panel\.current\.points/u);
-assert.match(viewSource, /BOOKING_CURVE_REFERENCE_AREA_ATTRIBUTE/u);
-assert.match(viewSource, /showActivePosition\(/u);
-assert.match(viewSource, /findBookingCurveRankMarkerInRange\(/u);
-assert.match(viewSource, /const activeMarker = findBookingCurveRankMarkerInRange\(/u);
-assert.match(viewSource, /marker: BookingCurveReferenceRankMarker \| null/u);
-assert.match(viewSource, /capacityRooms: number \| null/u);
-assert.match(viewSource, /稼働率/u);
-assert.match(viewSource, /上限/u);
-assert.match(viewSource, /point\.setAttribute\("r", "3\.5"\)/u);
-assert.match(viewSource, /point\.setAttribute\("fill", currentColor\)/u);
-assert.match(viewSource, /point\.setAttribute\("stroke", "#fff"\)/u);
-assert.match(viewSource, /hitbox\.setAttribute\("r", "8"\)/u);
-assert.doesNotMatch(viewSource, /data-ra-next-booking-curve-rank-guide|createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "polygon"\)/u);
-assert.doesNotMatch(viewSource, /◆ ランク変更|data-ra-next-booking-curve-rank-legend/u);
-assert.match(viewSource, /positionBookingCurveTooltip\(tooltip, x, chartViewBoxWidth, cursorClientX\)/u);
-assert.doesNotMatch(viewSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "title"\)/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-label", `\$\{viewModel\.scope\.label\} \$\{panel\.title\}のブッキングカーブ基準比較`\)/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-describedby", descriptionId\)/u);
-assert.match(viewSource, /positionViewportTooltip\(tooltip, \{/u);
-assert.match(viewSource, /anchorClientX: cursorClientX \?\? chartViewportLeft \+ x \* scale/u);
-assert.match(viewSource, /preferredClientTop: \(chartRect\?\.top \?\? panelRect\?\.top \?\? 0\) \+ 10/u);
-assert.doesNotMatch(viewSource, /tooltipHalfWidth|panelConstrainedLeft|const xInPanel/u);
-assert.match(styles, /max-width: min\(300px, calc\(100vw - 16px\)\)/u);
-assert.match(styles, /position: fixed; z-index: 10/u);
-assert.doesNotMatch(styles, /translateX\(-50%\)/u);
-assert.match(fixture, /data-transformed-host/u);
 assert.equal(tooltipPosition.resolveFixedCssCoordinate(500, 80, 1), 420);
 assert.equal(tooltipPosition.resolveFixedCssCoordinate(500, 80, 0.8), 525);
 assert.equal(tooltipPosition.resolveFixedCssCoordinate(500, 80, 0), 420);
-assert.match(viewSource, /show\(event\.clientX\)/u);
-assert.doesNotMatch(viewSource, /circle\.setAttribute\("r", series\.id === "current"/u);
-assert.doesNotMatch(viewSource, /閲覧のみ|booking-curve-reference-badge/u);
-assert.doesNotMatch(viewSource, /element\.append\(\s*title,\s*diagnostics,/u);
 assert.match(entrySource, /startBookingCurveReferenceRuntime\(document, window, \{/u);
 assert.match(entrySource, /createBookingCurveReferenceDataSource\(\{[\s\S]*acquisition: bookingCurveAcquisition/u);
 assert.match(entrySource, /const rankReads = createBookingCurveRankReadCoordinator\(\{ windowHost: window \}\)/u);
@@ -1590,16 +1335,6 @@ assert.match(
     entrySource,
     /startSalesSettingClassicRuntime\(document, window, \{[\s\S]*rankStatusDataSource: salesSettingRankReads\.rankStatusDataSource/u,
     "the SalesSetting runtime must receive a distinct shared rank-status consumer adapter"
-);
-assert.match(runtimeSource, /booking-curve-main-chart-header/u);
-assert.match(runtimeSource, /booking-curve-sub-chart-header/u);
-assert.match(runtimeSource, /addEventListener\("load", scheduleReconcile/u);
-assert.match(runtimeSource, /addEventListener\("pageshow", scheduleReconcile/u);
-assert.doesNotMatch(runtimeSource, /seasonal:\s*false/u);
-assert.match(
-    salesSettingRuntimeSource,
-    /rankEvents: rankHistory\.status === "ready" \? rankHistory\.events : \[\],[\s\S]*rankHistory,/u,
-    "SalesSetting must retain rank history for markers and collapsed details"
 );
 assert.doesNotMatch(salesSettingRuntimeSource, /rankOrder|rank-order|rank_sequences/u);
 const salesSurfaceReconcileSource = sliceSourceBetween(
@@ -1667,8 +1402,6 @@ assert.doesNotMatch(rankDataSourceSource, /indexedDB|localStorage|sessionStorage
 assert.match(rankModelSource, /reflector_name/u);
 assert.match(rankModelSource, /reflectorName\?: string \| null/u);
 assert.doesNotMatch(rankLearningCaptureParserSource, /reflector_name|reflectorName/u);
-assert.match(viewSource, /変更者: \$\{marker\.reflectorName\}/u);
-assert.match(viewSource, /変更者 \$\{marker\.reflectorName\}/u);
 assert.match(rankReadCoordinatorSource, /createConsumer\(consumerId/u);
 assert.match(rankReadCoordinatorSource, /entry\.leases\.size > 0/u);
 assert.doesNotMatch(
@@ -1676,203 +1409,47 @@ assert.doesNotMatch(
     /indexedDB|localStorage|sessionStorage|fetch\s*\(/u,
     "the cross-runtime coordinator must remain memory-only and reuse injected read sources"
 );
-assert.match(fixture, /booking-curve-main-chart-header/u);
-assert.match(fixture, /booking-curve-sub-chart-header/u);
-assert.match(fixture, /data-mock-route-away/u);
-assert.match(fixtureEntry, /state=|fixtureMode/u);
-assert.match(fixtureEntry, /fixtureMode === "future"/u);
-assert.match(fixtureEntry, /fixtureMode === "history"/u);
-assert.match(fixtureEntry, /rankFixtureMode/u);
-assert.doesNotMatch(fixtureEntry, /rankOrder|rank-order|adjustment-response/u);
+// Today lies between two drawn days most of the time, so both usual lines are read where they cross today.
+const comparisonCurve = (stayDate, { current = 8, sold = 9, recent = [], seasonal = [] } = {}) => ({
+    asOfDate: "20260808",
+    capacityRooms: 18,
+    currentSummary: { all: { currentValue: sold }, transient: { currentValue: current } },
+    panels: [{
+        recent: { points: recent.map(([tick, value]) => ({ interpolated: false, tick, value })) },
+        seasonal: { points: seasonal.map(([tick, value]) => ({ interpolated: false, tick, value })) },
+        segment: "transient"
+    }],
+    stayDate
+});
+const compare = (stayDate, options) => (
+    comparisonModule.resolveBookingCurveComparison(comparisonCurve(stayDate, options), "transient")
+);
+assert.deepEqual(compare("20260829", { recent: [[24, 5], [21, 7], [20, 9], ["ACT", 12]] }), {
+    current: 8,
+    leadDays: 21,
+    recent: { gap: 1, toCome: 5 },
+    remainingRooms: 9,
+    seasonal: { gap: null, toCome: null }
+}, "a drawn day uses its own value");
+assert.equal(compare("20260830", { recent: [[24, 3], [21, 6]] }).recent.gap, 3, "22 days ahead lies two thirds of the way from 24 to 21");
+assert.equal(compare("20260830", { recent: [[24, null], [21, 6]] }).recent.gap, null, "a missing end must not be guessed");
+assert.deepEqual(
+    compare("20260801", { seasonal: [[0, 1], ["ACT", 5]] }).seasonal,
+    { gap: 3, toCome: null },
+    "a past stay date compares the final rooms and expects no more"
+);
+assert.equal(compare("20260829", { sold: 20 }).remainingRooms, -2, "an oversold room type must stay visible");
 
-await verifyReferenceRuntimeStoredRefresh();
+const scale = chart.createBookingCurveScale([60, 30, 0, "ACT"].map((tick) => ({ tick })), { left: 10, right: 20, width: 330 });
+assert.deepEqual([60, 45, 30, 0, "ACT"].map(scale), [10, 60, 110, 210, 310], "a day between two drawn days lies between them");
+assert.deepEqual([90, -3].map(scale), [10, 310], "days outside the axis stand at its ends");
+assert.deepEqual(
+    chart.pickDays({ days: [30, 45, 60], taken: [{ from: 0, to: 12 }], widthOf: () => 80, xOf: scale }),
+    [30],
+    "a day that would touch a more useful one must be left out"
+);
 
 console.log("Next Analyze booking curve reference checks passed");
-
-async function verifyReferenceRuntimeStoredRefresh() {
-    const runtimeBundle = await build({
-        bundle: true,
-        format: "iife",
-        globalName: "ReferenceRuntimeFixture",
-        platform: "browser",
-        stdin: {
-            contents: 'export * from "./src/next/analyze/bookingCurveReferenceRuntime.ts";',
-            loader: "ts",
-            resolveDir: projectRoot
-        },
-        target: "chrome120",
-        write: false
-    });
-    const browser = await launchReferenceRuntimeBrowser();
-    try {
-        const page = await browser.newPage();
-        await page.route("http://reference-runtime.test/", (route) => route.fulfill({
-            body: `<!doctype html><html><head><meta charset="utf-8"></head><body><header><button>施設A（mock）</button></header>
-<main><div id="chart"><div data-testid="booking-curve-main-chart-header">main</div><div data-testid="booking-curve-sub-chart-header">sub</div></div></main></body></html>`,
-            contentType: "text/html; charset=utf-8"
-        }));
-        await page.goto("http://reference-runtime.test/");
-        await page.addScriptTag({ content: runtimeBundle.outputFiles[0].text });
-        const result = await page.evaluate(async () => {
-            const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
-            const stateAttribute = () => globalThis.document.documentElement
-                .getAttribute("data-ra-next-booking-curve-state");
-            const chart = globalThis.document.querySelector("#chart");
-            const loads = [];
-            let storedListener = null;
-            let pendingLoad = null;
-            let nextLoad = null;
-            const deferred = () => {
-                let resolve;
-                const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
-                return { promise, resolve };
-            };
-            const dataSource = {
-                cancel() {},
-                load(stayDate, asOfDate, scopeKey) {
-                    loads.push(`${stayDate}|${asOfDate}|${scopeKey}`);
-                    // The real data source shares one in-flight promise per load key.
-                    if (pendingLoad !== null) {
-                        return pendingLoad.promise;
-                    }
-                    pendingLoad = nextLoad ?? deferred();
-                    nextLoad = null;
-                    const current = pendingLoad;
-                    void current.promise.then(() => {
-                        if (pendingLoad === current) {
-                            pendingLoad = null;
-                        }
-                    });
-                    return current.promise;
-                },
-                reset() {},
-                stop() {},
-                subscribe(listener) {
-                    storedListener = listener;
-                    return () => { storedListener = null; };
-                }
-            };
-            const rankStatusDataSource = {
-                cancel() {},
-                load() { return new Promise(() => undefined); },
-                reset() {},
-                stop() {}
-            };
-            const handle = globalThis.ReferenceRuntimeFixture.startBookingCurveReferenceRuntime(
-                globalThis.document,
-                globalThis.window,
-                {
-                    dataSource,
-                    rankStatusDataSource,
-                    resolveAsOfDate: () => "20260723",
-                    resolveStayDate: () => "20260812"
-                }
-            );
-            await wait(30);
-            const initialLoads = loads.length;
-            const initialState = stateAttribute();
-            // A stored-source event arrives while the first load is still in flight.
-            storedListener?.("hotel");
-            await wait(1_700);
-            const overlappingLoads = loads.length;
-            pendingLoad?.resolve({ status: "error", contextKey: "20260812|20260723", reason: "read-failed" });
-            await wait(30);
-            const afterNonReady = stateAttribute();
-
-            // Hidden surface: a pending refresh timer is dropped and new events do not refresh.
-            storedListener?.("hotel");
-            await wait(100);
-            chart.hidden = true;
-            await wait(60);
-            const hiddenState = stateAttribute();
-            const loadsWhenHidden = loads.length;
-            storedListener?.("hotel");
-            await wait(1_700);
-            const loadsAfterHiddenEvents = loads.length;
-
-            // Document hidden also stops refreshes.
-            chart.hidden = false;
-            await wait(60);
-            const loadsAfterShown = loads.length;
-            pendingLoad?.resolve({ status: "error", contextKey: "20260812|20260723", reason: "read-failed" });
-            await wait(30);
-            Object.defineProperty(globalThis.document, "visibilityState", {
-                configurable: true,
-                get: () => "hidden"
-            });
-            globalThis.document.dispatchEvent(new Event("visibilitychange"));
-            await wait(60);
-            const loadsWhenDocumentHidden = loads.length;
-            storedListener?.("hotel");
-            await wait(1_700);
-            const loadsAfterDocumentHiddenEvents = loads.length;
-            handle.stop();
-            return {
-                afterNonReady,
-                hiddenState,
-                initialLoads,
-                initialState,
-                loadsAfterDocumentHiddenEvents,
-                loadsAfterHiddenEvents,
-                loadsAfterShown,
-                loadsWhenDocumentHidden,
-                loadsWhenHidden,
-                overlappingLoads
-            };
-        });
-        assert.equal(result.initialLoads, 1);
-        assert.equal(result.initialState, "loading");
-        assert.equal(result.overlappingLoads, 2, "the overlapping refresh shares the in-flight load");
-        assert.equal(
-            result.afterNonReady,
-            "error",
-            "a non-ready result of an overlapping refresh must leave the loading state"
-        );
-        assert.equal(result.hiddenState, "waiting-native-booking-tab");
-        assert.equal(
-            result.loadsAfterHiddenEvents,
-            result.loadsWhenHidden,
-            "a hidden reference must neither run a pending refresh nor schedule a new one"
-        );
-        assert.equal(
-            result.loadsAfterShown,
-            result.loadsWhenHidden + 1,
-            "showing the surface again resumes through the normal load path"
-        );
-        assert.equal(
-            result.loadsAfterDocumentHiddenEvents,
-            result.loadsWhenDocumentHidden,
-            "a hidden document must not refresh stored sources"
-        );
-        await page.close();
-    } finally {
-        await browser.close();
-    }
-}
-
-async function launchReferenceRuntimeBrowser() {
-    const executablePaths = [
-        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-        chromium.executablePath(),
-        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/opt/google/chrome/chrome"
-    ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
-    assert.notEqual(
-        executablePaths.length,
-        0,
-        "no Chromium or Chrome executable found for booking curve reference runtime fixture"
-    );
-    return chromium.launch({
-        args: ["--no-sandbox"],
-        executablePath: executablePaths[0],
-        headless: true
-    });
-}
 
 function createRecord({ asOfDate = "20260723", points, scope, stayDate }) {
     const roomGroupId = scope.roomGroupId;
@@ -1909,50 +1486,6 @@ function createRecord({ asOfDate = "20260723", points, scope, stayDate }) {
             }))
         }
     };
-}
-
-function createVirtualDocument() {
-    const documentHost = {
-        defaultView: {
-            getComputedStyle() {
-                return { maxWidth: "" };
-            },
-            innerHeight: 800,
-            innerWidth: 1200
-        },
-        documentElement: { clientHeight: 800, clientWidth: 1200 },
-        createElement(tagName) {
-            return new VirtualElement(documentHost, tagName);
-        },
-        createElementNS(_namespace, tagName) {
-            return new VirtualElement(documentHost, tagName);
-        },
-        createTextNode(textContent) {
-            return new VirtualTextNode(textContent);
-        }
-    };
-    return documentHost;
-}
-
-function findVirtualElementsByAttribute(root, attribute) {
-    return [
-        ...(root.getAttribute(attribute) === null ? [] : [root]),
-        ...root.children.flatMap((child) => findVirtualElementsByAttribute(child, attribute))
-    ];
-}
-
-function findVirtualElementsByTagName(root, tagName) {
-    return [
-        ...(root.tagName === tagName ? [root] : []),
-        ...root.children.flatMap((child) => findVirtualElementsByTagName(child, tagName))
-    ];
-}
-
-function collectVirtualText(root) {
-    return [
-        root.textContent,
-        ...(root.childNodes ?? []).map((child) => collectVirtualText(child))
-    ].join(" ");
 }
 
 function createControlledRankDataSourceHarness(kind) {

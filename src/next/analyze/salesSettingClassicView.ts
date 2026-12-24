@@ -1,27 +1,43 @@
-import { shiftDate, type CurveSegment } from "../../curveCore";
-import type { AdjustmentReviewDirection } from "../adjustmentReview/adjustmentReviewModel";
+import type { CurveSegment } from "../../curveCore";
 import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
+import {
+    createSegmentButtons,
+    getSegmentButtonStyles,
+    getSegmentLabel,
+    type SegmentButtons
+} from "../ui/segmentButtons";
+import {
+    describeChange,
+    formatRooms,
+    getTableCellStyles,
+    setCell,
+    type CellContent
+} from "../ui/tableCell";
 import {
     attachTextTooltip,
     getTextTooltipStyles,
     TEXT_TOOLTIP_TRIGGER_ATTRIBUTE
 } from "../ui/textTooltip";
+import {
+    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
+    BOOKING_CURVE_REFERENCES,
+    createBookingCurveChart,
+    createBookingCurveLineSample,
+    getBookingCurveChartStyles
+} from "./bookingCurveChart";
+import { resolveBookingCurveComparison, type BookingCurveReferenceId } from "./bookingCurveComparison";
 import type {
     BookingCurveReferenceViewModel,
     BookingCurveReferenceVisibility
 } from "./bookingCurveReferenceModel";
 import {
-    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
-    createBookingCurveChart,
-    createBookingCurveLineSample,
-    createBookingCurveValueTable,
-    getBookingCurveChartStyles
-} from "./bookingCurveReferenceView";
-import {
-    resolveSalesSettingReferenceGap,
-    type SalesSettingClassicRankSummary,
-    type SalesSettingRoomRow
-} from "./salesSettingClassicModel";
+    createBookingCurveTables,
+    describePace,
+    formatRankChange,
+    PACE_HELP,
+    PACE_LABEL
+} from "./bookingCurveTables";
+import type { SalesSettingRoomRow } from "./salesSettingClassicModel";
 
 export const SALES_SETTING_CLASSIC_ROOT_ATTRIBUTE = "data-ra-next-sales-setting-classic-root";
 export const SALES_SETTING_CLASSIC_STYLE_ATTRIBUTE = "data-ra-next-sales-setting-classic-style";
@@ -37,20 +53,7 @@ const MAXIMUM_LIST_WIDTH = 700;
 const LIST_SHARE = 0.45;
 const COLUMN_GAP = 24;
 const MINIMUM_CURVE_WIDTH = 340;
-const COMPACT_CURVE_WIDTH = 560;
 const CURVE_HEIGHT = 240;
-const PACE_HELP = "調整の前の7日間と、後の7日間に増えた個人予約の室数です。";
-const SEGMENTS: readonly { label: string; value: CurveSegment }[] = [
-    { label: "全体", value: "all" },
-    { label: "個人", value: "transient" },
-    { label: "団体", value: "group" }
-];
-const REFERENCES = [
-    { help: "直近90日の同じ曜日の平均です。新しい日ほど重く数えます。", id: "recent", label: "直近型" },
-    { help: "前年と2年前の、同じ月の同じ曜日の平均です。", id: "seasonal", label: "季節型" }
-] as const;
-
-type ReferenceId = typeof REFERENCES[number]["id"];
 
 export interface SalesSettingClassicNativeCard {
     cardElement: HTMLElement;
@@ -59,7 +62,6 @@ export interface SalesSettingClassicNativeCard {
 }
 
 export interface SalesSettingLayout {
-    compact: boolean;
     curveWidth: number;
     /** Null when the curve is placed below the list. */
     listWidth: number | null;
@@ -85,16 +87,7 @@ export interface SalesSettingClassicRenderState {
     visibility: BookingCurveReferenceVisibility;
 }
 
-interface CellContent {
-    notable?: boolean;
-    pending?: boolean;
-    text: string;
-    tip?: string;
-    tone?: "decrease" | "increase";
-}
-
 interface CurveInputs {
-    compact: boolean;
     curve: BookingCurveReferenceViewModel | null;
     curveWidth: number;
     pending: boolean;
@@ -108,21 +101,19 @@ interface OverviewFrame {
     curveBody: HTMLElement;
     curveInputs: CurveInputs | null;
     currentRooms: HTMLElement;
-    currentSample: HTMLElement;
     heading: HTMLElement;
     jump: HTMLButtonElement;
     notice: HTMLElement;
     overview: HTMLElement;
-    references: Record<ReferenceId, { button: HTMLButtonElement; label: HTMLElement }>;
+    references: Record<BookingCurveReferenceId, { button: HTMLButtonElement; label: HTMLElement }>;
     rowKeys: string;
     segmentHeader: HTMLElement;
-    segments: readonly HTMLButtonElement[];
+    segments: SegmentButtons;
     tableBody: HTMLTableSectionElement;
     values: HTMLButtonElement;
 }
 
 const frames = new WeakMap<HTMLElement, OverviewFrame>();
-const cellSignatures = new WeakMap<HTMLElement, string>();
 
 export function resolveSalesSettingLayout(containerWidth: number): SalesSettingLayout {
     const listWidth = containerWidth < MINIMUM_LIST_WIDTH + COLUMN_GAP + MINIMUM_CURVE_WIDTH
@@ -132,7 +123,7 @@ export function resolveSalesSettingLayout(containerWidth: number): SalesSettingL
         280,
         Math.floor(listWidth === null ? containerWidth : containerWidth - listWidth - COLUMN_GAP)
     );
-    return { compact: curveWidth < COMPACT_CURVE_WIDTH, curveWidth, listWidth };
+    return { curveWidth, listWidth };
 }
 
 export function createSalesSettingClassicRoot(documentHost: Document): HTMLElement {
@@ -172,17 +163,9 @@ export function renderSalesSettingClassic(
     frame.overview.style.gridTemplateColumns = listWidth === null ? "" : `${listWidth}px minmax(0, 1fr)`;
     setAttribute(frame.overview, "aria-busy", String(state.status === "loading"));
     setText(frame.notice, state.notice ?? "");
-    for (const button of frame.segments) {
-        setAttribute(
-            button,
-            "aria-pressed",
-            String(button.getAttribute(SALES_SETTING_SEGMENT_ATTRIBUTE) === state.segment)
-        );
-    }
+    frame.segments.select(state.segment);
     // For all bookings the count is already in the total column, so this column stays empty.
-    setText(frame.segmentHeader, state.segment === "all"
-        ? ""
-        : SEGMENTS.find((item) => item.value === state.segment)?.label ?? "");
+    setText(frame.segmentHeader, state.segment === "all" ? "" : getSegmentLabel(state.segment));
     renderRows(frame, state);
     renderCurve(frame, state);
 }
@@ -205,14 +188,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
         return element;
     };
 
-    const segments = SEGMENTS.map(({ label, value }) => {
-        const element = button("segment", label);
-        element.setAttribute(SALES_SETTING_SEGMENT_ATTRIBUTE, value);
-        return element;
-    });
-    const segmentGroup = part("div", "segments", ...segments);
-    segmentGroup.setAttribute("role", "group");
-    segmentGroup.setAttribute("aria-label", "予約の区分");
+    const segments = createSegmentButtons(documentHost, SALES_SETTING_SEGMENT_ATTRIBUTE);
     const notice = part("p", "notice");
     notice.setAttribute("role", "status");
 
@@ -227,7 +203,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
         ["month", "30日", null],
         ["elapsed", "前回調整", null],
         ["rank", "ランク", null],
-        ["pace", "前後7日の予約", PACE_HELP]
+        ["pace", PACE_LABEL, PACE_HELP]
     ] as const) {
         const cell = part("th", name);
         cell.scope = "col";
@@ -253,12 +229,11 @@ function createFrame(root: HTMLElement): OverviewFrame {
     const heading = part("h3", "heading");
     const jump = button("jump", "設定へ移動");
     jump.setAttribute(SALES_SETTING_JUMP_ATTRIBUTE, "");
-    const currentSample = part("span", "sample");
     const currentRooms = documentHost.createElement("span");
-    const references = Object.fromEntries(REFERENCES.map(({ help, id }) => {
+    const references = Object.fromEntries(BOOKING_CURVE_REFERENCES.map(({ help, id }) => {
         const label = documentHost.createElement("span");
         const element = button("reference", "");
-        element.append(createBookingCurveLineSample(documentHost, id, "all"), label);
+        element.append(createBookingCurveLineSample(documentHost, id), label);
         element.setAttribute(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE, id);
         element.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, help);
         return [id, { button: element, label }];
@@ -273,7 +248,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
         part(
             "div",
             "list",
-            part("div", "list-head", segmentGroup, notice),
+            part("div", "list-head", segments.element, notice),
             part("div", "table-wrap", table)
         ),
         part(
@@ -283,7 +258,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
                 "div",
                 "curve-head",
                 part("div", "title", heading, jump),
-                part("div", "current", currentSample, currentRooms),
+                part("div", "current", createBookingCurveLineSample(documentHost, "current"), currentRooms),
                 part("div", "references", references.recent.button, references.seasonal.button)
             ),
             curveBody,
@@ -298,7 +273,6 @@ function createFrame(root: HTMLElement): OverviewFrame {
         curveBody,
         curveInputs: null,
         currentRooms,
-        currentSample,
         heading,
         jump,
         notice,
@@ -383,18 +357,13 @@ function describeRow(row: SalesSettingRoomRow, state: SalesSettingClassicRenderS
     return [
         value(row.totalRooms === null || row.capacityRooms === null
             ? null
-            : `${formatNumber(row.totalRooms)}/${formatNumber(row.capacityRooms)}`),
+            : `${formatRooms(row.totalRooms)}/${formatRooms(row.capacityRooms)}`),
         state.segment === "all"
             ? { text: "" }
-            : value(row.segmentRooms === null ? null : formatNumber(row.segmentRooms)),
+            : value(row.segmentRooms === null ? null : formatRooms(row.segmentRooms)),
         ...row.changes.map((change) => change === null ? value(null) : describeChange(change)),
         ...describeAdjustment(row, state, pending)
     ];
-}
-
-function describeChange(change: number): CellContent {
-    const text = formatSigned(change);
-    return change === 0 ? { text } : { text, tone: change > 0 ? "increase" : "decrease" };
 }
 
 function describeAdjustment(
@@ -421,47 +390,6 @@ function describeAdjustment(
     ];
 }
 
-/** States the two counts. Only a result against the direction of the change is marked. */
-export function describePace(
-    rank: Pick<SalesSettingClassicRankSummary, "direction" | "intentAssessment" | "observation" | "settledDate">
-): CellContent {
-    const { observation } = rank;
-    if (observation === null) {
-        return { text: MISSING_VALUE, tip: "予約の室数を取得できていません。" };
-    }
-    switch (observation.state) {
-        case "ready": {
-            const text = `${formatSigned(observation.beforePace)} → ${formatSigned(observation.afterPace)}`;
-            if (rank.intentAssessment.state !== "opposed") {
-                return { text };
-            }
-            return {
-                notable: true,
-                text,
-                tip: rank.direction === "raise"
-                    ? "ランクを上げた後のほうが、個人予約が多く増えています。"
-                    : "ランクを下げた後のほうが、個人予約の増え方が小さくなっています。"
-            };
-        }
-        case "pending":
-            return {
-                text: MISSING_VALUE,
-                tip: `調整から7日たつ${rank.settledDate === null ? "と" : `${formatMonthDay(rank.settledDate)}に`}出ます。`
-            };
-        case "censored":
-            return { text: MISSING_VALUE, tip: "調整から7日たつ前に、次の調整があります。" };
-        case "missing":
-            return { text: MISSING_VALUE, tip: "調整の前後の室数が足りません。" };
-        case "excluded":
-            return {
-                text: MISSING_VALUE,
-                tip: observation.reason === "same-day-multiple"
-                    ? "同じ日に2回以上調整しています。"
-                    : "調整から宿泊日まで7日ありません。"
-            };
-    }
-}
-
 function renderCurve(frame: OverviewFrame, state: SalesSettingClassicRenderState): void {
     const documentHost = frame.overview.ownerDocument;
     const { curve, segment } = state;
@@ -474,16 +402,13 @@ function renderCurve(frame: OverviewFrame, state: SalesSettingClassicRenderState
     const currentRooms = curve?.currentSummary[segment].currentValue ?? null;
     setText(frame.currentRooms, currentRooms === null
         ? `現在 ${pending ? "" : MISSING_VALUE}`
-        : `現在 ${formatNumber(currentRooms)}室`);
-    if (frame.currentSample.getAttribute("data-segment") !== segment) {
-        frame.currentSample.setAttribute("data-segment", segment);
-        frame.currentSample.replaceChildren(createBookingCurveLineSample(documentHost, "current", segment));
-    }
-    for (const { help, id, label } of REFERENCES) {
+        : `現在 ${formatRooms(currentRooms)}室`);
+    const comparison = curve === null ? null : resolveBookingCurveComparison(curve, segment);
+    for (const { help, id, label } of BOOKING_CURVE_REFERENCES) {
         const { button, label: element } = frame.references[id];
         const text = formatReferenceGap(
             label,
-            curve === null ? null : resolveSalesSettingReferenceGap(curve, segment, id),
+            comparison?.[id].gap ?? null,
             state.referencePending || pending
         );
         setText(element, text);
@@ -493,7 +418,6 @@ function renderCurve(frame: OverviewFrame, state: SalesSettingClassicRenderState
     setText(frame.values, state.showsValues ? "グラフで見る" : "表で見る");
 
     const inputs: CurveInputs = {
-        compact: state.layout.compact,
         curve,
         curveWidth: state.layout.curveWidth,
         pending,
@@ -519,104 +443,22 @@ function hasSameInputs(previous: CurveInputs, next: CurveInputs): boolean {
 
 function createCurveBody(documentHost: Document, inputs: CurveInputs): Node[] {
     const { curve, segment } = inputs;
-    const panel = curve?.panels.find((item) => item.segment === segment);
-    if (curve === null || panel === undefined) {
+    if (curve === null || !curve.panels.some((panel) => panel.segment === segment)) {
         const message = documentHost.createElement("p");
         message.setAttribute("data-part", "empty");
         message.textContent = inputs.pending ? "" : "予約の室数を取得できていません。";
         return [message];
     }
-    if (!inputs.showsValues) {
-        return [createBookingCurveChart(documentHost, {
-            compact: inputs.compact,
+    const visibility = { recent: inputs.recent, seasonal: inputs.seasonal };
+    return inputs.showsValues
+        ? createBookingCurveTables(documentHost, curve, segment, visibility)
+        : [createBookingCurveChart(documentHost, {
+            curve,
             height: CURVE_HEIGHT,
-            panel,
-            viewModel: {
-                capacityRooms: curve.capacityRooms,
-                scope: curve.scope,
-                visibility: { recent: inputs.recent, seasonal: inputs.seasonal }
-            },
+            segment,
+            visibility,
             width: inputs.curveWidth
         })];
-    }
-    const adjustments = createAdjustmentTable(documentHost, curve);
-    return [
-        ...(adjustments === null ? [] : [adjustments]),
-        createBookingCurveValueTable(documentHost, panel, inputs, "宿泊日まで")
-    ];
-}
-
-function createAdjustmentTable(
-    documentHost: Document,
-    curve: BookingCurveReferenceViewModel
-): HTMLTableElement | null {
-    if (curve.adjustmentReviewEvents.length === 0) {
-        return null;
-    }
-    const table = documentHost.createElement("table");
-    const head = documentHost.createElement("thead");
-    const headRow = documentHost.createElement("tr");
-    for (const label of ["調整日", "宿泊日まで", "ランク", "前後7日の予約"]) {
-        const cell = documentHost.createElement("th");
-        cell.scope = "col";
-        cell.textContent = label;
-        headRow.append(cell);
-    }
-    head.append(headRow);
-    const body = documentHost.createElement("tbody");
-    for (const event of curve.adjustmentReviewEvents) {
-        const row = documentHost.createElement("tr");
-        for (const content of [
-            { text: formatMonthDay(event.reflectedDate) },
-            { text: `${event.daysBeforeStay}日` },
-            { text: formatRankChange(event) },
-            describePace({
-                direction: event.direction,
-                intentAssessment: event.intentAssessments[7],
-                observation: event.observations[7],
-                settledDate: shiftDate(event.reflectedDate, 7)
-            })
-        ]) {
-            const cell = documentHost.createElement("td");
-            setCell(cell, content);
-            row.append(cell);
-        }
-        body.append(row);
-    }
-    table.append(head, body);
-    return table;
-}
-
-function setCell(cell: HTMLElement, content: CellContent): void {
-    const signature = JSON.stringify(content);
-    if (cellSignatures.get(cell) === signature) {
-        return;
-    }
-    cellSignatures.set(cell, signature);
-    if (content.tone === undefined) {
-        cell.removeAttribute("data-tone");
-    } else {
-        cell.setAttribute("data-tone", content.tone);
-    }
-    const documentHost = cell.ownerDocument;
-    if (content.pending === true) {
-        const placeholder = documentHost.createElement("i");
-        placeholder.setAttribute("data-part", "placeholder");
-        cell.replaceChildren(placeholder);
-        return;
-    }
-    if (content.tip === undefined) {
-        cell.textContent = content.text;
-        return;
-    }
-    const value = documentHost.createElement("span");
-    value.setAttribute("data-part", content.notable === true ? "notable" : "value");
-    value.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, content.tip);
-    // A generic element cannot carry a name, so the pair is exposed as one labelled image of text.
-    value.setAttribute("role", "img");
-    value.setAttribute("aria-label", content.text === MISSING_VALUE ? content.tip : `${content.text}。${content.tip}`);
-    value.textContent = content.text;
-    cell.replaceChildren(value);
 }
 
 function setText(element: HTMLElement, text: string): void {
@@ -636,27 +478,8 @@ function setAttribute(element: HTMLElement, name: string, value: string): void {
     }
 }
 
-function formatNumber(value: number): string {
-    return value.toLocaleString("ja-JP", { maximumFractionDigits: 1 });
-}
-
-function formatSigned(value: number): string {
-    return `${value > 0 ? "+" : ""}${formatNumber(value)}`;
-}
-
 function formatElapsed(daysAgo: number | null): string {
     return daysAgo === null ? MISSING_VALUE : daysAgo === 0 ? "今日" : `${daysAgo}日前`;
-}
-
-function formatRankChange(rank: {
-    afterRankName: string | null;
-    beforeRankName: string | null;
-    direction: AdjustmentReviewDirection;
-}): string {
-    const names = rank.beforeRankName !== null && rank.afterRankName !== null
-        ? `${rank.beforeRankName}→${rank.afterRankName}`
-        : rank.afterRankName ?? rank.beforeRankName ?? MISSING_VALUE;
-    return rank.direction === "unknown" ? names : `${names} ${rank.direction === "raise" ? "上げ" : "下げ"}`;
 }
 
 function formatReferenceGap(label: string, gap: number | null, pending: boolean): string {
@@ -666,15 +489,8 @@ function formatReferenceGap(label: string, gap: number | null, pending: boolean)
     if (gap === null) {
         return `${label} ${MISSING_VALUE}`;
     }
-    const size = Math.abs(gap).toFixed(1);
-    return size === "0.0" ? `${label}と同じ` : `${label}より ${gap > 0 ? "+" : "-"}${size}`;
-}
-
-function formatMonthDay(value: string): string {
-    const compact = value.replaceAll("-", "");
-    return /^\d{8}$/u.test(compact)
-        ? `${Number(compact.slice(4, 6))}/${Number(compact.slice(6, 8))}`
-        : value;
+    const { text } = describeChange(gap, 1);
+    return text === "0" ? `${label}と同じ` : `${label}より ${text}`;
 }
 
 function getSalesSettingClassicStyles(): string {
@@ -697,15 +513,6 @@ ${part("list")}, ${part("curve")} { min-width: 0; }
 ${part("list-head")} {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     height: ${NEXT_UI.controlHeight}px; margin-bottom: 8px;
-}
-${part("segments")} { display: flex; flex: none; }
-${part("segment")} {
-    width: 64px; height: ${NEXT_UI.controlHeight}px; margin-left: -1px; border: 1px solid ${NEXT_UI.line}; background: #fff;
-}
-${part("segment")}:first-child { margin-left: 0; border-radius: ${NEXT_UI.radius}px 0 0 ${NEXT_UI.radius}px; }
-${part("segment")}:last-child { border-radius: 0 ${NEXT_UI.radius}px ${NEXT_UI.radius}px 0; }
-${part("segment")}[aria-pressed="true"] {
-    position: relative; border-color: ${NEXT_UI.accent}; background: ${NEXT_UI.selected}; color: ${NEXT_UI.accentText};
 }
 ${part("notice")} { min-width: 0; color: ${NEXT_UI.notableText}; font-size: 12px; line-height: 16px; text-align: right; text-wrap: balance; }
 ${part("table-wrap")} { overflow-x: auto; overflow-y: hidden; }
@@ -737,16 +544,7 @@ ${root} th[data-part="month"] { width: 48px; }
 ${root} th[data-part="elapsed"] { width: 66px; }
 ${root} th[data-part="rank"] { width: 94px; }
 ${root} th[data-part="pace"] { width: 92px; }
-${root} td[data-tone="increase"] { color: ${NEXT_UI.increase}; }
-${root} td[data-tone="decrease"] { color: ${NEXT_UI.decrease}; }
 ${part("term")} { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
-${part("notable")} {
-    display: inline-block; margin-right: -4px; padding: 0 4px; border-radius: ${NEXT_UI.radius}px;
-    background: ${NEXT_UI.notableBackground}; color: ${NEXT_UI.notableText}; line-height: 22px;
-}
-${part("placeholder")} {
-    display: inline-block; width: 60%; height: 8px; border-radius: 2px; background: ${NEXT_UI.placeholder}; vertical-align: middle;
-}
 ${part("curve-head")} {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px;
 }
@@ -755,7 +553,7 @@ ${part("heading")} { min-width: 0; overflow: hidden; font-size: 16px; font-weigh
 ${root} :is([data-part="jump"], [data-part="values"]) { flex: none; color: ${NEXT_UI.accentText}; white-space: nowrap; }
 ${root} :is([data-part="jump"], [data-part="values"]):hover { text-decoration: underline; }
 ${part("current")} { display: flex; flex: none; align-items: center; gap: 8px; min-width: 112px; font-weight: 600; white-space: nowrap; }
-${part("sample")} { display: flex; flex: none; }
+${part("current")} > svg { flex: none; }
 ${part("references")} { display: flex; flex: none; gap: 8px; }
 ${part("reference")} {
     display: flex; align-items: center; gap: 8px; width: 164px; height: ${NEXT_UI.controlHeight}px; padding: 0 8px;
@@ -770,6 +568,8 @@ ${part("body")}[data-view="values"] table + table { margin-top: 16px; }
 ${part("body")} :is(th, td):first-child { text-align: left; }
 ${part("empty")} { display: grid; place-items: center; height: 100%; border-radius: ${NEXT_UI.radius}px; background: #F5F7F9; }
 ${part("curve-foot")} { display: flex; align-items: center; justify-content: flex-end; height: 28px; }
+${getSegmentButtonStyles(root)}
+${getTableCellStyles(root)}
 ${getBookingCurveChartStyles(root)}
 ${getTextTooltipStyles(root)}
 `;

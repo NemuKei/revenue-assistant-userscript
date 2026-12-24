@@ -31,19 +31,16 @@ import type {
 import {
     buildAdjustmentReviewEventKey,
     evaluateAdjustmentReviewEvents,
+    type AdjustmentReviewDirection,
     type AdjustmentReviewEvent,
     type EvaluatedAdjustmentReviewEvent
 } from "../adjustmentReview/adjustmentReviewModel";
 import type { BookingCurveReferenceScope } from "./bookingCurveReferenceDataSource";
-import type {
-    BookingCurveRankHistoryViewState,
-    BookingCurveRankStatusEvent
-} from "./bookingCurveRankMarkerModel";
+import type { BookingCurveRankStatusEvent } from "./bookingCurveRankMarkerModel";
 
 export type BookingCurveReferenceSecondarySegment = "transient" | "group";
 
 interface ReferenceValueAggregate {
-    sourceCount: number;
     sourceStayDates: readonly string[];
     value: number | null;
 }
@@ -68,7 +65,6 @@ export interface BookingCurveReferenceSeries {
     label: string;
     missingReason: string | null;
     points: readonly BookingCurveReferenceSeriesPoint[];
-    sourceStayDateCount: number | null;
 }
 
 export interface BookingCurveReferencePanel {
@@ -77,13 +73,13 @@ export interface BookingCurveReferencePanel {
     recent: BookingCurveReferenceSeries;
     seasonal: BookingCurveReferenceSeries;
     segment: CurveSegment;
-    title: string;
 }
 
 export interface BookingCurveReferenceRankMarker {
     afterRankName: string | null;
     beforeRankName: string | null;
     daysBeforeStay: number;
+    direction: AdjustmentReviewDirection;
     reflectedDate: string;
     reflectorName: string | null;
     signature: string;
@@ -108,16 +104,10 @@ export interface BookingCurveReferenceViewModel {
     asOfDate: string;
     capacityRooms: number | null;
     currentSummary: BookingCurveReferenceCurrentSummary;
-    invalidRecordCount: number;
     panels: readonly BookingCurveReferencePanel[];
     scope: BookingCurveReferenceScope;
-    scopes: readonly BookingCurveReferenceScope[];
     secondarySegment: BookingCurveReferenceSecondarySegment;
-    reusedRecordCount: number;
-    sourceRecordCount: number;
-    futureRecordCount: number;
     stayDate: string;
-    visibility: BookingCurveReferenceVisibility;
 }
 
 export type BookingCurveReferenceModelResult =
@@ -141,12 +131,9 @@ export function buildBookingCurveReferenceViewModel(options: {
     records: readonly unknown[];
     rankAssessmentEvents?: readonly BookingCurveRankStatusEvent[];
     rankEvents?: readonly BookingCurveRankStatusEvent[];
-    rankHistory?: BookingCurveRankHistoryViewState;
     scope: BookingCurveReferenceScope;
-    scopes: readonly BookingCurveReferenceScope[];
     secondarySegment?: BookingCurveReferenceSecondarySegment;
     stayDate: string;
-    visibility?: BookingCurveReferenceVisibility;
 }): BookingCurveReferenceModelResult {
     if (options.readStatus.status === "missing") {
         return {
@@ -168,9 +155,7 @@ export function buildBookingCurveReferenceViewModel(options: {
         return { status: "empty", reason: "no-records" };
     }
 
-    let invalidRecordCount = 0;
-    let reusedRecordCount = 0;
-    let futureRecordCount = 0;
+    let hasFutureRecord = false;
     const validRecordByStayDate = new Map<string, BookingCurveRawSourceRecord>();
     for (const rawRecord of options.records) {
         const basicRecord = parseBookingCurveRawSourceRecord(rawRecord);
@@ -179,23 +164,20 @@ export function buildBookingCurveReferenceViewModel(options: {
             || basicRecord.facilityId !== options.facilityId
             || !matchesSelectedScope(basicRecord, options.scope)
         ) {
-            invalidRecordCount += 1;
             continue;
         }
         if (basicRecord.asOfDate > asOfDate) {
-            futureRecordCount += 1;
+            hasFutureRecord = true;
             continue;
         }
         const normalizedRecordStayDate = toCompactDateKey(basicRecord.stayDate);
         if (normalizedRecordStayDate === null) {
-            invalidRecordCount += 1;
             continue;
         }
         const expectedQuery = options.scope.kind === "hotel"
             ? `date=${normalizedRecordStayDate}`
             : `date=${normalizedRecordStayDate}&rm_room_group_id=${options.scope.roomGroupId ?? ""}`;
         if (basicRecord.query !== expectedQuery) {
-            invalidRecordCount += 1;
             continue;
         }
         const expectedCacheKey = buildBookingCurveRawSourceCacheKey({
@@ -208,11 +190,7 @@ export function buildBookingCurveReferenceViewModel(options: {
             query: expectedQuery
         });
         if (basicRecord.cacheKey !== expectedCacheKey) {
-            invalidRecordCount += 1;
             continue;
-        }
-        if (basicRecord.asOfDate !== asOfDate) {
-            reusedRecordCount += 1;
         }
         const current = validRecordByStayDate.get(normalizedRecordStayDate);
         if (
@@ -237,7 +215,7 @@ export function buildBookingCurveReferenceViewModel(options: {
     if (records.length === 0) {
         return {
             status: "empty",
-            reason: futureRecordCount > 0 ? "future-records-only" : "no-records"
+            reason: hasFutureRecord ? "future-records-only" : "no-records"
         };
     }
     const normalizedStayDate = normalizeDateKey(stayDate);
@@ -252,7 +230,6 @@ export function buildBookingCurveReferenceViewModel(options: {
         : null;
     const currentSummary = buildCurrentSummary(currentRecord?.response ?? null, normalizedAsOfDate);
     const secondarySegment = options.secondarySegment ?? "transient";
-    const visibility = options.visibility ?? { recent: true, seasonal: true };
     const sources = records.map((record): BookingCurveResponseSource => ({
         response: buildReferenceResponse(record),
         scope: options.scope.kind,
@@ -264,10 +241,7 @@ export function buildBookingCurveReferenceViewModel(options: {
         sources,
         segments: ["all", secondarySegment]
     });
-    const rankHistory = resolveRankHistory(options);
-    const rankEvents = options.scope.kind === "roomGroup" && rankHistory.status === "ready"
-        ? rankHistory.events
-        : [];
+    const rankEvents = options.scope.kind === "roomGroup" ? options.rankEvents ?? [] : [];
     const adjustmentReviewEvents = buildBookingCurveAdjustmentReviewEvents({
         asOfDate,
         events: options.rankAssessmentEvents ?? rankEvents,
@@ -334,8 +308,7 @@ export function buildBookingCurveReferenceViewModel(options: {
                 null,
                 seasonalLanding
             ),
-            segment,
-            title: segment === "all" ? "全体" : segment === "group" ? "団体" : "個人"
+            segment
         };
     });
     if (!panels.some((panel) => [panel.current, panel.recent, panel.seasonal]
@@ -350,16 +323,10 @@ export function buildBookingCurveReferenceViewModel(options: {
             asOfDate,
             capacityRooms: normalizeNonNegativeNumber(currentRecord?.response.max_room_count),
             currentSummary,
-            invalidRecordCount,
             panels,
             scope: options.scope,
-            scopes: options.scopes,
             secondarySegment,
-            reusedRecordCount,
-            sourceRecordCount: records.length,
-            futureRecordCount,
-            stayDate,
-            visibility
+            stayDate
         }
     };
 }
@@ -421,23 +388,6 @@ export function buildBookingCurveAdjustmentReviewEvents(options: {
     });
 }
 
-function resolveRankHistory(options: {
-    rankEvents?: readonly BookingCurveRankStatusEvent[];
-    rankHistory?: BookingCurveRankHistoryViewState;
-    scope: BookingCurveReferenceScope;
-}): BookingCurveRankHistoryViewState {
-    if (options.scope.kind !== "roomGroup") {
-        return { status: "scope-required" };
-    }
-    if (options.rankHistory !== undefined) {
-        return options.rankHistory;
-    }
-    const events = options.rankEvents ?? [];
-    return events.length === 0
-        ? { status: "empty", invalidEventCount: 0 }
-        : { status: "ready", events, invalidEventCount: 0 };
-}
-
 function buildCurrentSummary(
     response: BookingCurveApiResponse | null,
     asOfDate: string
@@ -484,8 +434,12 @@ function buildBookingCurveRankMarkers(
                 afterRankName: event.afterRankName,
                 beforeRankName: event.beforeRankName,
                 daysBeforeStay: event.daysBeforeStay,
+                direction: resolveRankRecommendationRankChangeDirection({
+                    afterRankName: event.afterRankName,
+                    beforeRankName: event.beforeRankName
+                }).direction,
                 reflectedDate: event.reflectedDate,
-                reflectorName: event.reflectorName ?? null,
+                reflectorName: event.reflectorName?.trim() || null,
                 signature: event.signature,
                 value
             }];
@@ -533,8 +487,7 @@ function buildCurrentSeries(
         id: "current",
         label: "現在",
         missingReason: response === null ? "current-record-missing" : null,
-        points,
-        sourceStayDateCount: response === null ? 0 : 1
+        points
     };
 }
 
@@ -573,12 +526,7 @@ function buildReferenceSeries(
         id,
         label,
         missingReason: result.diagnostics.missingReason ?? null,
-        points,
-        sourceStayDateCount: Math.max(
-            result.diagnostics.sourceStayDateCount,
-            zeroDay?.sourceCount ?? 0,
-            landing.sourceCount
-        )
+        points
     };
 }
 
@@ -654,7 +602,7 @@ function buildRecentLandingReference(
 ): ReferenceValueAggregate {
     const targetWeekday = getUtcWeekday(targetStayDate);
     if (targetWeekday === null) {
-        return { sourceCount: 0, sourceStayDates: [], value: null };
+        return { sourceStayDates: [], value: null };
     }
     let weightedTotal = 0;
     let totalWeight = 0;
@@ -678,7 +626,6 @@ function buildRecentLandingReference(
         sourceStayDates.push(stayDate);
     }
     return {
-        sourceCount: sourceStayDates.length,
         sourceStayDates,
         value: totalWeight === 0 ? null : weightedTotal / totalWeight
     };
@@ -692,7 +639,7 @@ function buildRecentZeroDayReference(
 ): ReferenceValueAggregate {
     const targetWeekday = getUtcWeekday(targetStayDate);
     if (targetWeekday === null) {
-        return { sourceCount: 0, sourceStayDates: [], value: null };
+        return { sourceStayDates: [], value: null };
     }
     let weightedTotal = 0;
     let totalWeight = 0;
@@ -720,7 +667,6 @@ function buildRecentZeroDayReference(
         sourceStayDates.push(stayDate);
     }
     return {
-        sourceCount: sourceStayDates.length,
         sourceStayDates,
         value: totalWeight === 0 ? null : weightedTotal / totalWeight
     };
@@ -734,7 +680,7 @@ function buildSeasonalLandingReference(
 ): SeasonalLandingAggregate {
     const match = /^(\d{4})-(\d{2})$/u.exec(targetMonth);
     if (match === null) {
-        return { finalRooms: [], sourceCount: 0, sourceStayDates: [], value: null };
+        return { finalRooms: [], sourceStayDates: [], value: null };
     }
     const targetYear = Number(match[1]);
     const targetMonthNumber = match[2];
@@ -760,7 +706,6 @@ function buildSeasonalLandingReference(
     const values = finalRooms.map((observation) => observation.rooms);
     return {
         finalRooms,
-        sourceCount: values.length,
         sourceStayDates: finalRooms.map((observation) => observation.stayDate),
         value: values.length === 0
             ? null

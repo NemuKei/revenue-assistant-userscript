@@ -10,6 +10,10 @@ const view = await importBundledTypeScript(
     "../src/next/analyze/salesSettingClassicView.ts",
     import.meta.url
 );
+const tables = await importBundledTypeScript(
+    "../src/next/analyze/bookingCurveTables.ts",
+    import.meta.url
+);
 const [
     entrySource,
     runtimeSource,
@@ -122,24 +126,7 @@ assert.deepEqual(
     "a room without a source must stay unknown instead of becoming zero"
 );
 
-// The gap is read where the drawn reference line crosses today, not at the nearest labelled day.
-const gapCurve = (stayDate, points) => ({
-    ...curve(singleScope, 18, singleSummary, null),
-    panels: [{
-        recent: { points: points.map(([tick, value]) => ({ interpolated: false, tick, value })) },
-        seasonal: { points: [] },
-        segment: "transient"
-    }],
-    stayDate
-});
-const readGap = (stayDate, points) => model.resolveSalesSettingReferenceGap(gapCurve(stayDate, points), "transient", "recent");
-assert.equal(readGap("20260829", [[24, 5], [21, 6], [20, 9]]), 1, "a labelled lead time uses its own value");
-assert.equal(readGap("20260830", [[24, 3], [21, 6]]), 2, "22 days ahead lies two thirds of the way from 24 to 21");
-assert.equal(readGap("20260830", [[24, null], [21, 6]]), null, "a missing end must not be guessed");
-assert.equal(readGap("20260801", [[0, 1], ["ACT", 5]]), 2, "a past stay date compares the final rooms");
-assert.equal(model.resolveSalesSettingReferenceGap(gapCurve("20260829", []), "transient", "seasonal"), null);
-
-const pace = (observation, state = "unavailable", direction = "raise") => view.describePace({
+const pace = (observation, state = "unavailable", direction = "raise") => tables.describePace({
     direction,
     intentAssessment: { followUpDirection: null, nextAction: "monitor", state },
     observation,
@@ -167,12 +154,12 @@ for (const [observation, expected] of [
 }
 
 for (const [containerWidth, expected, reason] of [
-    [1800, { compact: false, curveWidth: 1076, listWidth: 700 }, "a very wide page must not stretch the list"],
-    [1425, { compact: false, curveWidth: 760, listWidth: 641 }, "a wide page gives room names more space"],
-    [1001, { compact: true, curveWidth: 359, listWidth: 618 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
-    [982, { compact: true, curveWidth: 340, listWidth: 618 }, "the narrowest page with both parts side by side"],
-    [981, { compact: false, curveWidth: 981, listWidth: null }, "a narrower page must stack them"],
-    [330, { compact: true, curveWidth: 330, listWidth: null }, "a phone uses the short axis"]
+    [1800, { curveWidth: 1076, listWidth: 700 }, "a very wide page must not stretch the list"],
+    [1425, { curveWidth: 760, listWidth: 641 }, "a wide page gives room names more space"],
+    [1001, { curveWidth: 359, listWidth: 618 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
+    [982, { curveWidth: 340, listWidth: 618 }, "the narrowest page with both parts side by side"],
+    [981, { curveWidth: 981, listWidth: null }, "a narrower page must stack them"],
+    [330, { curveWidth: 330, listWidth: null }, "a phone gives the curve the whole width"]
 ]) {
     assert.deepEqual(view.resolveSalesSettingLayout(containerWidth), expected, reason);
 }
@@ -335,25 +322,18 @@ function curve(scope, capacityRooms, currentSummary, marker, adjustmentReview = 
         asOfDate: "20260808",
         capacityRooms,
         currentSummary,
-        invalidRecordCount: 0,
         panels: [
             {
-                current: { id: "current", label: "現在", missingReason: null, points: [], sourceStayDateCount: 1 },
+                current: { id: "current", label: "現在", missingReason: null, points: [] },
                 rankMarkers: marker === null ? [] : [{ ...marker }],
-                recent: { id: "recent", label: "直近", missingReason: null, points: [], sourceStayDateCount: 3 },
-                seasonal: { id: "seasonal", label: "前年", missingReason: null, points: [], sourceStayDateCount: 0 },
-                segment: "all",
-                title: "全体"
+                recent: { id: "recent", label: "直近", missingReason: null, points: [] },
+                seasonal: { id: "seasonal", label: "前年", missingReason: null, points: [] },
+                segment: "all"
             }
         ],
         scope,
-        scopes,
         secondarySegment: "transient",
-        reusedRecordCount: 0,
-        sourceRecordCount: 4,
-        futureRecordCount: 0,
-        stayDate: "20260812",
-        visibility: { recent: true, seasonal: true }
+        stayDate: "20260812"
     };
 }
 

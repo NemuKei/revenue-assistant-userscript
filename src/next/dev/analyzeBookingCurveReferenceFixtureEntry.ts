@@ -23,6 +23,7 @@ import type {
     BookingCurveRankStatusDataSource,
     BookingCurveRankStatusLoadResult
 } from "../analyze/bookingCurveRankStatusDataSource";
+import type { BookingCurveRankStatusEvent } from "../analyze/bookingCurveRankMarkerModel";
 import { startBookingCurveReferenceRuntime } from "../analyze/bookingCurveReferenceRuntime";
 
 const FACILITY_ID = "yad:fixture";
@@ -35,109 +36,98 @@ const SCOPES: readonly BookingCurveReferenceScope[] = [
     { key: "room:single", kind: "roomGroup", label: "シングル（mock）", roomGroupId: "single" },
     { key: "room:twin", kind: "roomGroup", label: "ツイン（mock）", roomGroupId: "twin" }
 ];
-const fixtureParams = new URLSearchParams(window.location.search);
-const fixtureMode = fixtureParams.get("state") ?? "ready";
-const rankFixtureMode = fixtureParams.get("rank") ?? "ready";
-let rankLoadCount = 0;
+type FixtureResult = Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }>;
+const params = new URLSearchParams(window.location.search);
+const fixtureMode = params.get("state") ?? "ready";
+const rankMode = params.get("rank") ?? "ready";
+/** Bookings of the shown stay date against the usual ones, so the gaps can also be negative. */
+const currentShare = Number(params.get("share") ?? "1");
+const counts = new Map<string, number>();
+let isResolved = false;
+let notifyStored: (scopeKey?: string) => void = () => undefined;
+document.addEventListener("mock-stored", (event) => {
+    isResolved = true;
+    notifyStored(event instanceof CustomEvent ? event.detail as string : undefined);
+});
 
 const dataSource: BookingCurveReferenceDataSource = {
-    cancel() {},
-    async load(stayDate, asOfDate, scopeKey): Promise<BookingCurveReferenceDataLoadResult> {
-        if (fixtureMode === "loading") {
-            return new Promise(() => undefined);
-        }
-        const scope = SCOPES.find((item) => item.key === scopeKey);
-        if (fixtureMode === "error") {
-            return { status: "error", contextKey: `${stayDate}|${asOfDate}`, reason: "read-failed" };
-        }
-        if (scope === undefined) {
-            return { status: "error", contextKey: `${stayDate}|${asOfDate}`, reason: "scope-invalid" };
-        }
-        if (fixtureMode === "missing") {
-            return buildReadyResult(scope, {
-                status: "missing",
-                reason: "database-missing"
-            }, []);
-        }
-        const recordAsOfDate = fixtureMode === "future"
-            ? "20260724"
-            : fixtureMode === "history"
-                ? "20260708"
-                : AS_OF_DATE;
-        const allRecords = buildFixtureRecords(scope, recordAsOfDate);
-        const records = fixtureMode === "sparse"
-            ? allRecords.filter((record) => record.stayDate === STAY_DATE)
-            : allRecords;
-        return buildReadyResult(scope, { status: "ready", records }, records);
+    cancel() {
+        count("cancel");
     },
-    reset() {},
-    stop() {}
+    async load(stayDate, asOfDate, scopeKey): Promise<BookingCurveReferenceDataLoadResult> {
+        count("load");
+        count(`load-${scopeKey.replace(/[^a-z0-9]+/giu, "-")}`);
+        const contextKey = `${stayDate}|${asOfDate}`;
+        const scope = SCOPES.find((item) => item.key === scopeKey);
+        if (scope === undefined) {
+            return { status: "error", contextKey, reason: "scope-invalid" };
+        }
+        if (fixtureMode === "error") {
+            return { status: "error", contextKey, reason: "read-failed" };
+        }
+        if (fixtureMode === "loading" && !isResolved) {
+            await new Promise((resolve) => {
+                document.addEventListener("mock-stored", resolve, { once: true });
+            });
+        }
+        const isCold = fixtureMode === "cold" && !isResolved;
+        const isPartial = fixtureMode === "partial" && !isResolved;
+        const records = isCold ? [] : buildFixtureRecords(scope, AS_OF_DATE);
+        const shown = isPartial ? records.filter((record) => record.stayDate === STAY_DATE) : records;
+        return {
+            status: "ready",
+            acquisitionDiagnostics: {
+                current: { candidateTaskCount: 1, dueTaskCount: isCold ? 1 : 0, outcome: "ready" },
+                reference: { candidateTaskCount: 40, dueTaskCount: isCold || isPartial ? 40 : 0, outcome: "ready" },
+                referenceDeferred: false
+            },
+            asOfDate: AS_OF_DATE,
+            contextKey,
+            facilityId: FACILITY_ID,
+            facilityLabel: FACILITY_LABEL,
+            readProfile: "full",
+            readStatus: isCold
+                ? { status: "missing", reason: "database-missing" }
+                : { status: "ready", records: shown },
+            records: shown,
+            scope,
+            scopes: SCOPES,
+            stayDate: STAY_DATE
+        } satisfies FixtureResult;
+    },
+    reset() {
+        count("reset");
+    },
+    stop() {},
+    subscribe(listener) {
+        notifyStored = listener;
+        return () => {
+            notifyStored = () => undefined;
+        };
+    }
 };
 
 const rankStatusDataSource: BookingCurveRankStatusDataSource = {
-    cancel() {},
+    cancel() {
+        count("rank-cancel");
+    },
     async load(facilityId, stayDate): Promise<BookingCurveRankStatusLoadResult> {
-        rankLoadCount += 1;
-        document.documentElement.setAttribute("data-mock-rank-load-count", String(rankLoadCount));
+        count("rank-load");
         const contextKey = `${facilityId}|${stayDate}`;
-        if (rankFixtureMode === "loading") {
-            return new Promise(() => undefined);
+        if (rankMode === "error") {
+            return { status: "error", contextKey, reason: "request-failed" };
         }
-        if (rankFixtureMode === "error" || rankFixtureMode === "aborted") {
-            return {
-                status: "error",
-                contextKey,
-                reason: rankFixtureMode === "aborted" ? "aborted" : "request-failed"
-            };
-        }
-        const events = rankFixtureMode === "empty"
-            ? []
-            : [
-                {
-                    afterRankName: "12",
-                    beforeRankName: "11",
-                    daysBeforeStay: 30,
-                    reflectedAt: "2026-07-13T03:30:00.000Z",
-                    reflectedDate: "2026-07-13",
-                    reflectorName: "fixture-person",
-                    roomGroupId: "single",
-                    signature: "2026-07-13:11:12",
-                    stayDate
-                },
-                {
-                    afterRankName: "11",
-                    beforeRankName: "12",
-                    daysBeforeStay: 21,
-                    reflectedAt: "2026-07-22T03:30:00.000Z",
-                    reflectedDate: "2026-07-22",
-                    reflectorName: null,
-                    roomGroupId: "single",
-                    signature: "2026-07-22:12:11",
-                    stayDate
-                },
-                {
-                    afterRankName: "9",
-                    beforeRankName: "10",
-                    daysBeforeStay: 14,
-                    reflectedAt: "2026-07-29T02:00:00.000Z",
-                    reflectedDate: "2026-07-29",
-                    reflectorName: null,
-                    roomGroupId: "twin",
-                    signature: "2026-07-29:10:9",
-                    stayDate
-                }
-            ];
+        const events = rankMode === "empty" ? [] : [
+            createRankEvent("single", "2026-07-13", 30, "11", "12", "fixture-person"),
+            createRankEvent("single", "2026-07-22", 21, "12", "11", null),
+            createRankEvent("twin", "2026-07-03", 40, "10", "9", null)
+        ];
         return {
             status: "ready",
             contextKey,
             facilityId,
-            stayDate,
-            snapshot: {
-                assessmentEvents: events,
-                stayDate,
-                invalidEventCount: 0,
-                events
-            }
+            snapshot: { assessmentEvents: events, events, invalidEventCount: 0, stayDate },
+            stayDate
         };
     },
     reset() {},
@@ -149,26 +139,33 @@ startBookingCurveReferenceRuntime(document, window, {
     rankStatusDataSource,
     resolveAsOfDate: () => AS_OF_DATE,
     resolveStayDate: (location) => location.pathname.includes("/dev/fixtures/next-analyze-booking-curve/")
-        ? STAY_DATE
+        ? location.pathname.endsWith("/2026-08-13") ? "20260813" : STAY_DATE
         : null
 });
 
-function buildReadyResult(
-    scope: BookingCurveReferenceScope,
-    readStatus: Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }>['readStatus'],
-    records: readonly BookingCurveRawSourceRecord[]
-): Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }> {
+function count(name: string): void {
+    const value = (counts.get(name) ?? 0) + 1;
+    counts.set(name, value);
+    document.documentElement.setAttribute(`data-mock-${name}-count`, String(value));
+}
+
+function createRankEvent(
+    roomGroupId: string,
+    reflectedDate: string,
+    daysBeforeStay: number,
+    beforeRankName: string,
+    afterRankName: string,
+    reflectorName: string | null
+): BookingCurveRankStatusEvent {
     return {
-        status: "ready",
-        asOfDate: AS_OF_DATE,
-        contextKey: `${STAY_DATE}|${AS_OF_DATE}`,
-        facilityId: FACILITY_ID,
-        facilityLabel: FACILITY_LABEL,
-        readProfile: "full",
-        readStatus,
-        records: records.slice(),
-        scope,
-        scopes: SCOPES,
+        afterRankName,
+        beforeRankName,
+        daysBeforeStay,
+        reflectedAt: `${reflectedDate}T03:30:00.000Z`,
+        reflectedDate,
+        reflectorName,
+        roomGroupId,
+        signature: `${reflectedDate}:${beforeRankName}:${afterRankName}`,
         stayDate: STAY_DATE
     };
 }
@@ -241,7 +238,8 @@ function createBookingCurveResponse(
 ): BookingCurveApiResponse {
     const roomScale = scope.kind === "hotel" ? 3 : scope.roomGroupId === "twin" ? 1.25 : 1;
     const staySeed = Number(stayDate.slice(-2)) % 7;
-    const finalRooms = Math.round((14 + staySeed) * roomScale);
+    const share = toCompactDateKey(stayDate) === STAY_DATE ? currentShare : 1;
+    const finalRooms = Math.round((14 + staySeed) * roomScale * share);
     const bookingCurve = Array.from(new Set([
         ...LEAD_TIME_BUCKET_TICKS,
         ...FIXTURE_EVALUATION_TICKS

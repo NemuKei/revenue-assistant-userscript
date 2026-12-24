@@ -106,22 +106,38 @@ Nextの販売設定タブは、2026-12-24の利用者判断（`RAU-UX-171`）に
 - 全体の販売室数は室タイプ別の値を合算して生成し、1部屋でも欠ける間は合計を出さない。個人と団体はhotel scopeの直接値を使う。
 - 入力はNextの保存済みsource、Classic read-through seed、必要な不足tailだけに限定する。選択していない部屋のreferenceは取得しない。API、IndexedDB、session上限、重複防止、停止条件、`0日前` / `ACT`分離は変えない。
 
+### Booking Curve Tab
+
+Nextのブッキングカーブタブは、2026-12-24の利用者判断（`RAU-UX-172`）により、Classicの配置を基準にせず次の形にする。目的は、この宿泊日の予約がいつもより何室多いか少ないか、いつから差がついたかを、数字で読めるようにすることである。
+
+- 標準の部屋タイプの並びの直後、標準chartの直前に、`いつもとの比較`を1組だけ置く。標準chartはblockの高さと余白の分（約430px）だけ下がる。取得、部屋と区分の切替、表、欠損、画面幅のいずれでもblockの高さを変えず、標準chartの位置を動かさない。標準chart、部屋タイプの並び、filter、tabを隠す処理と置換する処理は持たない。
+- 1つのgraphと、その真下の3行の数字で構成する。行は`現在`（室数）、`直近型より`、`季節型より`（現在との差）とし、数字はgraphの横軸の同じ日の真下に置く。日は今日と、`180 / 120 / 90 / 60 / 45 / 30 / 21 / 14 / 7 / 3`日前のうち隣と触れ合わないものとし、30日前、60日前、90日前の順に優先する。宿泊日が91日以上先の場合だけ`270 / 360`日前を加える。今日の列は面で示し、文字を大きくする。
+- 今日の列の右に、残りの室数（総室数から団体込みの室数を引いた値）と、参考線が今日から着地までに増える室数（`着地まで、いつもは +4.3室`）を出す。後者は参考線の値の差であり、この宿泊日の予測として扱わない。幅が足りない場合は短い形にし、それも入らない場合は出さない。
+- 差は、増加を緑（`#24734B`）、減少を赤（`#B34040`）、0と欠損を色なしとする。参考線の取得が終わるまで差を出さない。
+- 部屋は標準の部屋タイプの並びに従う。標準側は選択状態を読み上げ用の属性で持たないため、背景が塗られた1件を選択中とみなし、色が変わる途中は直前の選択を保つ。名前が確認済みscopeと一意に一致する場合だけ切り替え、idを推測しない。一致するscopeがない部屋では`この部屋タイプの比較はありません。`とだけ出し、取得しない。並びがない場合、または1件も一致しない場合だけ、block内に部屋の選択を出す。
+- 区分は`全体 / 個人 / 団体`から1つを選び、既定を`個人`とする。区分と参考線の表示有無は、同じpage内で宿泊日を移っても維持する。
+- 行名の`直近型より`と`季節型より`は凡例と表示切替を兼ねる。線を隠しても数字は残す。
+- `表で見る`は同じ枠の中で、調整の履歴と全LTの値の表に切り替える。更新でscroll位置を変えない。
+- 取得前から枠、横軸、列を出し、値だけを淡い棒で埋める。15秒待っても揃わない場合と取得に失敗した場合だけ、`販売設定`と同じ文を画面に1回だけ出す。
+- 標準のタブと同時に出し、同時に外す。browserのタブを離れている間は取得だけを止め、blockは残す。戻ったときの読み直しは`販売設定`と同じとする。
+- 選択中の部屋のsourceだけを読み、選んでいない部屋のreferenceを取得しない。取得対象、API、保存schema、停止条件、`0日前` / `ACT`分離は変えない。
+
 #### Next chart visual / interaction parity (`RAU-UX-165`)
 
-- booking curveは、現在値を太い実線と薄い面で主系列として示し、直近型を`8 5`、季節型を`2 6`の異なる破線で示す。凡例も同じ線種を表示し、色だけを見分けの根拠にしない。通常時に全pointへ丸を並べず、hover / keyboard focus中の選択点だけを白抜き丸で強調する。
-- booking curveの横軸は全LTのpoint / hitbox / Tooltip / accessible tableを維持したまま、表示labelだけを非重複の判断節目へ絞る。広幅は`360 / 270 / 180 / 90 / 60 / 45 / 30 / 21 / 14 / 7 / 3 / 0 / ACT`、狭幅は`360 / 180 / 90 / 30 / 7 / ACT`を表示し、`0日前`と`ACT`は互いに外側へ開く配置とする。labelを省いたLTもTooltipと表から確認できること。
-- booking curveのhover / keyboard focusでは、選択LTを示すvertical guideと現在値のactive pointを表示する。currentが欠損するLTではguideは表示し、active pointだけを隠す。Tooltipはchart中央へ固定せず、mouseではcursor、keyboardでは選択LTの右へ間隔を空けて置く。chart panelの端は表示境界にせず隣のpanel側へ出してよく、browser viewportの端だけでclampする。rank markerのTooltipも同じ配置でmarker位置へ追従し、離脱時はTooltip、guide、active pointを同時に隠す。SVGの読み上げ名は`aria-label`、説明は固有`desc` + `aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
+- booking curveは、`販売設定`と`ブッキングカーブ`の両タブで同じ部品を使う。現在を青の太い実線、直近型を`8 5`、季節型を`2 5`の濃さの異なる灰色の破線で示し、現在の線をいちばん手前に描く。面は塗らない。緑と赤は増減だけに使う。凡例も同じ線種で示す。
+- booking curveの横軸は、左端に`宿泊の何日前`と書き、日は数字だけを並べる。`ACT`の表示名は`着地`とする。今日と着地を優先し、隣と触れ合う日は省く。省いたLTもTooltipと表から確認できること。縦軸は5段以下の整数とし、総室数の線はその値の位置に置く。今日が2つのLTの間にある場合は、現在の線を今日の値まで延ばす。
+- booking curveの操作は1つの面で受ける。mouseは最も近い日を、keyboardは左右の矢印キーで1日ずつ選び、`Home` / `End`で両端へ移る。Tab keyで止まるのは1回だけとする。選んだ日の縦線と現在値の四角を表示し、日付、値、差、調整をTooltipと`aria-valuetext`の両方へ出す。値がない系列は行ごと省き、`稼働率`は`全体`の区分だけに出す。Tooltipはmouseではcursor、keyboardでは選んだ日の右へ間隔を空けて置き、browser viewportの端だけでclampする。SVGの読み上げ名は`aria-label`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
 - 90日価格推移はClassicと同じく通常時は施設別lineを主役とし、全pointの常時markerは置かない。hover / keyboard focusでは選択lead time列を薄く着色し、vertical guideを表示し、Tooltipをcursorまたは選択lead timeの右へ間隔を空けて置く。panel端では押し戻さず、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は固有`desc` + `aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
 - 競合価格履歴は既存のactive列、vertical guide、cursor / 日付追従Tooltip、施設別pointを維持する。TooltipはClassicと同じくcursorまたは選択日付の右へ間隔を空け、panel端を越えてよく、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は`aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。マウス操作ではNext Tooltipだけを表示し、keyboard操作ではhitboxのfocus ringと同じNext Tooltipを維持する。
 - 90日価格推移のhitboxは隣のlead timeとの中間で区切り、cursor直下の日の値をTooltipへ出す。日ごとの点が密でも、間隔が不揃いでも、隣の日の値を出さない。
-- booking curve、90日価格推移、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。線でつながる点には常時markerを置かない。
-- 3グラフともmouseだけに依存せず、focus可能なhitbox、aria label、accessible tableを維持する。表示変更を理由に取得対象、API、保存schema、差分補充、retention、Revenue Assistant writeを変更しない。
+- booking curve、90日価格推移、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。booking curveでは、調整した日と今日も現在の線の上に四角で示す。線でつながるほかの点には常時markerを置かない。
+- 3グラフともmouseだけに依存せず、keyboardで日を選べること、読み上げ名、全値の表を維持する。表示変更を理由に取得対象、API、保存schema、差分補充、retention、Revenue Assistant writeを変更しない。
 
 #### Next rank marker visual / interaction parity (`RAU-UX-168`)
 
-- room scopeのrank変更は、Classicと同じく各panelのcurrent curve上へ小さな丸markerとして置く。markerはpanelのcurrent色と白い縁取りを使い、常時表示の縦破線、菱形、独立したrank凡例は置かない。選択中だけ既存のactive guideと白抜きactive pointを使って位置を示す。
-- 通常のLT hitboxがrank markerと同じ表示区間を指す場合は、current / 直近型 / 季節型のTooltipへ変更前後rank、反映日、確認できる場合の変更者を追記する。markerを直接mouse、keyboard focus、tapで選んだ場合も同じTooltip構造を使い、LT、該当時点の室数、capacityが確認できる場合の稼働率 / 上限、変更前後rank、反映日、変更者を確認できるようにする。
-- Tooltipの位置は`RAU-UX-166` / `RAU-UX-167`の補正を維持し、mouse cursorまたはkeyboard選択位置の右8pxを基準にbrowser viewportだけでclampする。Classicの中央固定配置や、実画面で右へずれた補正前のfixed座標へは戻さない。
+- room scopeのrank変更は、current curve上へ白い縁取りの四角markerとして置く。幅の広いgraphでは、その左上に`12→11 上げ`と書く。重なる場合は新しい調整の名前を残し、古い調整はTooltipと表で確認する。縦破線、菱形、独立したrank凡例は置かない。
+- Tooltipは、選んだ日に最も近い調整を`調整 12→11 上げ`の形で追記する。調整日が選んだ日と異なる場合は`宿泊29日前`を、確認できる場合は変更者を、かっこ内に添える。
+- Tooltipの位置は`RAU-UX-166` / `RAU-UX-167`の補正を維持し、mouse cursorまたはkeyboardで選んだ位置の右8pxを基準にbrowser viewportだけでclampする。
 - `reflector_name`は個人名になり得るため、確認済みroom eventのoptional stringだけをtrimしてpage-memory modelへ渡し、通常LT / marker Tooltipと同内容のaria labelへ`変更者`として表示する。欠損、空文字、string以外では変更者行を出さない。response、正規化event、変更者をIndexedDB、localStorage、sessionStorage、console、diagnostics、docsへ保存せず、`RAU-RR-66`のrank-learning parser / schema / field allowlistにも追加しない。折りたたみ履歴表の列、欠損markerの非推測、room ID完全一致、取得・API・retention・Revenue Assistant write 0の契約は変更しない。
 
 ### Candidate: Room-Type Booking Curve
@@ -556,14 +572,11 @@ Next bounded snapshot writer contract (`RAU-UX-150` 第二段階):
 
 Next booking curve clean-room contract (`RAU-UX-150` 第三段階A):
 
-- Next の booking curve 補助表示は `/analyze/YYYY-MM-DD` の標準 booking curve 本文が実際に可視である場合だけ、標準の2 chartを含む native content の直後へ sibling root を1つ追加する。標準chart、room-group list、filter、tabを隠す、移動する、置換する処理は持たず、他tab、別route、document hidden、後発Classic、重複rootを検知した場合は未完了処理とroot / styleを除去してfail closedとする。
+- Next の booking curve 補助表示は `/analyze/YYYY-MM-DD` の標準 booking curve 本文が実際に可視である場合だけ、sibling root を1つ追加する。配置と操作は`Booking Curve Tab`（`RAU-UX-172`）を正とする。他tab、別route、後発Classic、重複rootを検知した場合は未完了処理とroot / styleを除去し、document hiddenでは未完了処理だけを止める。
 - facility identity は既存の `GET /api/v2/yad/info`、room-group mapping は既存の `GET /api/v1/suggest/output/current_settings` を、表示中stay dateに対して各最大1回だけ使う。画面の最終データ更新日を読めない、facility labelが一致しない、stay dateまたはroom-group idが一致しない場合は推測や名称fallbackで補わない。
 - current / reference の入力は既存 `revenue-assistant-booking-curve-sources` database、`booking-curve-raw-sources` storeの `booking_curve_raw_source:v2` recordに限定する。選択中scopeの current stay date、直近型候補日、季節型候補日のdeterministic primary keyだけを1回の `readonly` transactionで読み、database upgrade、cursor scan、`GET /api/v4/booking_curve`、隣接日や他room-groupのbackground prefetch、derived cache write、storage writeを追加しない。
-- 初期scopeはホテル全体とし、room-groupは確認済みidを持つtoggleで利用者が選んだ場合だけ遅延読込する。同一stay date内で読み終えたscopeはmemory cacheしてよいが、route / stay date離脱後へ持ち越さない。room-group名だけからidを推測せず、全room-groupのreferenceを先読みしない。
-- 選択中scopeは `全体` と `個人` の2 panelを標準表示し、second panelだけを `個人 / 団体` toggleで切り替える。個人は`transient`、団体は`group`の直接値だけを使い、`all - group`で欠損を推測しない。current、`直近型`、`季節型` は同じ `360日前 ... 0日前 / ACT` 軸と共通の室数目盛を使い、reference系列は個別toggleで表示を切り替える。`0` は有効値、`null` は欠損として線を分断し、未着地stay dateの `ACT` は空のまま扱う。currentの`0日前`は宿泊日当日の実観測だけを使い、欠損時は線を分断する。referenceの`0日前`は本specの表示優先順に従い、表示専用補間を使う場合は実観測と区別して明示する。
-- `D-20260808-002`以降の補助表示は、Classicで定着した可視UI全体をbaselineとする。対象scopeを含む見出し、短いdata source note、scope / `個人・団体` / 参考線のcompact toggleを同じheader内へ置き、toggle group名は画面上へ常時表示せずaccessible nameとして残す。その直後に凡例、`全体`と選択中の`個人 / 団体` chartを置き、Next固有の`閲覧のみ`badgeとpanel前の診断文は置かない。取得条件、系列診断、欠損説明、rank変更履歴はchart後の`データ条件とランク履歴`へ初期折りたたみで残し、情報自体は削除しない。
-- 680px以下では全pointと`0日前` / `ACT`の区別、tooltip、accessible tableを維持したまま、横軸の表示labelだけを`360 / 180 / 90 / 30 / 7 / ACT`へ間引く。横軸から`0日前`のlabelを省いても`0日前`と`ACT`は別pointのまま扱い、同じ表示labelへまとめない。狭幅でもNext root自身の横overflowを0、toggleのtap targetを44px以上とする。
-- SVG pointはmouseとkeyboard focusの双方で `何日前 / current / 直近型 / 季節型` を確認できる。凡例、最終データ更新日、reference source日数、欠損理由はhoverに依存させず表示し、current cacheなし、reference source不足、as-of不一致、IndexedDB unavailable / errorを同じ空表示へ潰さない。680px以下では2 panelを縦積みにし、toggleは44px以上、Next root自身の横overflowは0とする。
+- 初期scopeはホテル全体とし、room-groupは利用者が標準の部屋タイプの並びで選んだ場合だけ読む。同一stay date内で読み終えたscopeはmemory cacheしてよいが、route / stay date離脱後へ持ち越さない。room-group名だけからidを推測せず、全room-groupのreferenceを先読みしない。
+- 個人は`transient`、団体は`group`の直接値だけを使い、`all - group`で欠損を推測しない。current、`直近型`、`季節型` は同じ `360日前 ... 0日前 / ACT` 軸を使う。`0` は有効値、`null` は欠損として線を分断し、未着地stay dateの `ACT` は空のまま扱う。currentの`0日前`は宿泊日当日の実観測だけを使い、欠損時は線を分断する。referenceの`0日前`は本specの表示優先順に従い、表示専用補間を使う場合は表とTooltipで`（補間）`と示す。
 - この第三段階Aだけではrank-change markerのlive取得を行わず、rank historyの有無はreference cacheのready / empty判定へ混ぜない。
 
 Next booking curve rank-change contract (`RAU-UX-150` 第三段階B):
@@ -571,15 +584,15 @@ Next booking curve rank-change contract (`RAU-UX-150` 第三段階B):
 - 2026-07-23の利用者明示承認と`D-20260723-006`に基づき、可視な標準booking curve、または可視な販売設定surface、facility label guard、`current_settings`で確認済みのroom-group scopeが揃った場合だけ、表示中stay dateに対して `GET /api/v3/lincoln/suggest/status?filter_type=stay_date&from=YYYYMMDD&to=YYYYMMDD` を使う。ホテル全体scopeだけからroom固有rankを推測しない。同じfacility + stay dateのAnalyze表示contextでは、標準booking curve runtimeと販売設定runtimeのin-flight / 結果 / 失敗をmemory共有し、両surface合算で最大1 GETとする。room切替とtab再表示で追加取得せず、自動retryしない。一方のsurface離脱だけで他方が使用中の取得をabortせず、route、stay date、facilityの変更で全consumerがresetした場合は成功 / 失敗cacheを破棄し、document visibilityの離脱で全consumerが解放した未完了取得はabortする。
 - rank取得はreference raw-cache reader、competitor writer、rank writeから分離した専用adapterが所有する。response rootの`suggest_statuses`と各eventをruntime validationし、stay date完全一致、非空`rm_room_group_id`、parse可能な`accepted_at -> completed_at -> suggest_calc_datetime`の優先timestamp、stringまたはnullの変更前後rankを満たすeventだけを採用する。optionalの`reflector_name`はstringの場合だけtrimし、欠損、null、空文字、string以外は変更者なしとして扱う。選択scopeとは`rm_room_group_id`で完全一致させ、room名fallbackを使わない。同一room-group・JST反映日では最新1件、stay dateまで0〜360日のeventだけを残す。
 - response、正規化event、request / response body、HAR、Cookie、token、credentialをstorageへ保存しない。`reflector_name`は確認済みeventのpage-memory model、通常LT / marker Tooltip、同内容のaria labelだけで使い、折りたたみ履歴表、storage、console、diagnostics、`RAU-RR-66`のrank-learning DBへ渡さない。月・隣接日・他stay dateの取得、background prefetch、Revenue AssistantのPOST / PUT / PATCH / DELETE、自動反映、一括反映を追加しない。
-- room-group scopeのcurrent booking curveに反映日以前の直接取得値があるeventだけを、LT bucket間を線形配置したrank markerとして全体panelと選択中の個人 / 団体panelへ描く。個人値は`transient`だけを使い、`all - group`で補わない。値がないeventはchart上へ推測配置せず、テキスト履歴には残す。markerは色だけに依存しない形と補助線を持ち、mouse、keyboard focus、tapでLT、反映日、変更前後rank、確認できる場合の変更者を確認できる。全有効eventはhover不要のdetails / tableでも確認でき、empty / invalid response / request errorをcurrent / reference不足と区別する。
+- room-group scopeのcurrent booking curveに反映日以前の直接取得値があるeventだけを、LT bucket間を線形配置したrank markerとして選択中の区分のcurveへ描く。個人値は`transient`だけを使い、`all - group`で補わない。値がないeventはchart上へ推測配置せず、`表で見る`の調整の履歴には残す。取得に失敗した場合は、室数や参考線の不足と区別した文で知らせる。
 
 Next booking curve adjustment-response display retirement (`RAU-UX-169`):
 
-- standalone booking curveと販売設定card内のembedded booking curveの双方で、2 chart後の`調整後のペース`section、event別card、pace解釈を表示しない。過去のrank変更はcurrent curve上の小丸marker、通常Tooltip、初期折りたたみ`データ条件とランク履歴`のtableで確認し、同じ履歴を別blockへ再掲しない。
+- どちらのタブでも`調整後のペース`section、event別card、pace解釈を表示しない。過去のrank変更はcurrent curve上のmarker、Tooltip、`表で見る`の調整の履歴で確認し、同じ履歴を別blockへ再掲しない。
 - 廃止したevent別pace評価だけが所有していた`GET /api/v1/rank_sequences`はAnalyze表示時に開始しない。既存rank statusは同じfacility + stay dateのAnalyze表示contextで両surface合算最大1 GETを維持し、marker / Tooltip / detailsと`RAU-RR-66`の学習captureを継続する。
 - `RAU-RR-66`のNext専用rank-learning DB、sanitized event / coverage、retention、episode modelは変更、削除、migrationしない。UI廃止を保存済み学習dataの削除条件にしない。
 - 次回調整の方向や候補rankは`RAU-RR-67`の件数guard、matching、確度を満たした別sliceで扱う。現段階で`調整後のペース`を単純な方向表示へ置き換えず、根拠不足時は何も推測しない。
-- fixtureでは、standalone / embedded双方で`調整後のペース`と専用attributeが0、標準chart、Next 2 panel、rank marker / Tooltip、折りたたみrank履歴が維持され、desktop / 390pxでNext root overflow 0、tab切替を含むrank sequences追加GET 0、Revenue Assistant write 0であることを確認する。
+- fixtureでは、どちらのタブでも`調整後のペース`と専用attributeが0、標準chart、rank marker / Tooltip、調整の履歴が維持され、desktop / 390pxでNext root overflow 0、tab切替を含むrank sequences追加GET 0、Revenue Assistant write 0であることを確認する。
 
 Next rank-response learning coverage contract (`RAU-RR-66`):
 

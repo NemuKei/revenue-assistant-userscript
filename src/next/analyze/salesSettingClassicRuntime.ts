@@ -1,6 +1,9 @@
 import type { CurveSegment } from "../../curveCore";
+import { getJstTodayDate } from "../jstToday";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
+import { parseSegment } from "../ui/segmentButtons";
+import { createWaitTimer, UNREAD_RANKS_NOTICE, UNREAD_ROOMS_NOTICE } from "../ui/waitTimer";
 import {
     hasLiveFacilityContextLabel,
     readLiveFacilityContextHints
@@ -28,7 +31,7 @@ import {
     type BookingCurveRankStatusLoadResult
 } from "./bookingCurveRankStatusDataSource";
 import { parseBookingCurveReferenceAnalyzeStayDate } from "./bookingCurveReferenceRuntime";
-import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveReferenceView";
+import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveChart";
 import {
     buildSalesSettingClassicViewModel,
     buildSalesSettingRoomRows,
@@ -49,6 +52,7 @@ import {
     resolveSalesSettingLayout,
     type SalesSettingClassicNativeCard
 } from "./salesSettingClassicView";
+import { isVisiblyRendered, normalizeRoomLabel } from "./standardAnalyzePage";
 import {
     resolveNextPerformanceRoomBand,
     type NextPerformanceRecorder,
@@ -61,10 +65,6 @@ const SALES_SETTING_ROOM_LABEL_SELECTOR = '[data-testid="suggestions-room-type-n
 const SALES_SETTING_DETAIL_SELECTOR = '[data-testid="suggestions-detail-wrapper"]';
 
 const HOTEL_SCOPE_KEY = "hotel";
-/** Longer than a normal load, so a value still missing after this is shown as unavailable. */
-const WAIT_LIMIT_MS = 15_000;
-const ROOMS_NOTICE = "取得できない室数があります。時間をおいて再読み込みしてください。";
-const RANK_NOTICE = "調整履歴を取得できません。時間をおいて再読み込みしてください。";
 
 type SalesSettingClassicRuntimeState = "idle" | "loading" | "ready";
 
@@ -129,9 +129,9 @@ export function startSalesSettingClassicRuntime(
     let visibility: BookingCurveReferenceVisibility = { recent: true, seasonal: true };
     let showsValues = false;
     let renderedLayout: ReturnType<typeof resolveSalesSettingLayout> | null = null;
-    const roomsWait = createWait();
-    const rankWait = createWait();
-    const referenceWait = createWait();
+    const roomsWait = createWaitTimer(windowHost, renderCurrentState);
+    const rankWait = createWaitTimer(windowHost, renderCurrentState);
+    const referenceWait = createWaitTimer(windowHost, renderCurrentState);
     let stopped = false;
     let performanceContextSequence = 0;
     let performanceGeneration: number | null = null;
@@ -399,9 +399,7 @@ export function startSalesSettingClassicRuntime(
                 records: data.records,
                 rankAssessmentEvents: activeRankSnapshot?.assessmentEvents ?? [],
                 rankEvents: rankHistory.status === "ready" ? rankHistory.events : [],
-                rankHistory,
                 scope: data.scope,
-                scopes: data.scopes,
                 secondarySegment: segment === "group" ? "group" : "transient",
                 stayDate: data.stayDate
             });
@@ -634,9 +632,9 @@ export function startSalesSettingClassicRuntime(
                 && (data === undefined || data.readStatus.status !== "ready" || isCurrentRevalidating(data));
         });
         if (hasUnreadRoom) {
-            return ROOMS_NOTICE;
+            return UNREAD_ROOMS_NOTICE;
         }
-        return rankLoadError === null ? null : RANK_NOTICE;
+        return rankLoadError === null ? null : UNREAD_RANKS_NOTICE;
     }
 
     function startWaits(): void {
@@ -649,33 +647,6 @@ export function startSalesSettingClassicRuntime(
         for (const wait of [roomsWait, rankWait, referenceWait]) {
             wait.clear();
         }
-    }
-
-    /** The timer may end while nothing is mounted. The next mount then shows the same result. */
-    function createWait(): { clear(): void; readonly expired: boolean; start(): void } {
-        let expired = false;
-        let timer: number | null = null;
-        const clear = (): void => {
-            if (timer !== null) {
-                windowHost.clearTimeout(timer);
-                timer = null;
-            }
-        };
-        return {
-            clear,
-            get expired() {
-                return expired;
-            },
-            start() {
-                clear();
-                expired = false;
-                timer = windowHost.setTimeout(() => {
-                    timer = null;
-                    expired = true;
-                    renderCurrentState();
-                }, WAIT_LIMIT_MS);
-            }
-        };
     }
 
     function beginAnalyzePerformance(
@@ -925,10 +896,10 @@ export function startSalesSettingClassicRuntime(
             return;
         }
         const { target } = event;
-        const segmentValue = target.closest(`[${SALES_SETTING_SEGMENT_ATTRIBUTE}]`)
-            ?.getAttribute(SALES_SETTING_SEGMENT_ATTRIBUTE);
-        if (segmentValue === "all" || segmentValue === "transient" || segmentValue === "group") {
-            segment = segmentValue;
+        const nextSegment = parseSegment(target.closest(`[${SALES_SETTING_SEGMENT_ATTRIBUTE}]`)
+            ?.getAttribute(SALES_SETTING_SEGMENT_ATTRIBUTE));
+        if (nextSegment !== null) {
+            segment = nextSegment;
             ensureSelectedCurveSegment();
             renderCurrentState();
             return;
@@ -1456,39 +1427,4 @@ function mapNativeCards(
         }
         return [{ ...card, scopeKey: scope.key }];
     });
-}
-
-function normalizeRoomLabel(value: string): string {
-    return value.replace(/\s+/gu, " ").trim();
-}
-
-const JST_TODAY_FORMATTER = new Intl.DateTimeFormat("en-CA", {
-    day: "2-digit",
-    month: "2-digit",
-    timeZone: "Asia/Tokyo",
-    year: "numeric"
-});
-
-// Rank change reflected dates are JST, so "today" must be JST regardless of the browser time zone.
-function getJstTodayDate(): string {
-    const parts = JST_TODAY_FORMATTER.formatToParts(new Date());
-    const readPart = (type: Intl.DateTimeFormatPartTypes): string => (
-        parts.find((part) => part.type === type)?.value ?? ""
-    );
-    return `${readPart("year")}${readPart("month")}${readPart("day")}`;
-}
-
-function isVisiblyRendered(element: HTMLElement): boolean {
-    if (
-        element.hidden
-        || element.closest('[hidden], [aria-hidden="true"], [inert]') !== null
-        || element.getClientRects().length === 0
-    ) {
-        return false;
-    }
-    const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-    return style?.display !== "none"
-        && style?.visibility !== "hidden"
-        && style?.visibility !== "collapse"
-        && Number(style?.opacity ?? "1") > 0;
 }

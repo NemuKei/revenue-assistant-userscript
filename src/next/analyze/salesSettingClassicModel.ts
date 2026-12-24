@@ -15,7 +15,6 @@ import type { BookingCurveReferenceScope } from "./bookingCurveReferenceDataSour
 import type {
     BookingCurveReferenceCurrentSummary,
     BookingCurveReferenceMetricSummary,
-    BookingCurveReferenceSeriesPoint,
     BookingCurveReferenceViewModel
 } from "./bookingCurveReferenceModel";
 import {
@@ -186,53 +185,6 @@ function buildRoomRow(options: {
         segmentRooms: metric.currentValue,
         totalRooms: options.summary?.all.currentValue ?? null
     };
-}
-
-/** How far the rooms on hand are from a reference line, read at today's position on the drawn line. */
-export function resolveSalesSettingReferenceGap(
-    curve: BookingCurveReferenceViewModel,
-    segment: CurveSegment,
-    seriesId: "recent" | "seasonal"
-): number | null {
-    const current = curve.currentSummary[segment].currentValue;
-    const points = curve.panels.find((panel) => panel.segment === segment)?.[seriesId].points;
-    const stayDate = normalizeDateKey(curve.stayDate);
-    const asOfDate = normalizeDateKey(curve.asOfDate);
-    const leadDays = stayDate === null || asOfDate === null
-        ? null
-        : getDaysBetweenDateKeys(stayDate, asOfDate);
-    if (current === null || points === undefined || leadDays === null) {
-        return null;
-    }
-    const reference = readLineValueAtLeadDays(points, leadDays);
-    return reference === null ? null : current - reference;
-}
-
-function readLineValueAtLeadDays(
-    points: readonly BookingCurveReferenceSeriesPoint[],
-    leadDays: number
-): number | null {
-    if (leadDays < 0) {
-        return points.find((point) => point.tick === "ACT")?.value ?? null;
-    }
-    let farther: { tick: number; value: number | null } | null = null;
-    for (const { tick, value } of points) {
-        if (typeof tick !== "number") {
-            continue;
-        }
-        if (tick === leadDays) {
-            return value;
-        }
-        if (tick > leadDays) {
-            farther = { tick, value };
-            continue;
-        }
-        if (farther === null || farther.value === null || value === null) {
-            return null;
-        }
-        return farther.value + (value - farther.value) * ((farther.tick - leadDays) / (farther.tick - tick));
-    }
-    return null;
 }
 
 function resolveRankHistory(

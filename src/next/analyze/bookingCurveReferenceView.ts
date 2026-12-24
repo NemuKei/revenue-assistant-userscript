@@ -1,120 +1,111 @@
+import type { CurveSegment } from "../../curveCore";
+import { LEAD_TIME_BUCKET_TICKS } from "../../leadTimeBuckets";
+import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
+import { createSegmentButtons, getSegmentButtonStyles, type SegmentButtons } from "../ui/segmentButtons";
+import { describeChange, formatRooms, getTableCellStyles, setCell, type CellContent } from "../ui/tableCell";
+import { attachTextTooltip, getTextTooltipStyles, TEXT_TOOLTIP_TRIGGER_ATTRIBUTE } from "../ui/textTooltip";
+import {
+    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
+    BOOKING_CURVE_REFERENCES,
+    createBookingCurveChart,
+    createBookingCurveLineSample,
+    createBookingCurvePlaceholder,
+    createBookingCurveScale,
+    getBookingCurveChartStyles,
+    pickDays,
+    type BookingCurveChartArea
+} from "./bookingCurveChart";
+import {
+    resolveBookingCurveComparison,
+    type BookingCurveComparison,
+    type BookingCurveReferenceId
+} from "./bookingCurveComparison";
 import type {
     BookingCurveReferencePanel,
-    BookingCurveReferenceRankMarker,
     BookingCurveReferenceSeries,
-    BookingCurveReferenceSeriesPoint,
-    BookingCurveReferenceViewModel
+    BookingCurveReferenceViewModel,
+    BookingCurveReferenceVisibility
 } from "./bookingCurveReferenceModel";
-import type { BookingCurveRankHistoryViewState } from "./bookingCurveRankMarkerModel";
-import { positionViewportTooltip } from "./viewportTooltipPosition";
-import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
-import { MISSING_VALUE } from "../ui/designTokens";
-import {
-    buildAdjustmentReviewEventKey,
-    type AdjustmentReviewIntentAssessment,
-    type EvaluatedAdjustmentReviewEvent
-} from "../adjustmentReview/adjustmentReviewModel";
-import {
-    formatAdjustmentReviewIntentSummary,
-    formatAdjustmentReviewNextAction,
-    formatAdjustmentReviewObservation,
-    getAdjustmentReviewIntentIcon
-} from "../adjustmentReview/adjustmentReviewPresentation";
+import { createBookingCurveTables } from "./bookingCurveTables";
 
 export const BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE = "data-ra-next-booking-curve-reference-root";
 export const BOOKING_CURVE_REFERENCE_STYLE_ATTRIBUTE = "data-ra-next-booking-curve-reference-style";
 export const BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE = "data-ra-next-booking-curve-reference-scope";
 export const BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE = "data-ra-next-booking-curve-reference-segment";
-export const BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE = "data-ra-next-booking-curve-reference-visibility";
-export const BOOKING_CURVE_REFERENCE_PANEL_ATTRIBUTE = "data-ra-next-booking-curve-reference-panel";
-export const BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE = "data-ra-next-booking-curve-reference-svg";
-export const BOOKING_CURVE_REFERENCE_X_AXIS_LABEL_ATTRIBUTE =
-    "data-ra-next-booking-curve-reference-x-axis-label";
-export const BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE = "data-ra-next-booking-curve-reference-hitbox";
-export const BOOKING_CURVE_REFERENCE_SERIES_ATTRIBUTE = "data-ra-next-booking-curve-reference-series";
-export const BOOKING_CURVE_REFERENCE_AREA_ATTRIBUTE = "data-ra-next-booking-curve-reference-area";
-export const BOOKING_CURVE_REFERENCE_ISOLATED_POINT_ATTRIBUTE =
-    "data-ra-next-booking-curve-reference-isolated-point";
-export const BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE = "data-ra-next-booking-curve-reference-active-guide";
-export const BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE = "data-ra-next-booking-curve-reference-active-point";
-export const BOOKING_CURVE_RANK_MARKER_ATTRIBUTE = "data-ra-next-booking-curve-rank-marker";
-export const BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE = "data-ra-next-booking-curve-rank-marker-hitbox";
-export const BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE = "data-ra-next-booking-curve-adjustment-review";
-export const BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE = "data-ra-next-booking-curve-adjustment-review-tag";
-let bookingCurveChartDescriptionSequence = 0;
+export const BOOKING_CURVE_REFERENCE_VALUES_ATTRIBUTE = "data-ra-next-booking-curve-reference-values";
 
-export type BookingCurveReferenceRenderState =
-    | { status: "loading"; stayDate: string }
-    | {
-        status: "empty";
-        controls?: Pick<BookingCurveReferenceViewModel, "scope" | "scopes">;
-        rankHistory?: BookingCurveRankHistoryViewState;
-        reason: string;
-        stayDate: string;
-    }
-    | { status: "error"; reason: string; stayDate: string }
-    | {
-        status: "ready";
-        rankHistory: BookingCurveRankHistoryViewState;
-        viewModel: BookingCurveReferenceViewModel;
-    };
+const CHART_HEIGHT = 250;
+const PLOT_TOP = 12;
+const ROW_HEIGHT = 29;
+const BODY_HEIGHT = CHART_HEIGHT + 3 * ROW_HEIGHT;
+const MINIMUM_WIDTH = 280;
+/** The names of the rows stand left of the axis, the names of the lines right of it. */
+const WIDE_WIDTH = 640;
+const TODAY_WIDTH = 60;
+/** Days with numbers under the chart, the most useful one first. The two earliest only matter far ahead. */
+const NUMBER_DAYS = [30, 60, 90, 14, 7, 45, 180, 120, 3, 21, 270, 360] as const;
+const AHEAD_GAP = 14;
+const LONG_AHEAD_WIDTH = 186;
+const SHORT_AHEAD_WIDTH = 116;
+const REMAINING_WIDTH = 72;
 
-const DISPLAY_TICKS = new Set<BookingCurveReferenceSeriesPoint["tick"]>([
-    360,
-    270,
-    180,
-    90,
-    60,
-    45,
-    30,
-    21,
-    14,
-    7,
-    3,
-    0,
-    "ACT"
-]);
-const NARROW_DISPLAY_TICKS = new Set<BookingCurveReferenceSeriesPoint["tick"]>([
-    360,
-    180,
-    90,
-    30,
-    7,
-    "ACT"
-]);
-const PANEL_CHART_SIZE = { height: 260, width: 680 } as const;
-const NARROW_PANEL_CHART_SIZE = { height: 270, width: 380 } as const;
-const SERIES_STYLE = {
-    current: { color: "#1f5fbf", dash: "", width: 3 },
-    recent: { color: "#b7791f", dash: "8 5", width: 2.4 },
-    seasonal: { color: "#c2415d", dash: "2 6", width: 2.4 }
-} as const;
-
-type BookingCurveChartContext = Pick<
-    BookingCurveReferenceViewModel,
-    "capacityRooms" | "scope" | "visibility"
->;
-
-export interface BookingCurveChartOptions {
-    /** Shows fewer lead-time labels when the chart is too narrow for all of them. */
-    compact: boolean;
-    /** Keeps several panels comparable. A single panel uses its own values. */
-    domain?: { max: number; min: number };
-    height: number;
-    panel: BookingCurveReferencePanel;
-    viewModel: BookingCurveChartContext;
+export interface BookingCurveReferenceRenderState {
+    curve: BookingCurveReferenceViewModel | null;
+    /** Stands in for the chart when there is nothing to draw. */
+    emptyText: string;
+    leadDays: number;
+    notice: string | null;
+    /** The rooms of this stay date are still being read. */
+    pending: boolean;
+    /** The usual lines are still being read, so a gap would not be final. */
+    referencePending: boolean;
+    /** Offered only when the standard room buttons cannot be followed. */
+    roomChoices: readonly { key: string; label: string }[];
+    scopeKey: string;
+    segment: CurveSegment;
+    showsValues: boolean;
+    visibility: BookingCurveReferenceVisibility;
     width: number;
 }
 
-type RenderedBookingCurveReferenceRankMarker = BookingCurveReferenceRankMarker & {
-    x: number;
-    y: number;
-};
+type RowId = "current" | BookingCurveReferenceId;
+
+interface NumberRow {
+    element: HTMLElement;
+    name: HTMLElement;
+}
+
+interface Frame {
+    chart: HTMLElement;
+    days: HTMLElement;
+    drawn: string;
+    drawnCurve: BookingCurveReferenceViewModel | null;
+    empty: HTMLElement;
+    figure: HTMLElement;
+    notice: HTMLElement;
+    room: HTMLElement;
+    roomKeys: string;
+    roomSelect: HTMLSelectElement;
+    rows: Record<RowId, NumberRow>;
+    segments: SegmentButtons;
+    tables: HTMLElement;
+    toggles: Record<BookingCurveReferenceId, HTMLButtonElement>;
+    today: HTMLElement;
+    values: HTMLButtonElement;
+}
+
+interface NumberLayout {
+    area: BookingCurveChartArea;
+    columns: readonly number[];
+    todayX: number;
+    xOf(day: number): number;
+}
+
+const frames = new WeakMap<HTMLElement, Frame>();
 
 export function createBookingCurveReferenceRoot(documentHost: Document): HTMLElement {
     const root = documentHost.createElement("section");
     root.setAttribute(BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE, "");
-    root.setAttribute("aria-labelledby", "ra-next-booking-curve-reference-title");
     return root;
 }
 
@@ -136,1429 +127,375 @@ export function removeBookingCurveReferenceArtifacts(documentHost: Document): vo
     }
 }
 
-export function renderBookingCurveReference(
-    root: HTMLElement,
+/** Updates the existing elements in place. The height is the same in every state, so nothing below moves. */
+export function renderBookingCurveReference(root: HTMLElement, state: BookingCurveReferenceRenderState): void {
+    const frame = frames.get(root) ?? createFrame(root);
+    const width = Math.max(MINIMUM_WIDTH, state.width);
+    root.toggleAttribute("data-narrow", width < WIDE_WIDTH);
+    root.setAttribute("aria-busy", String(state.pending || state.referencePending));
+    // Writing the same sentence again would make a screen reader repeat it.
+    if (frame.notice.textContent !== (state.notice ?? "")) {
+        frame.notice.textContent = state.notice;
+    }
+    frame.segments.select(state.segment);
+    renderRoomChoices(frame, state);
+
+    const isEmpty = state.curve === null && !state.pending;
+    const showsValues = state.showsValues && state.curve !== null;
+    frame.empty.hidden = !isEmpty;
+    frame.empty.textContent = isEmpty ? state.emptyText : "";
+    frame.figure.hidden = isEmpty || showsValues;
+    frame.tables.hidden = !showsValues;
+    // The hidden button keeps its space.
+    frame.values.disabled = state.curve === null;
+    frame.values.style.visibility = state.curve === null ? "hidden" : "";
+    frame.values.textContent = showsValues ? "グラフで見る" : "表で見る";
+    for (const { help, id, label } of BOOKING_CURVE_REFERENCES) {
+        frame.toggles[id].setAttribute("aria-pressed", String(state.visibility[id]));
+        frame.toggles[id].setAttribute("aria-label", `${label}の線。${help}`);
+    }
+
+    const layout = resolveNumberLayout(width, state);
+    const inputs = JSON.stringify([width, state.segment, state.visibility, state.scopeKey, state.leadDays, showsValues]);
+    const isRedrawn = frame.drawn !== inputs || frame.drawnCurve !== state.curve;
+    frame.drawn = inputs;
+    frame.drawnCurve = state.curve;
+    if (isRedrawn) {
+        drawBody(frame, state, layout, showsValues);
+    }
+    renderNumbers(frame, state, layout);
+}
+
+function createFrame(root: HTMLElement): Frame {
+    const documentHost = root.ownerDocument;
+    const part = <K extends keyof HTMLElementTagNameMap>(
+        tagName: K,
+        name: string,
+        ...children: (Node | string)[]
+    ): HTMLElementTagNameMap[K] => {
+        const element = documentHost.createElement(tagName);
+        element.setAttribute("data-part", name);
+        element.append(...children);
+        return element;
+    };
+    const heading = part("h3", "heading", "いつもとの比較");
+    const segments = createSegmentButtons(documentHost, BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE);
+    const roomSelect = documentHost.createElement("select");
+    roomSelect.setAttribute(BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE, "");
+    const room = part("label", "room", "部屋タイプ", roomSelect);
+    room.hidden = true;
+    const notice = part("p", "notice");
+    notice.setAttribute("role", "status");
+
+    const toggles = Object.fromEntries(BOOKING_CURVE_REFERENCES.map(({ help, id, label }) => {
+        const toggle = part("button", "toggle", createBookingCurveLineSample(documentHost, id), `${label}より`);
+        toggle.type = "button";
+        toggle.setAttribute(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE, id);
+        toggle.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, help);
+        return [id, toggle];
+    })) as Frame["toggles"];
+    const createRow = (...name: (Node | string)[]): NumberRow => {
+        const nameCell = part("div", "name", ...name);
+        nameCell.setAttribute("role", "rowheader");
+        const element = part("div", "row", nameCell);
+        element.setAttribute("role", "row");
+        return { element, name: nameCell };
+    };
+    const rows = {
+        current: createRow(createBookingCurveLineSample(documentHost, "current"), "現在"),
+        recent: createRow(toggles.recent),
+        seasonal: createRow(toggles.seasonal)
+    };
+    const days = part("div", "days");
+    days.setAttribute("role", "row");
+    const numbers = part("div", "numbers", days, rows.current.element, rows.recent.element, rows.seasonal.element);
+    numbers.setAttribute("role", "table");
+    numbers.setAttribute("aria-label", "いつもとの差");
+
+    const today = part("div", "today");
+    const chart = part("div", "chart");
+    const figure = part("div", "figure", today, chart, numbers);
+    const tables = part("div", "tables");
+    tables.hidden = true;
+    const empty = part("p", "empty");
+    empty.hidden = true;
+    const values = part("button", "values");
+    values.type = "button";
+    values.setAttribute(BOOKING_CURVE_REFERENCE_VALUES_ATTRIBUTE, "");
+
+    root.replaceChildren(
+        part("div", "head", heading, segments.element, room, notice),
+        part("div", "body", figure, tables, empty),
+        part("div", "foot", values)
+    );
+    root.setAttribute("aria-label", heading.textContent);
+    attachTextTooltip(root);
+    const frame: Frame = {
+        chart,
+        days,
+        drawn: "",
+        drawnCurve: null,
+        empty,
+        figure,
+        notice,
+        room,
+        roomKeys: "",
+        roomSelect,
+        rows,
+        segments,
+        tables,
+        today,
+        toggles,
+        values
+    };
+    frames.set(root, frame);
+    return frame;
+}
+
+function renderRoomChoices(frame: Frame, state: BookingCurveReferenceRenderState): void {
+    const roomKeys = JSON.stringify(state.roomChoices);
+    if (roomKeys !== frame.roomKeys) {
+        frame.roomKeys = roomKeys;
+        frame.roomSelect.replaceChildren(...state.roomChoices.map(({ key, label }) => {
+            const option = frame.roomSelect.ownerDocument.createElement("option");
+            option.value = key;
+            option.textContent = label;
+            return option;
+        }));
+    }
+    frame.room.hidden = state.roomChoices.length === 0;
+    frame.roomSelect.value = state.scopeKey;
+}
+
+/** The columns depend on the page width and the day only, so numbers appear where their placeholders were. */
+function resolveNumberLayout(width: number, state: BookingCurveReferenceRenderState): NumberLayout {
+    const area = width < WIDE_WIDTH ? { left: 84, right: 12, width } : { left: 112, right: 96, width };
+    const xOf = createBookingCurveScale(LEAD_TIME_BUCKET_TICKS.map((tick) => ({ tick })), area);
+    const todayX = Math.max(xOf(state.leadDays), area.left + TODAY_WIDTH / 2 - 4);
+    // The hotel has two-digit gaps, a room type hardly ever.
+    const cellWidth = state.scopeKey === "hotel" ? 48 : 42;
+    const columns = pickDays<number>({
+        days: NUMBER_DAYS.filter((day) => day > state.leadDays && (day <= 180 || state.leadDays > 90)),
+        taken: [
+            { from: 0, to: area.left },
+            { from: todayX - TODAY_WIDTH / 2, to: width }
+        ],
+        widthOf: () => cellWidth,
+        xOf
+    });
+    return { area, columns: columns.sort((left, right) => right - left), todayX, xOf };
+}
+
+function drawBody(
+    frame: Frame,
     state: BookingCurveReferenceRenderState,
-    options: { narrow: boolean }
+    layout: NumberLayout,
+    showsValues: boolean
 ): void {
-    root.setAttribute("data-ra-next-booking-curve-reference-state", state.status);
-    const header = createHeader(
-        root.ownerDocument,
-        state.status === "ready"
-            ? state.viewModel.scope.label
-            : state.status === "empty"
-                ? state.controls?.scope.label
-                : undefined
-    );
-    if (state.status === "loading") {
-        root.replaceChildren(
-            header,
-            createMessage(root.ownerDocument, "既存cacheから選択中のカーブを読み込んでいます。", "loading")
-        );
-        return;
+    const { curve, segment, visibility } = state;
+    const documentHost = frame.chart.ownerDocument;
+    const scrollTop = showsValues ? frame.tables.scrollTop : 0;
+    frame.tables.replaceChildren(...(curve === null || !showsValues
+        ? []
+        : createBookingCurveTables(documentHost, curve, segment, visibility)));
+    frame.tables.scrollTop = scrollTop;
+    const hadFocus = frame.chart.contains(documentHost.activeElement);
+    const { area, columns } = layout;
+    frame.chart.replaceChildren(curve === null
+        ? createBookingCurvePlaceholder(documentHost, { area, columns, height: CHART_HEIGHT, leadDays: state.leadDays })
+        : createBookingCurveChart(documentHost, {
+            area,
+            columns,
+            curve,
+            height: CHART_HEIGHT,
+            labelled: area.width >= WIDE_WIDTH,
+            segment,
+            visibility,
+            width: area.width
+        }));
+    if (hadFocus) {
+        frame.chart.querySelector<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
     }
-    if (state.status === "error") {
-        root.replaceChildren(
-            header,
-            createMessage(
-                root.ownerDocument,
-                formatErrorReason(state.reason),
-                "error"
-            )
-        );
-        return;
-    }
-    if (state.status === "empty") {
-        const children = [header];
-        if (state.controls !== undefined) {
-            header.append(createScopeControls(root.ownerDocument, state.controls));
-        }
-        if (state.rankHistory !== undefined && state.controls !== undefined) {
-            children.push(createRankHistorySummary(
-                root.ownerDocument,
-                state.rankHistory,
-                state.controls.scope.label
-            ));
-        }
-        children.push(createMessage(root.ownerDocument, formatEmptyReason(state.reason), "empty"));
-        root.replaceChildren(...children);
-        return;
-    }
-
-    const { viewModel } = state;
-    header.append(createControls(root.ownerDocument, viewModel));
-    const meta = root.ownerDocument.createElement("p");
-    meta.setAttribute("data-ra-next-booking-curve-reference-meta", "");
-    meta.textContent = [
-        `対象宿泊日 ${formatDate(viewModel.stayDate)}`,
-        `データ更新 ${formatDate(viewModel.asOfDate)}`,
-        `選択 ${viewModel.scope.label}`,
-        `利用cache ${viewModel.sourceRecordCount}日分`,
-        viewModel.reusedRecordCount > 0 ? `保存済み履歴点を再利用 ${viewModel.reusedRecordCount}件` : null,
-        viewModel.futureRecordCount > 0 ? `未来as-of ${viewModel.futureRecordCount}件は除外` : null,
-        viewModel.invalidRecordCount > 0 ? `契約不一致 ${viewModel.invalidRecordCount}件は除外` : null
-    ].filter((item): item is string => item !== null).join(" / ");
-
-    const legend = createLegend(root.ownerDocument, viewModel);
-    const note = root.ownerDocument.createElement("p");
-    note.setAttribute("data-ra-next-booking-curve-reference-note", "");
-    note.textContent =
-        "上の標準グラフはそのままです。ここでは現在と2つの基準線を同じLT軸で比較します。rank変更は確認済みroom scopeだけに表示し、欠損位置は推測しません。";
-    const rankHistory = createRankHistorySummary(
-        root.ownerDocument,
-        state.rankHistory,
-        viewModel.scope.label,
-        viewModel.adjustmentReviewEvents
-    );
-    const adjustmentReview = createAdjustmentReviewSummary(root.ownerDocument, viewModel.adjustmentReviewEvents);
-    const grid = root.ownerDocument.createElement("div");
-    grid.setAttribute("data-ra-next-booking-curve-reference-grid", "");
-    const domain = resolveSharedDomain(viewModel.panels, viewModel);
-    for (const panel of viewModel.panels) {
-        grid.append(createPanel(root.ownerDocument, panel, viewModel, domain, options.narrow));
-    }
-    const diagnostics = createSeriesDiagnostics(root.ownerDocument, viewModel.panels);
-    const details = createReferenceDetails(root.ownerDocument, meta, note, diagnostics, rankHistory);
-    root.replaceChildren(header, legend, ...(adjustmentReview === null ? [] : [adjustmentReview]), grid, details);
 }
 
-function createHeader(documentHost: Document, scopeLabel?: string): HTMLElement {
-    const header = documentHost.createElement("div");
-    header.setAttribute("data-ra-next-booking-curve-reference-header", "");
-    const titleWrap = documentHost.createElement("div");
-    titleWrap.setAttribute("data-ra-next-booking-curve-reference-title-wrap", "");
-    const title = documentHost.createElement("h2");
-    title.id = "ra-next-booking-curve-reference-title";
-    title.textContent = scopeLabel === undefined
-        ? "ブッキングカーブ"
-        : `ブッキングカーブ（${scopeLabel}）`;
-    const note = documentHost.createElement("span");
-    note.setAttribute("data-ra-next-booking-curve-reference-header-note", "");
-    note.textContent = "booking_curve実データ + 参考線";
-    titleWrap.append(title, note);
-    header.append(titleWrap);
-    return header;
-}
+function renderNumbers(frame: Frame, state: BookingCurveReferenceRenderState, layout: NumberLayout): void {
+    const { curve, pending, segment } = state;
+    const { area, columns, todayX, xOf } = layout;
+    const share = (x: number): string => `${((x / area.width) * 100).toFixed(3)}%`;
+    frame.today.style.left = share(todayX);
 
-function createControls(
-    documentHost: Document,
-    viewModel: BookingCurveReferenceViewModel
-): HTMLElement {
-    const controls = documentHost.createElement("div");
-    controls.setAttribute("data-ra-next-booking-curve-reference-controls", "");
-    controls.append(
-        createScopeButtonGroup(documentHost, viewModel),
-        createButtonGroup(
-            documentHost,
-            "内訳",
-            [
-                { label: "個人", value: "transient" },
-                { label: "団体", value: "group" }
-            ],
-            viewModel.secondarySegment,
-            BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE
-        ),
-        createButtonGroup(
-            documentHost,
-            "参考線",
-            [
-                { label: "直近型", value: "recent" },
-                { label: "季節型", value: "seasonal" }
-            ],
-            null,
-            BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE,
-            (value) => value === "recent" ? viewModel.visibility.recent : viewModel.visibility.seasonal
-        )
-    );
-    return controls;
-}
-
-function createReferenceDetails(
-    documentHost: Document,
-    meta: HTMLElement,
-    note: HTMLElement,
-    diagnostics: HTMLElement,
-    rankHistory: HTMLElement
-): HTMLElement {
-    const details = documentHost.createElement("details");
-    details.setAttribute("data-ra-next-booking-curve-reference-details", "");
-    const summary = documentHost.createElement("summary");
-    summary.textContent = "データ条件とランク履歴";
-    const body = documentHost.createElement("div");
-    body.setAttribute("data-ra-next-booking-curve-reference-details-body", "");
-    body.append(meta, note, diagnostics, rankHistory);
-    details.append(summary, body);
-    return details;
-}
-
-function createScopeControls(
-    documentHost: Document,
-    controlsModel: Pick<BookingCurveReferenceViewModel, "scope" | "scopes">
-): HTMLElement {
-    const controls = documentHost.createElement("div");
-    controls.setAttribute("data-ra-next-booking-curve-reference-controls", "");
-    controls.append(createScopeButtonGroup(documentHost, controlsModel));
-    return controls;
-}
-
-function createScopeButtonGroup(
-    documentHost: Document,
-    controlsModel: Pick<BookingCurveReferenceViewModel, "scope" | "scopes">
-): HTMLElement {
-    return createButtonGroup(
-        documentHost,
-        "表示範囲",
-        controlsModel.scopes.map((scope) => ({ label: scope.label, value: scope.key })),
-        controlsModel.scope.key,
-        BOOKING_CURVE_REFERENCE_SCOPE_ATTRIBUTE
-    );
-}
-
-function createButtonGroup(
-    documentHost: Document,
-    label: string,
-    items: readonly { label: string; value: string }[],
-    selectedValue: string | null,
-    attribute: string,
-    resolvePressed?: (value: string) => boolean
-): HTMLElement {
-    const group = documentHost.createElement("fieldset");
-    group.setAttribute("data-ra-next-booking-curve-reference-control-group", attribute);
-    const legend = documentHost.createElement("legend");
-    legend.setAttribute("data-ra-next-booking-curve-reference-control-label", "");
-    legend.textContent = label;
-    group.append(legend);
-    for (const item of items) {
-        const button = documentHost.createElement("button");
-        button.type = "button";
-        button.setAttribute(attribute, item.value);
-        button.setAttribute("aria-pressed", String(resolvePressed?.(item.value) ?? item.value === selectedValue));
-        button.textContent = item.label;
-        group.append(button);
-    }
-    return group;
-}
-
-function createSeriesDiagnostics(
-    documentHost: Document,
-    panels: readonly BookingCurveReferencePanel[]
-): HTMLElement {
-    const diagnostics = documentHost.createElement("div");
-    diagnostics.setAttribute("data-ra-next-booking-curve-reference-diagnostics", "");
-    for (const panel of panels) {
-        const line = documentHost.createElement("p");
-        const title = documentHost.createElement("strong");
-        title.textContent = panel.title;
-        line.append(
-            title,
-            documentHost.createTextNode(` / ${[
-                formatSeriesDiagnostic(panel.current),
-                formatSeriesDiagnostic(panel.recent),
-                formatSeriesDiagnostic(panel.seasonal)
-            ].join(" / ")}`)
-        );
-        diagnostics.append(line);
-    }
-    return diagnostics;
-}
-
-function createLegend(documentHost: Document, viewModel: BookingCurveReferenceViewModel): HTMLElement {
-    const legend = documentHost.createElement("div");
-    legend.setAttribute("data-ra-next-booking-curve-reference-legend", "");
-    legend.setAttribute("aria-label", "系列の凡例");
-    for (const series of [
-        { id: "current", label: "現在", visible: true },
-        { id: "recent", label: "直近型", visible: viewModel.visibility.recent },
-        { id: "seasonal", label: "季節型", visible: viewModel.visibility.seasonal }
-    ] as const) {
-        const item = documentHost.createElement("span");
-        item.setAttribute("data-ra-next-booking-curve-reference-legend-item", series.id);
-        item.setAttribute("data-series-visible", String(series.visible));
-        const swatch = documentHost.createElement("span");
-        const style = SERIES_STYLE[series.id];
-        if (style.dash === "") {
-            swatch.style.backgroundColor = style.color;
-        } else {
-            const dashLength = series.id === "recent" ? 8 : 2;
-            const gapLength = series.id === "recent" ? 5 : 6;
-            swatch.style.backgroundColor = "transparent";
-            swatch.style.backgroundImage = `repeating-linear-gradient(90deg, ${style.color} 0 ${dashLength}px, transparent ${dashLength}px ${dashLength + gapLength}px)`;
-        }
-        item.append(swatch, documentHost.createTextNode(series.visible ? series.label : `${series.label}（非表示）`));
-        legend.append(item);
-    }
-    return legend;
-}
-
-/** Draws the same stroke as the chart, so a legend elsewhere cannot drift from it. */
-export function createBookingCurveLineSample(
-    documentHost: Document,
-    seriesId: BookingCurveReferenceSeries["id"],
-    segment: BookingCurveReferencePanel["segment"]
-): SVGSVGElement {
-    const style = SERIES_STYLE[seriesId];
-    const svg = documentHost.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("width", "26");
-    svg.setAttribute("height", "8");
-    svg.setAttribute("viewBox", "0 0 26 8");
-    svg.setAttribute("aria-hidden", "true");
-    const line = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", "0");
-    line.setAttribute("x2", "26");
-    line.setAttribute("y1", "4");
-    line.setAttribute("y2", "4");
-    line.setAttribute("stroke", seriesId === "current" ? resolveCurrentSeriesColor(segment) : style.color);
-    line.setAttribute("stroke-width", String(style.width));
-    if (style.dash !== "") {
-        line.setAttribute("stroke-dasharray", style.dash);
-    }
-    svg.append(line);
-    return svg;
-}
-
-function createPanel(
-    documentHost: Document,
-    panel: BookingCurveReferencePanel,
-    viewModel: BookingCurveReferenceViewModel,
-    domain: { max: number; min: number },
-    narrow: boolean
-): HTMLElement {
-    const element = documentHost.createElement("section");
-    element.setAttribute(BOOKING_CURVE_REFERENCE_PANEL_ATTRIBUTE, panel.segment);
-    const title = documentHost.createElement("h3");
-    title.textContent = panel.title;
-    element.append(
-        title,
-        createBookingCurveChart(documentHost, {
-            ...(narrow ? NARROW_PANEL_CHART_SIZE : PANEL_CHART_SIZE),
-            compact: narrow,
-            domain,
-            panel,
-            viewModel
-        }),
-        createAccessibleTable(documentHost, panel, viewModel)
-    );
-    return element;
-}
-
-export function createBookingCurveChart(
-    documentHost: Document,
-    options: BookingCurveChartOptions
-): HTMLElement {
-    const { height, panel, viewModel, width } = options;
-    const domain = options.domain ?? resolveSharedDomain([panel], viewModel);
-    const padding = { top: 18, right: 18, bottom: 40, left: 48 };
-    const plotWidth = width - padding.left - padding.right;
-    const plotHeight = height - padding.top - padding.bottom;
-    const displayTicks = options.compact ? NARROW_DISPLAY_TICKS : DISPLAY_TICKS;
-    const wrapper = documentHost.createElement("div");
-    wrapper.setAttribute("data-ra-next-booking-curve-reference-chart-wrap", "");
-    const tooltip = documentHost.createElement("div");
-    tooltip.setAttribute("data-ra-next-booking-curve-reference-tooltip", "");
-    tooltip.setAttribute("role", "status");
-    tooltip.hidden = true;
-    const svg = documentHost.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute(BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE, panel.segment);
-    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", `${viewModel.scope.label} ${panel.title}のブッキングカーブ基準比較`);
-    const description = documentHost.createElementNS("http://www.w3.org/2000/svg", "desc");
-    const descriptionId = `ra-next-booking-curve-reference-chart-description-${++bookingCurveChartDescriptionSequence}`;
-    description.setAttribute("id", descriptionId);
-    description.textContent = "360日前から0日前とACTまでの現在、直近型、季節型。全値は表でも確認できます。";
-    svg.setAttribute("aria-describedby", descriptionId);
-    svg.append(description);
-
-    for (const tick of buildYTicks(domain.max, 4)) {
-        const y = scaleY(tick, domain, padding.top, plotHeight);
-        const line = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");
-        line.setAttribute("x1", String(padding.left));
-        line.setAttribute("x2", String(width - padding.right));
-        line.setAttribute("y1", y.toFixed(2));
-        line.setAttribute("y2", y.toFixed(2));
-        line.setAttribute("data-ra-next-booking-curve-reference-grid-line", "");
-        const label = documentHost.createElementNS("http://www.w3.org/2000/svg", "text");
-        label.setAttribute("x", String(padding.left - 7));
-        label.setAttribute("y", String(y + 4));
-        label.setAttribute("text-anchor", "end");
-        label.textContent = formatRooms(tick);
-        svg.append(line, label);
-    }
-    if (viewModel.capacityRooms !== null) {
-        const capacityY = scaleY(viewModel.capacityRooms, domain, padding.top, plotHeight);
-        const capacityLine = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");
-        capacityLine.setAttribute("x1", String(padding.left));
-        capacityLine.setAttribute("x2", String(width - padding.right));
-        capacityLine.setAttribute("y1", capacityY.toFixed(2));
-        capacityLine.setAttribute("y2", capacityY.toFixed(2));
-        capacityLine.setAttribute("data-ra-next-booking-curve-reference-capacity", "");
-        svg.append(capacityLine);
-    }
-
-    for (const [index, point] of panel.current.points.entries()) {
-        if (!displayTicks.has(point.tick)) {
-            continue;
-        }
-        const label = documentHost.createElementNS("http://www.w3.org/2000/svg", "text");
-        const labelX = scaleX(index, panel.current.points.length, padding.left, plotWidth) + (point.tick === 0 ? 2 : 0);
-        label.setAttribute(BOOKING_CURVE_REFERENCE_X_AXIS_LABEL_ATTRIBUTE, String(point.tick));
-        label.setAttribute("x", labelX.toFixed(2));
-        label.setAttribute("y", String(height - 12));
-        label.setAttribute("text-anchor", point.tick === 0 ? "end" : point.tick === "ACT" ? "start" : "middle");
-        label.textContent = formatTick(point.tick);
-        svg.append(label);
-    }
-
-    const visibleSeries = resolveVisibleSeries(panel, viewModel);
-    const currentColor = resolveCurrentSeriesColor(panel.segment);
-    const currentArea = documentHost.createElementNS("http://www.w3.org/2000/svg", "path");
-    currentArea.setAttribute(
-        "d",
-        buildAreaPath(panel.current.points, domain, padding, plotWidth, plotHeight)
-    );
-    currentArea.setAttribute(
-        "fill",
-        panel.segment === "all" ? "rgba(31, 95, 191, 0.08)" : "rgba(67, 160, 71, 0.10)"
-    );
-    currentArea.setAttribute(BOOKING_CURVE_REFERENCE_AREA_ATTRIBUTE, panel.segment);
-    svg.append(currentArea);
-    for (const series of visibleSeries) {
-        const style = series.id === "current"
-            ? { ...SERIES_STYLE.current, color: currentColor }
-            : SERIES_STYLE[series.id];
-        const path = documentHost.createElementNS("http://www.w3.org/2000/svg", "path");
-        path.setAttribute("d", buildLinePath(series.points, domain, padding, plotWidth, plotHeight));
-        path.setAttribute(BOOKING_CURVE_REFERENCE_SERIES_ATTRIBUTE, series.id);
-        path.setAttribute("fill", "none");
-        path.setAttribute("stroke", style.color);
-        path.setAttribute("stroke-width", String(style.width));
-        path.setAttribute("stroke-linecap", "round");
-        path.setAttribute("stroke-linejoin", "round");
-        if (style.dash !== "") {
-            path.setAttribute("stroke-dasharray", style.dash);
-        }
-        svg.append(path);
-        const values = series.points.map((point) => point.value);
-        for (const [index, value] of values.entries()) {
-            if (value === null || !isIsolatedChartValue(values, index)) {
-                continue;
+    const panel = curve?.panels.find((item) => item.segment === segment) ?? null;
+    const comparison = curve === null ? null : resolveBookingCurveComparison(curve, segment);
+    const isPending: Record<RowId, boolean> = {
+        current: pending,
+        recent: pending || state.referencePending,
+        seasonal: pending || state.referencePending
+    };
+    const hasPassed = state.leadDays < 0;
+    renderCells(frame.days, null, [
+        { content: { text: "宿泊の何日前" }, left: null },
+        ...columns.map((day) => ({ content: { text: `宿泊${day}日前` }, left: null })),
+        { content: { text: hasPassed ? "着地" : "今日" }, left: null },
+        { content: { text: "着地まで" }, left: null }
+    ], "columnheader");
+    const spaceAhead = area.width - todayX - TODAY_WIDTH / 2 - AHEAD_GAP;
+    for (const id of ["current", "recent", "seasonal"] as const) {
+        const read = (value: number | null): CellContent => {
+            if (value === null) {
+                return isPending[id] ? { pending: true, text: "" } : { text: MISSING_VALUE };
             }
-            const marker = createChartSquareMarker(documentHost, {
-                color: style.color,
-                x: scaleX(index, values.length, padding.left, plotWidth),
-                y: scaleY(value, domain, padding.top, plotHeight)
-            });
-            marker.setAttribute(BOOKING_CURVE_REFERENCE_ISOLATED_POINT_ATTRIBUTE, series.id);
-            svg.append(marker);
-        }
+            // A gap to a half-read line would change again, so it waits for the whole line.
+            return isPending[id] && id !== "current"
+                ? { pending: true, text: "" }
+                : id === "current" ? { text: formatRooms(value) } : describeChange(value, 1);
+        };
+        const ahead = isPending[id] ? null : describeAhead(id, comparison, spaceAhead);
+        renderCells(frame.rows[id].element, frame.rows[id].name, [
+            ...columns.map((day) => ({ content: read(readNumber(panel, id, day)), left: share(xOf(day)) })),
+            {
+                content: read(id === "current" ? comparison?.current ?? null : comparison?.[id].gap ?? null),
+                isToday: true,
+                left: share(todayX)
+            },
+            ...(ahead === null
+                ? []
+                : [{ content: { text: ahead }, isAhead: true, left: share(todayX + TODAY_WIDTH / 2 + AHEAD_GAP) }])
+        ], "cell");
     }
-
-    const activeGuide = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");
-    activeGuide.setAttribute("x1", String(padding.left));
-    activeGuide.setAttribute("x2", String(padding.left));
-    activeGuide.setAttribute("y1", String(padding.top));
-    activeGuide.setAttribute("y2", String(padding.top + plotHeight));
-    activeGuide.setAttribute("visibility", "hidden");
-    activeGuide.setAttribute(BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE, "");
-    const activePoint = documentHost.createElementNS("http://www.w3.org/2000/svg", "circle");
-    activePoint.setAttribute("r", "4.5");
-    activePoint.setAttribute("stroke", currentColor);
-    activePoint.setAttribute("visibility", "hidden");
-    activePoint.setAttribute(BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE, "");
-    svg.append(activeGuide, activePoint);
-
-    const renderedRankMarkers = buildRenderedBookingCurveRankMarkers(
-        panel.rankMarkers,
-        panel.current.points,
-        domain,
-        padding,
-        plotWidth,
-        plotHeight
-    );
-
-    for (const [index, point] of panel.current.points.entries()) {
-        if (!visibleSeries.some((series) => series.points[index]?.value !== null)) {
-            continue;
-        }
-        const hitbox = documentHost.createElementNS("http://www.w3.org/2000/svg", "rect");
-        const center = scaleX(index, panel.current.points.length, padding.left, plotWidth);
-        const previousCenter = index > 0
-            ? scaleX(index - 1, panel.current.points.length, padding.left, plotWidth)
-            : null;
-        const nextCenter = index < panel.current.points.length - 1
-            ? scaleX(index + 1, panel.current.points.length, padding.left, plotWidth)
-            : null;
-        const leftEdge = previousCenter === null ? padding.left : (previousCenter + center) / 2;
-        const rightEdge = nextCenter === null ? width - padding.right : (center + nextCenter) / 2;
-        const activeMarker = findBookingCurveRankMarkerInRange(
-            renderedRankMarkers,
-            leftEdge,
-            rightEdge,
-            center
-        );
-        hitbox.setAttribute("x", leftEdge.toFixed(2));
-        hitbox.setAttribute("y", String(padding.top));
-        hitbox.setAttribute("width", Math.max(1, rightEdge - leftEdge).toFixed(2));
-        hitbox.setAttribute("height", String(plotHeight));
-        hitbox.setAttribute("fill", "transparent");
-        hitbox.setAttribute(BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE, String(point.tick));
-        hitbox.setAttribute("aria-label", buildTickAriaLabel(point.tick, visibleSeries, index, activeMarker));
-        if (displayTicks.has(point.tick as never)) {
-            hitbox.setAttribute("tabindex", "0");
-        }
-        const currentValue = panel.current.points[index]?.value ?? null;
-        const show = (cursorClientX: number | null): void => showTooltip(
-            tooltip,
-            activeGuide,
-            activePoint,
-            point.tick,
-            visibleSeries,
-            index,
-            center,
-            currentValue,
-            domain,
-            padding,
-            plotHeight,
-            width,
-            cursorClientX,
-            activeMarker,
-            viewModel.capacityRooms
-        );
-        const hide = (): void => hideTooltip(tooltip, activeGuide, activePoint);
-        hitbox.addEventListener("mouseenter", (event) => show(event.clientX));
-        hitbox.addEventListener("focus", () => show(null));
-        hitbox.addEventListener("click", () => {
-            (hitbox as SVGRectElement & { focus: () => void }).focus();
-            show(null);
-        });
-        hitbox.addEventListener("mouseleave", hide);
-        hitbox.addEventListener("blur", hide);
-        svg.append(hitbox);
-    }
-    for (const marker of renderedRankMarkers) {
-        const point = documentHost.createElementNS("http://www.w3.org/2000/svg", "circle");
-        point.setAttribute(BOOKING_CURVE_RANK_MARKER_ATTRIBUTE, marker.signature);
-        point.setAttribute("cx", marker.x.toFixed(2));
-        point.setAttribute("cy", marker.y.toFixed(2));
-        point.setAttribute("r", "3.5");
-        point.setAttribute("fill", currentColor);
-        point.setAttribute("stroke", "#fff");
-        point.setAttribute("stroke-width", "1.5");
-        const hitbox = documentHost.createElementNS("http://www.w3.org/2000/svg", "circle");
-        hitbox.setAttribute(BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE, marker.signature);
-        hitbox.setAttribute("cx", marker.x.toFixed(2));
-        hitbox.setAttribute("cy", marker.y.toFixed(2));
-        hitbox.setAttribute("r", "8");
-        hitbox.setAttribute("tabindex", "0");
-        hitbox.setAttribute("role", "button");
-        hitbox.setAttribute("aria-label", buildRankMarkerAriaLabel(marker, viewModel.capacityRooms));
-        const show = (cursorClientX: number | null): void => showRankMarkerTooltip(
-            tooltip,
-            activeGuide,
-            activePoint,
-            marker,
-            width,
-            cursorClientX,
-            viewModel.capacityRooms
-        );
-        const hide = (): void => hideTooltip(tooltip, activeGuide, activePoint);
-        hitbox.addEventListener("mouseenter", (event) => show(event.clientX));
-        hitbox.addEventListener("focus", () => show(null));
-        hitbox.addEventListener("click", () => {
-            (hitbox as SVGCircleElement & { focus: () => void }).focus();
-            show(null);
-        });
-        hitbox.addEventListener("mouseleave", hide);
-        hitbox.addEventListener("blur", hide);
-        svg.append(point, hitbox);
-    }
-    wrapper.append(svg, tooltip);
-    return wrapper;
 }
 
-function createRankHistorySummary(
-    documentHost: Document,
-    state: BookingCurveRankHistoryViewState,
-    scopeLabel: string,
-    adjustmentReviewEvents: readonly EvaluatedAdjustmentReviewEvent[] = []
-): HTMLElement {
-    const section = documentHost.createElement("section");
-    section.setAttribute("data-ra-next-booking-curve-rank-history", state.status);
-    const message = documentHost.createElement("p");
-    message.setAttribute("data-ra-next-booking-curve-rank-history-message", "");
-    if (state.status === "scope-required") {
-        message.textContent = "部屋タイプを選ぶと、そのroom IDに一致するランク変更履歴を確認できます。ホテル全体へは集約しません。";
-        section.append(message);
-        return section;
-    }
-    if (state.status === "loading") {
-        message.setAttribute("role", "status");
-        message.textContent = `${scopeLabel}のランク変更履歴を、この宿泊日だけ確認しています。`;
-        section.append(message);
-        return section;
-    }
-    if (state.status === "error") {
-        message.setAttribute("role", "status");
-        message.textContent = state.reason === "aborted"
-            ? "表示切替でランク履歴の取得を中断しました。同じ表示contextでは自動再取得しません。"
-            : state.reason === "response-invalid"
-                ? "ランク履歴のresponse契約を確認できないため、markerを表示しません。"
-                : "ランク変更履歴を取得できませんでした。current / reference表示には影響しません。";
-        section.append(message);
-        return section;
-    }
-    if (state.status === "empty") {
-        message.textContent = `${scopeLabel}に一致するランク変更履歴はありません。`;
-        if (state.invalidEventCount > 0) {
-            message.textContent += ` 契約不一致 ${state.invalidEventCount}件は除外しました。`;
-        }
-        section.append(message);
-        return section;
-    }
+interface PlacedCell {
+    content: CellContent;
+    isAhead?: boolean;
+    isToday?: boolean;
+    left: string | null;
+}
 
-    message.textContent = `${scopeLabel}のランク変更 ${state.events.length}件。marker位置が欠損するeventも履歴表には残します。`;
-    if (state.invalidEventCount > 0) {
-        message.textContent += ` 契約不一致 ${state.invalidEventCount}件は除外しました。`;
+/** Keeps the name of the row and every cell that is still needed, so focus and tooltips stay. */
+function renderCells(
+    row: HTMLElement,
+    name: HTMLElement | null,
+    cells: readonly PlacedCell[],
+    role: "cell" | "columnheader"
+): void {
+    const existing = Array.from(row.children).filter((child): child is HTMLElement => child !== name);
+    for (const surplus of existing.slice(cells.length)) {
+        surplus.remove();
     }
-    const details = documentHost.createElement("details");
-    details.setAttribute("data-ra-next-booking-curve-rank-history-details", "");
-    const summary = documentHost.createElement("summary");
-    summary.textContent = "ランク変更履歴を表で確認";
-    const table = documentHost.createElement("table");
-    const thead = documentHost.createElement("thead");
-    const header = documentHost.createElement("tr");
-    for (const label of ["反映日", "LT", "変更前", "変更後", "意図（7日）", "次アクション"]) {
-        const cell = documentHost.createElement("th");
-        cell.scope = "col";
-        cell.textContent = label;
-        header.append(cell);
-    }
-    thead.append(header);
-    const tbody = documentHost.createElement("tbody");
-    const reviewByEventKey = new Map(adjustmentReviewEvents.map((event) => [event.eventKey, event]));
-    for (const event of state.events) {
-        const row = documentHost.createElement("tr");
-        const eventKey = buildAdjustmentReviewEventKey({
-            afterRankName: event.afterRankName,
-            beforeRankName: event.beforeRankName,
-            reflectedAt: event.reflectedAt,
-            roomGroupId: event.roomGroupId,
-            stayDate: event.stayDate
-        });
-        for (const value of [
-            formatDate(event.reflectedDate),
-            `${event.daysBeforeStay}日前`,
-            event.beforeRankName ?? "-",
-            event.afterRankName ?? "-"
-        ]) {
-            const cell = documentHost.createElement("td");
-            cell.textContent = value;
+    for (const [index, { content, isAhead, isToday, left }] of cells.entries()) {
+        let cell = existing[index];
+        if (cell === undefined) {
+            cell = row.ownerDocument.createElement("span");
+            cell.setAttribute("role", role);
             row.append(cell);
         }
-        const review = reviewByEventKey.get(eventKey);
-        row.append(
-            createAdjustmentReviewTableCell(documentHost, review?.intentAssessments[7] ?? null, "intent"),
-            createAdjustmentReviewTableCell(documentHost, review?.intentAssessments[7] ?? null, "action")
-        );
-        tbody.append(row);
+        cell.setAttribute("data-part", isAhead === true ? "ahead" : "cell");
+        cell.toggleAttribute("data-today", isToday === true);
+        cell.style.left = left ?? "";
+        setCell(cell, content);
     }
-    table.append(thead, tbody);
-    details.append(summary, table);
-    section.append(message, details);
-    return section;
 }
 
-function createAdjustmentReviewSummary(
-    documentHost: Document,
-    events: readonly EvaluatedAdjustmentReviewEvent[]
-): HTMLElement | null {
-    const latest = [...events].sort((left, right) => right.reflectedAt.localeCompare(left.reflectedAt))[0];
-    if (latest === undefined) {
+function readNumber(panel: BookingCurveReferencePanel | null, id: RowId, day: number): number | null {
+    if (panel === null) {
         return null;
     }
-    const assessment = latest.intentAssessments[7];
-    const section = documentHost.createElement("section");
-    section.setAttribute(BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE, assessment.state);
-    const label = documentHost.createElement("strong");
-    label.textContent = "7日比較 / 最新調整";
-    const tags = documentHost.createElement("span");
-    tags.setAttribute("data-ra-next-booking-curve-adjustment-review-tags", "");
-    tags.append(
-        createAdjustmentReviewTag(documentHost, assessment, "intent"),
-        createAdjustmentReviewTag(documentHost, assessment, "action")
+    const read = (series: BookingCurveReferenceSeries): number | null => (
+        series.points.find((point) => point.tick === day)?.value ?? null
     );
-    const observation = documentHost.createElement("small");
-    observation.textContent = `観測: ${formatAdjustmentReviewObservation(latest.observations[7])}`;
-    section.append(label, tags, observation);
-    return section;
-}
-
-function createAdjustmentReviewTableCell(
-    documentHost: Document,
-    assessment: AdjustmentReviewIntentAssessment | null,
-    kind: "action" | "intent"
-): HTMLTableCellElement {
-    const cell = documentHost.createElement("td");
-    if (assessment === null) {
-        cell.textContent = "—";
-        return cell;
+    const current = read(panel.current);
+    if (id === "current") {
+        return current;
     }
-    cell.append(createAdjustmentReviewTag(documentHost, assessment, kind));
-    return cell;
+    const usual = read(panel[id]);
+    return current === null || usual === null ? null : current - usual;
 }
 
-function createAdjustmentReviewTag(
-    documentHost: Document,
-    assessment: AdjustmentReviewIntentAssessment,
-    kind: "action" | "intent"
-): HTMLElement {
-    const tag = documentHost.createElement("span");
-    tag.setAttribute(BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE, kind);
-    tag.setAttribute("data-state", assessment.state);
-    tag.textContent = kind === "intent"
-        ? `${getAdjustmentReviewIntentIcon(assessment.state)} ${formatAdjustmentReviewIntentSummary(assessment.state)}`
-        : formatAdjustmentReviewNextAction(assessment);
-    return tag;
-}
-
-function createAccessibleTable(
-    documentHost: Document,
-    panel: BookingCurveReferencePanel,
-    viewModel: BookingCurveReferenceViewModel
-): HTMLElement {
-    const details = documentHost.createElement("details");
-    const summary = documentHost.createElement("summary");
-    summary.textContent = "全データを表で確認";
-    details.append(summary, createBookingCurveValueTable(documentHost, panel, viewModel.visibility));
-    return details;
-}
-
-export function createBookingCurveValueTable(
-    documentHost: Document,
-    panel: BookingCurveReferencePanel,
-    visibility: BookingCurveReferenceViewModel["visibility"],
-    leadTimeLabel = "LT"
-): HTMLTableElement {
-    const table = documentHost.createElement("table");
-    const thead = documentHost.createElement("thead");
-    const header = documentHost.createElement("tr");
-    const visibleSeries = [
-        { label: "現在", series: panel.current },
-        ...(visibility.recent ? [{ label: "直近型", series: panel.recent }] : []),
-        ...(visibility.seasonal ? [{ label: "季節型", series: panel.seasonal }] : [])
-    ];
-    for (const label of [leadTimeLabel, ...visibleSeries.map((item) => item.label)]) {
-        const cell = documentHost.createElement("th");
-        cell.scope = "col";
-        cell.textContent = label;
-        header.append(cell);
+/** What is left to sell, next to what usually still comes. Shortened or left out close to the stay date. */
+function describeAhead(id: RowId, comparison: BookingCurveComparison | null, space: number): string | null {
+    if (comparison === null || comparison.leadDays === null || comparison.leadDays <= 0) {
+        return null;
     }
-    thead.append(header);
-    const tbody = documentHost.createElement("tbody");
-    for (const [index, current] of panel.current.points.entries()) {
-        const row = documentHost.createElement("tr");
-        const tick = documentHost.createElement("th");
-        tick.scope = "row";
-        tick.textContent = formatTick(current.tick);
-        row.append(tick, ...visibleSeries.map(({ series }) => createValueCell(documentHost, series.points[index])));
-        tbody.append(row);
-    }
-    table.append(thead, tbody);
-    return table;
-}
-
-function createValueCell(
-    documentHost: Document,
-    point: BookingCurveReferenceSeriesPoint | undefined
-): HTMLTableCellElement {
-    const cell = documentHost.createElement("td");
-    cell.textContent = point?.value === null || point === undefined
-        ? MISSING_VALUE
-        : `${formatRooms(point.value)}${point.interpolated ? "（補間）" : ""}`;
-    return cell;
-}
-
-function resolveVisibleSeries(
-    panel: BookingCurveReferencePanel,
-    viewModel: Pick<BookingCurveReferenceViewModel, "visibility">
-): BookingCurveReferenceSeries[] {
-    return [
-        panel.current,
-        ...(viewModel.visibility.recent ? [panel.recent] : []),
-        ...(viewModel.visibility.seasonal ? [panel.seasonal] : [])
-    ];
-}
-
-function resolveSharedDomain(
-    panels: readonly BookingCurveReferencePanel[],
-    viewModel: BookingCurveChartContext
-): { max: number; min: number } {
-    const values = panels.flatMap((panel) => resolveVisibleSeries(panel, viewModel)
-        .flatMap((series) => series.points.map((point) => point.value))
-        .filter((value): value is number => value !== null)
-        .concat(panel.rankMarkers.map((marker) => marker.value)));
-    if (viewModel.capacityRooms !== null) {
-        values.push(viewModel.capacityRooms);
-    }
-    const maximum = Math.max(1, ...values);
-    const step = maximum <= 10 ? 2 : maximum <= 30 ? 5 : maximum <= 80 ? 10 : 20;
-    return { min: 0, max: Math.ceil(maximum / step) * step };
-}
-
-function buildLinePath(
-    points: readonly BookingCurveReferenceSeriesPoint[],
-    domain: { max: number; min: number },
-    padding: { left: number; top: number },
-    plotWidth: number,
-    plotHeight: number
-): string {
-    let open = false;
-    const commands: string[] = [];
-    for (const [index, point] of points.entries()) {
-        if (point.value === null) {
-            open = false;
-            continue;
+    if (id === "current") {
+        const { remainingRooms } = comparison;
+        if (remainingRooms === null || space < REMAINING_WIDTH) {
+            return null;
         }
-        const x = scaleX(index, points.length, padding.left, plotWidth);
-        const y = scaleY(point.value, domain, padding.top, plotHeight);
-        commands.push(`${open ? "L" : "M"} ${x.toFixed(2)} ${y.toFixed(2)}`);
-        open = true;
+        return remainingRooms < 0
+            ? `${formatRooms(-remainingRooms)}室超過`
+            : `残り ${formatRooms(remainingRooms)}室`;
     }
-    return commands.join(" ");
-}
-
-function buildAreaPath(
-    points: readonly BookingCurveReferenceSeriesPoint[],
-    domain: { max: number; min: number },
-    padding: { left: number; top: number },
-    plotWidth: number,
-    plotHeight: number
-): string {
-    const commands: string[] = [];
-    let segment: Array<{ x: number; y: number }> = [];
-    const closeSegment = (): void => {
-        const first = segment[0];
-        const last = segment[segment.length - 1];
-        if (first === undefined || last === undefined) {
-            segment = [];
-            return;
-        }
-        const baseline = padding.top + plotHeight;
-        commands.push(
-            `M ${first.x.toFixed(2)} ${baseline.toFixed(2)}`,
-            ...segment.map((point) => `L ${point.x.toFixed(2)} ${point.y.toFixed(2)}`),
-            `L ${last.x.toFixed(2)} ${baseline.toFixed(2)} Z`
-        );
-        segment = [];
-    };
-    for (const [index, point] of points.entries()) {
-        if (point.value === null) {
-            closeSegment();
-            continue;
-        }
-        segment.push({
-            x: scaleX(index, points.length, padding.left, plotWidth),
-            y: scaleY(point.value, domain, padding.top, plotHeight)
-        });
+    const { toCome } = comparison[id];
+    if (toCome === null || space < SHORT_AHEAD_WIDTH) {
+        return null;
     }
-    closeSegment();
-    return commands.join(" ");
+    return `${space < LONG_AHEAD_WIDTH ? "" : "着地まで、"}いつもは ${describeChange(toCome, 1).text}室`;
 }
 
-function showTooltip(
-    tooltip: HTMLElement,
-    guide: SVGLineElement,
-    activePoint: SVGCircleElement,
-    tick: BookingCurveReferenceSeriesPoint["tick"],
-    series: readonly BookingCurveReferenceSeries[],
-    index: number,
-    x: number,
-    currentValue: number | null,
-    domain: { max: number; min: number },
-    padding: { left: number; top: number },
-    plotHeight: number,
-    chartViewBoxWidth: number,
-    cursorClientX: number | null,
-    marker: BookingCurveReferenceRankMarker | null,
-    capacityRooms: number | null
-): void {
-    tooltip.replaceChildren();
-    const strong = tooltip.ownerDocument.createElement("strong");
-    strong.textContent = formatTick(tick);
-    const list = tooltip.ownerDocument.createElement("ul");
-    for (const item of series) {
-        const point = item.points[index];
-        const row = tooltip.ownerDocument.createElement("li");
-        row.textContent = `${item.label}: ${point?.value === null || point === undefined
-            ? "データなし"
-            : `${formatRooms(point.value)}室${point.interpolated ? "（表示補間）" : ""}`}`;
-        list.append(row);
-    }
-    appendCapacityTooltipRow(list, currentValue, capacityRooms);
-    appendRankMarkerTooltipRows(list, marker);
-    tooltip.append(strong, list);
-    tooltip.hidden = false;
-    showActivePosition(
-        guide,
-        activePoint,
-        x,
-        currentValue === null ? null : scaleY(currentValue, domain, padding.top, plotHeight)
-    );
-    positionBookingCurveTooltip(tooltip, x, chartViewBoxWidth, cursorClientX);
-}
-
-function showRankMarkerTooltip(
-    tooltip: HTMLElement,
-    guide: SVGLineElement,
-    activePoint: SVGCircleElement,
-    marker: RenderedBookingCurveReferenceRankMarker,
-    chartViewBoxWidth: number,
-    cursorClientX: number | null,
-    capacityRooms: number | null
-): void {
-    tooltip.replaceChildren();
-    const strong = tooltip.ownerDocument.createElement("strong");
-    strong.textContent = `${marker.daysBeforeStay}日前`;
-    const list = tooltip.ownerDocument.createElement("ul");
-    const currentRow = tooltip.ownerDocument.createElement("li");
-    currentRow.textContent = `現在: ${formatRooms(marker.value)}室`;
-    list.append(currentRow);
-    appendCapacityTooltipRow(list, marker.value, capacityRooms);
-    appendRankMarkerTooltipRows(list, marker);
-    tooltip.append(strong, list);
-    tooltip.hidden = false;
-    showActivePosition(guide, activePoint, marker.x, marker.y);
-    positionBookingCurveTooltip(tooltip, marker.x, chartViewBoxWidth, cursorClientX);
-}
-
-function appendCapacityTooltipRow(
-    list: HTMLUListElement,
-    value: number | null,
-    capacityRooms: number | null
-): void {
-    if (capacityRooms === null) {
-        return;
-    }
-    const row = list.ownerDocument.createElement("li");
-    row.textContent = value === null
-        ? `上限: ${formatRooms(capacityRooms)}室`
-        : `稼働率: ${formatOccupancyRate(value, capacityRooms)} / 上限: ${formatRooms(capacityRooms)}室`;
-    list.append(row);
-}
-
-function appendRankMarkerTooltipRows(
-    list: HTMLUListElement,
-    marker: BookingCurveReferenceRankMarker | null
-): void {
-    if (marker === null) {
-        return;
-    }
-    for (const text of [
-        `ランク変更（${marker.daysBeforeStay}日前）: ${formatRankTransition(marker.beforeRankName, marker.afterRankName)}`,
-        `反映日: ${formatDate(marker.reflectedDate)}`,
-        marker.reflectorName === null ? null : `変更者: ${marker.reflectorName}`
-    ].filter((item): item is string => item !== null)) {
-        const row = list.ownerDocument.createElement("li");
-        row.textContent = text;
-        list.append(row);
-    }
-}
-
-function showActivePosition(
-    guide: SVGLineElement,
-    activePoint: SVGCircleElement,
-    x: number,
-    y: number | null
-): void {
-    guide.setAttribute("visibility", "visible");
-    guide.setAttribute("x1", x.toFixed(2));
-    guide.setAttribute("x2", x.toFixed(2));
-    if (y === null) {
-        activePoint.setAttribute("visibility", "hidden");
-        return;
-    }
-    activePoint.setAttribute("visibility", "visible");
-    activePoint.setAttribute("cx", x.toFixed(2));
-    activePoint.setAttribute("cy", y.toFixed(2));
-}
-
-function hideTooltip(
-    tooltip: HTMLElement,
-    guide: SVGLineElement,
-    activePoint: SVGCircleElement
-): void {
-    tooltip.hidden = true;
-    guide.setAttribute("visibility", "hidden");
-    activePoint.setAttribute("visibility", "hidden");
-}
-
-function positionBookingCurveTooltip(
-    tooltip: HTMLElement,
-    x: number,
-    chartViewBoxWidth: number,
-    cursorClientX: number | null
-): void {
-    const panelRect = tooltip.parentElement?.getBoundingClientRect();
-    const chartRect = tooltip.parentElement?.querySelector("svg")?.getBoundingClientRect();
-    const renderedChartWidth = chartRect?.width ?? panelRect?.width ?? chartViewBoxWidth;
-    const chartViewportLeft = chartRect?.left ?? panelRect?.left ?? 0;
-    const scale = chartViewBoxWidth > 0 ? renderedChartWidth / chartViewBoxWidth : 1;
-    positionViewportTooltip(tooltip, {
-        anchorClientX: cursorClientX ?? chartViewportLeft + x * scale,
-        preferredClientTop: (chartRect?.top ?? panelRect?.top ?? 0) + 10
-    });
-}
-
-function resolveCurrentSeriesColor(segment: BookingCurveReferencePanel["segment"]): string {
-    if (segment === "transient") {
-        return "#2f8f5b";
-    }
-    if (segment === "group") {
-        return "#8b6f2a";
-    }
-    return SERIES_STYLE.current.color;
-}
-
-function buildRankMarkerAriaLabel(
-    marker: BookingCurveReferenceRankMarker,
-    capacityRooms: number | null
-): string {
-    return [
-        `${marker.daysBeforeStay}日前 ランク変更`,
-        formatRankTransition(marker.beforeRankName, marker.afterRankName),
-        `反映日 ${formatDate(marker.reflectedDate)}`,
-        marker.reflectorName === null ? null : `変更者 ${marker.reflectorName}`,
-        `${formatRooms(marker.value)}室`,
-        capacityRooms === null
-            ? null
-            : `稼働率 ${formatOccupancyRate(marker.value, capacityRooms)} 上限 ${formatRooms(capacityRooms)}室`
-    ].filter((item): item is string => item !== null).join("、");
-}
-
-function buildTickAriaLabel(
-    tick: BookingCurveReferenceSeriesPoint["tick"],
-    series: readonly BookingCurveReferenceSeries[],
-    index: number,
-    marker: BookingCurveReferenceRankMarker | null
-): string {
-    return [
-        formatTick(tick),
-        ...series.map((item) => {
-            const point = item.points[index];
-            return `${item.label} ${point?.value === null || point === undefined
-                ? "データなし"
-                : `${formatRooms(point.value)}室${point.interpolated ? " 表示補間" : ""}`}`;
-        }),
-        marker === null
-            ? null
-            : [
-                `ランク変更 ${formatRankTransition(marker.beforeRankName, marker.afterRankName)}`,
-                `反映日 ${formatDate(marker.reflectedDate)}`,
-                marker.reflectorName === null ? null : `変更者 ${marker.reflectorName}`
-            ].filter((item): item is string => item !== null).join(" ")
-    ].filter((item): item is string => item !== null).join("、");
-}
-
-function buildRenderedBookingCurveRankMarkers(
-    markers: readonly BookingCurveReferenceRankMarker[],
-    points: readonly BookingCurveReferenceSeriesPoint[],
-    domain: { max: number; min: number },
-    padding: { left: number; top: number },
-    plotWidth: number,
-    plotHeight: number
-): RenderedBookingCurveReferenceRankMarker[] {
-    const renderedMarkers: RenderedBookingCurveReferenceRankMarker[] = [];
-    for (const marker of markers) {
-        const x = scaleRankMarkerX(marker.daysBeforeStay, points, padding.left, plotWidth);
-        if (x === null) {
-            continue;
-        }
-        renderedMarkers.push({
-            ...marker,
-            x,
-            y: scaleY(marker.value, domain, padding.top, plotHeight)
-        });
-    }
-    return renderedMarkers;
-}
-
-function findBookingCurveRankMarkerInRange(
-    renderedMarkers: readonly RenderedBookingCurveReferenceRankMarker[],
-    leftEdge: number,
-    rightEdge: number,
-    targetX: number
-): BookingCurveReferenceRankMarker | null {
-    let matchedMarker: BookingCurveReferenceRankMarker | null = null;
-    let smallestDistance = Number.POSITIVE_INFINITY;
-    for (const marker of renderedMarkers) {
-        if (marker.x < leftEdge || marker.x > rightEdge) {
-            continue;
-        }
-        const distance = Math.abs(marker.x - targetX);
-        if (distance <= smallestDistance) {
-            matchedMarker = marker;
-            smallestDistance = distance;
-        }
-    }
-    return matchedMarker;
-}
-
-function scaleRankMarkerX(
-    daysBeforeStay: number,
-    points: readonly BookingCurveReferenceSeriesPoint[],
-    left: number,
-    width: number
-): number | null {
-    const numericTicks = points.flatMap((point, index) => (
-        typeof point.tick === "number" ? [{ index, tick: point.tick }] : []
-    ));
-    for (let index = 0; index < numericTicks.length; index += 1) {
-        const current = numericTicks[index];
-        if (current === undefined) {
-            continue;
-        }
-        if (current.tick === daysBeforeStay) {
-            return scaleX(current.index, points.length, left, width);
-        }
-        const next = numericTicks[index + 1];
-        if (
-            next === undefined
-            || current.tick < daysBeforeStay
-            || next.tick > daysBeforeStay
-        ) {
-            continue;
-        }
-        const tickSpan = current.tick - next.tick;
-        const ratio = tickSpan === 0 ? 0 : (current.tick - daysBeforeStay) / tickSpan;
-        const interpolatedIndex = current.index + ((next.index - current.index) * ratio);
-        return left + (interpolatedIndex / Math.max(1, points.length - 1)) * width;
-    }
-    return null;
-}
-
-function scaleX(index: number, count: number, left: number, width: number): number {
-    return count <= 1 ? left + width / 2 : left + (index / (count - 1)) * width;
-}
-
-function scaleY(
-    value: number,
-    domain: { max: number; min: number },
-    top: number,
-    height: number
-): number {
-    return top + ((domain.max - value) / Math.max(1, domain.max - domain.min)) * height;
-}
-
-function buildYTicks(maximum: number, count: number): number[] {
-    return Array.from({ length: count + 1 }, (_, index) => (maximum * index) / count);
-}
-
-function formatRankTransition(beforeRankName: string | null, afterRankName: string | null): string {
-    if (beforeRankName === null && afterRankName === null) {
-        return "-";
-    }
-    if (beforeRankName === null) {
-        return afterRankName ?? "-";
-    }
-    if (afterRankName === null || beforeRankName === afterRankName) {
-        return beforeRankName;
-    }
-    return `${beforeRankName}→${afterRankName}`;
-}
-
-function formatSeriesDiagnostic(series: BookingCurveReferenceSeries): string {
-    if (series.id === "current") {
-        return series.missingReason === null ? "現在 cacheあり" : "現在 cacheなし";
-    }
-    if (series.missingReason !== null) {
-        return `${series.label} ${formatMissingReason(series.missingReason)}`;
-    }
-    return `${series.label} ${series.sourceStayDateCount ?? 0}日`;
-}
-
-function formatMissingReason(reason: string): string {
-    if (reason.includes("no_matching")) {
-        return "一致sourceなし";
-    }
-    if (reason.includes("no_seasonal_final")) {
-        return "着地source不足";
-    }
-    return "source不足";
-}
-
-function formatEmptyReason(reason: string): string {
-    switch (reason) {
-        case "database-missing":
-        case "store-missing":
-            return "既存のbooking curve cacheがありません。上の標準グラフはそのまま利用できます。";
-        case "version-mismatch":
-            return "booking curve cacheのversionが一致しないため読みませんでした。";
-        case "indexeddb-unavailable":
-            return "browser内のbooking curve cacheを利用できません。";
-        case "future-records-only":
-            return "画面の最終データ更新日より未来のcacheだけだったため読みませんでした。";
-        case "read-failed":
-            return "booking curve cacheの読み込みに失敗しました。標準グラフには影響しません。";
-        default:
-            return "この範囲のcurrent / reference sourceはまだcacheされていません。標準グラフには影響しません。";
-    }
-}
-
-function formatErrorReason(reason: string): string {
-    switch (reason) {
-        case "as-of-missing":
-        case "as-of-invalid":
-            return "画面の最終データ更新日を確認できないため、cacheを推測で結び付けませんでした。";
-        case "facility-context-mismatch":
-            return "表示中施設と取得した施設が一致しないため停止しました。";
-        case "current-settings-response-invalid":
-            return "room-group mappingを確認できないため停止しました。";
-        default:
-            return "基準比較を読み込めませんでした。上の標準グラフや操作には影響しません。";
-    }
-}
-
-function createMessage(documentHost: Document, text: string, tone: string): HTMLElement {
-    const message = documentHost.createElement("p");
-    message.setAttribute("data-ra-next-booking-curve-reference-message", tone);
-    message.setAttribute("role", tone === "error" ? "alert" : "status");
-    message.textContent = text;
-    return message;
-}
-
-function formatTick(tick: BookingCurveReferenceSeriesPoint["tick"]): string {
-    return tick === "ACT" ? "ACT" : `${tick}日前`;
-}
-
-function formatRooms(value: number): string {
-    return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
-
-function formatOccupancyRate(value: number, capacityRooms: number): string {
-    const rate = (value / Math.max(1, capacityRooms)) * 100;
-    return `${rate.toFixed(1).replace(/\.0$/u, "")}%`;
-}
-
-function formatDate(value: string): string {
-    const compact = value.replace(/-/g, "");
-    return /^\d{8}$/u.test(compact)
-        ? `${compact.slice(0, 4)}/${compact.slice(4, 6)}/${compact.slice(6, 8)}`
-        : value;
-}
-
-/** Rules for one chart, scoped to whichever element holds it. */
-export function getBookingCurveChartStyles(rootSelector: string): string {
-    return `${rootSelector} [data-ra-next-booking-curve-reference-chart-wrap] {
-    position: relative; min-width: 0;
-}
-${rootSelector} [${BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE}] {
-    display: block; width: 100%; height: auto; overflow: visible;
-}
-${rootSelector} svg text { fill: #607486; font-family: inherit; font-size: 10px; }
-${rootSelector} [data-ra-next-booking-curve-reference-grid-line] {
-    stroke: #dfe7ed; stroke-width: 1;
-}
-${rootSelector} [data-ra-next-booking-curve-reference-capacity] {
-    stroke: #7b8791; stroke-width: 1.2; stroke-dasharray: 2 4;
-}
-${rootSelector} [${BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE}] {
-    stroke: rgba(95, 118, 148, .42); stroke-width: 1.5; stroke-dasharray: 4 4;
-}
-${rootSelector} [${BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE}] {
-    fill: #fff; stroke-width: 2.5;
-}
-${rootSelector} [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}] {
-    cursor: crosshair;
-}
-${rootSelector} [${BOOKING_CURVE_RANK_MARKER_ATTRIBUTE}] {
-    pointer-events: none;
-}
-${rootSelector} [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}] {
-    fill: transparent; cursor: pointer;
-}
-${rootSelector} [data-ra-next-booking-curve-reference-tooltip] {
-    position: fixed; z-index: 10;
-    width: max-content; max-width: min(300px, calc(100vw - 16px));
-    padding: 7px 9px; border: 1px solid #d7e0ef; border-radius: 10px; background: rgba(255,255,255,.96);
-    box-shadow: 0 8px 24px rgba(80,98,122,.12); color: #243447; font-size: 11px; line-height: 1.5;
-    pointer-events: none;
-}
-${rootSelector} [data-ra-next-booking-curve-reference-tooltip][hidden] { display: none; }
-${rootSelector} [data-ra-next-booking-curve-reference-tooltip] ul {
-    display: grid; gap: 3px; margin: 5px 0 0; padding: 0; list-style: none;
-}
-${rootSelector} [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}]:focus-visible,
-${rootSelector} [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}]:focus-visible {
-    outline: 3px solid #d98200; outline-offset: 2px;
-}
-`;
-}
-
-export function getBookingCurveReferenceStyles(): string {
+function getBookingCurveReferenceStyles(): string {
+    const root = `[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}]`;
+    const part = (name: string): string => `${root} [data-part="${name}"]`;
     return `
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    box-sizing: border-box;
-    width: 100%;
-    max-width: calc(100vw - 48px);
-    min-width: 0;
-    margin: 0 0 14px;
-    padding: 10px 12px 12px;
-    overflow: visible;
-    border: 1px solid #dfe7f5;
-    border-radius: 12px;
-    background: #fafcff;
-    color: #263a4d;
-    font-family: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif;
+${root}, ${root} * { box-sizing: border-box; }
+${root} {
+    display: block; margin: 24px 0; padding: 0; color: ${NEXT_UI.ink}; font-family: inherit; font-size: 14px; line-height: 20px;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] *,
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] *::before,
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] *::after { box-sizing: border-box; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-header] {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+${root} [hidden] { display: none !important; }
+${root} :is(h3, p) { margin: 0; font: inherit; }
+${root} button {
+    margin: 0; padding: 0; border: 0; background: transparent; color: inherit;
+    font: inherit; letter-spacing: inherit; cursor: pointer;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-title-wrap] {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0;
+${root} :is(button, select):focus-visible { outline: 2px solid ${NEXT_UI.accent}; outline-offset: 1px; }
+${part("head")} { display: flex; align-items: center; gap: 16px; height: ${NEXT_UI.controlHeight}px; margin-bottom: 8px; }
+${part("heading")} { flex: none; }
+${part("room")} { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+${root} select {
+    min-width: 0; height: ${NEXT_UI.controlHeight}px; padding: 0 8px; border: 1px solid ${NEXT_UI.line};
+    border-radius: ${NEXT_UI.radius}px; background: #fff; color: inherit; font: inherit;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] h2 {
-    margin: 0; color: #243447; font-size: 14px; line-height: 1.35;
+${part("notice")} {
+    flex: 1 1 0; min-width: 0; color: ${NEXT_UI.notableText}; font-size: 12px; line-height: 16px; text-align: right; text-wrap: balance;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-header-note] {
-    display: inline-flex; align-items: center; justify-content: center; padding: 5px 8px;
-    border-radius: 999px; background: #eef4ff; color: #5878a5;
-    font-size: 11px; font-weight: 700; line-height: 1; white-space: nowrap;
+${part("body")} { height: ${BODY_HEIGHT}px; }
+${part("figure")} { position: relative; height: 100%; }
+${part("today")} {
+    position: absolute; top: ${PLOT_TOP}px; bottom: 0; width: ${TODAY_WIDTH}px; margin-left: -${TODAY_WIDTH / 2}px;
+    border-radius: ${NEXT_UI.radius}px; background: ${NEXT_UI.selected};
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-controls] {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
-    gap: 4px 8px; min-width: 0; margin-left: auto;
+${part("chart")} { position: relative; height: ${CHART_HEIGHT}px; }
+${part("numbers")} { position: relative; font-variant-numeric: tabular-nums; }
+${part("days")} { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+${part("row")} {
+    position: relative; height: ${ROW_HEIGHT}px; border-top: 1px solid ${NEXT_UI.lineSoft}; line-height: ${ROW_HEIGHT - 1}px;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-control-group] {
-    display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
-    gap: 4px; min-width: 0; margin: 0; padding: 0; border: 0;
+${part("name")}, ${part("toggle")} { display: flex; align-items: center; gap: 8px; width: max-content; height: ${ROW_HEIGHT - 1}px; white-space: nowrap; }
+${root} :is([data-part="name"], [data-part="toggle"]) > svg { flex: none; }
+${part("toggle")}[aria-pressed="false"] { color: #6F6F6F; }
+${part("toggle")}[aria-pressed="false"] > svg { opacity: .25; }
+${part("cell")} {
+    position: absolute; top: 0; width: ${TODAY_WIDTH}px; margin-left: -${TODAY_WIDTH / 2}px; text-align: center; white-space: nowrap;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-control-label] {
-    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
-    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+${part("cell")} > [data-part="placeholder"] { width: 24px; }
+${part("cell")}[data-today] { font-size: 16px; font-weight: 600; }
+${part("ahead")} { position: absolute; top: 0; white-space: nowrap; }
+${root}[data-narrow] :is([data-part="name"], [data-part="toggle"]) { gap: 6px; font-size: 12px; }
+${root}[data-narrow] :is([data-part="name"], [data-part="toggle"]) > svg { width: 14px; }
+${part("tables")} { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 32px; height: 100%; overflow: auto; overscroll-behavior: contain; }
+${root} table { flex: 1 1 320px; max-width: 560px; margin: 0; border-collapse: collapse; border-spacing: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+${root} :is(th, td) {
+    height: 32px; padding: 0 5px; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft}; background: transparent;
+    font-size: 14px; font-weight: 400; text-align: right; vertical-align: middle; white-space: nowrap;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button {
-    min-height: 28px; padding: 5px 8px; border: 1px solid #d4deed; border-radius: 999px;
-    background: #fff; color: #58708f; font: inherit; font-size: 11px; font-weight: 700;
-    line-height: 1; white-space: nowrap; cursor: pointer;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button[aria-pressed="true"] {
-    border-color: #9fb7d4; background: #f7fbff; color: #243447;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button:focus-visible {
-    outline: 3px solid #d98200; outline-offset: 2px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-meta],
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-note] {
-    margin: 8px 0 0; color: #5c7081; font-size: 12px; line-height: 1.65;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-legend] {
-    display: flex; flex-wrap: wrap; gap: 8px 12px; color: #58708f; font-size: 11px; font-weight: 700;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-legend-item] {
-    display: inline-flex; align-items: center; gap: 6px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-legend-item] span {
-    width: 18px; height: 3px; border-radius: 2px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-series-visible="false"] { opacity: .48; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE}] {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px;
-    padding: 9px 10px; border: 1px solid #d8e2f1; border-radius: 9px; background: #fff;
-    color: #496174; font-size: 12px; line-height: 1.45;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE}] > strong {
-    color: #243447; font-size: 12px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE}] > small {
-    grid-column: 2; color: #5c7081;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-adjustment-review-tags] {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE}] {
-    display: inline-flex; align-items: center; width: fit-content; max-width: 100%;
-    padding: 2px 7px; border: 1px solid; border-radius: 999px;
-    font-size: 11px; font-weight: 700; line-height: 1.35; white-space: normal;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE}][data-state="aligned"] {
-    color: #155e75; background: #ecfeff; border-color: #67e8f9;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE}][data-state="opposed"] {
-    color: #6b21a8; background: #faf5ff; border-color: #d8b4fe;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE}][data-state="unchanged"] {
-    color: #92400e; background: #fffbeb; border-color: #fcd34d;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_TAG_ATTRIBUTE}][data-state="unavailable"] {
-    color: #475569; background: #f8fafc; border-color: #cbd5e1; border-style: dashed;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-rank-history] {
-    margin-top: 9px; padding: 9px 10px; border: 1px solid #d8e1e8; border-radius: 7px;
-    background: #f8fafb; color: #496174;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-rank-history-message] {
-    margin: 0; font-size: 12px; line-height: 1.55;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-rank-history="error"] {
-    border-color: #e6c7be; background: #fff7f4; color: #82452f;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-grid] {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_PANEL_ATTRIBUTE}] {
-    display: flex; flex-direction: column; gap: 6px; min-width: 0;
-    padding: 10px 10px 8px; border: 1px solid #d8e2f1; border-radius: 10px; background: #fff;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] h3 { margin: 0; color: #243447; font-size: 13px; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-diagnostics] {
-    margin-top: 8px; color: #687d8e; font-size: 11px; line-height: 1.5;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-diagnostics] p {
-    margin: 3px 0 0;
-}
-${getBookingCurveChartStyles(`[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}]`)}[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details] {
-    margin-top: 0; padding-top: 8px; border-top: 1px solid #dfe7f5;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details] > summary {
-    color: #456792; font-size: 12px; font-weight: 700; cursor: pointer;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details-body] {
-    padding-bottom: 2px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] details { margin-top: 8px; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] summary { color: #315b79; font-size: 12px; font-weight: 700; cursor: pointer; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] table { width: 100%; margin-top: 7px; border-collapse: collapse; table-layout: fixed; font-size: 11px; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] th,
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] td { padding: 4px; border-bottom: 1px solid #dce5eb; text-align: left; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-message] {
-    margin: 16px 0 0; padding: 13px 14px; border-radius: 7px; background: #f2f5f7; color: #52697b; font-size: 13px;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-message="error"] {
-    background: #fff2ef; color: #8c3c25;
-}
-@media (max-width: 680px) {
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] {
-        width: 100%; max-width: calc(100vw - 48px); margin-top: 0; padding: 10px;
-    }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-header] { align-items: flex-start; }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-controls] {
-        width: 100%; justify-content: flex-start; margin-left: 0;
-    }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-control-group] { width: 100%; }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button { min-height: 44px; }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE}] {
-        grid-template-columns: 1fr;
-    }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_ADJUSTMENT_REVIEW_ATTRIBUTE}] > small {
-        grid-column: 1;
-    }
-    [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-grid] { grid-template-columns: 1fr; }
-}
+${root} :is(th, td):first-child { text-align: left; }
+${root} thead th { position: sticky; top: 0; height: 28px; border-bottom-color: ${NEXT_UI.line}; background: #fff; color: ${NEXT_UI.sub}; font-size: 12px; }
+${part("empty")} { display: grid; place-items: center; height: 100%; border-radius: ${NEXT_UI.radius}px; background: #F5F7F9; }
+${part("foot")} { display: flex; align-items: center; justify-content: flex-end; height: 29px; border-top: 1px solid ${NEXT_UI.lineSoft}; }
+${part("values")} { color: ${NEXT_UI.accentText}; white-space: nowrap; }
+${part("values")}:hover { text-decoration: underline; }
+${getSegmentButtonStyles(root)}
+${getTableCellStyles(root)}
+${getBookingCurveChartStyles(root)}
+${getTextTooltipStyles(root)}
 `;
 }
