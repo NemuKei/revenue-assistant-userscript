@@ -169,9 +169,9 @@ for (const [observation, expected] of [
 for (const [containerWidth, expected, reason] of [
     [1800, { compact: false, curveWidth: 1076, listWidth: 700 }, "a very wide page must not stretch the list"],
     [1425, { compact: false, curveWidth: 760, listWidth: 641 }, "a wide page gives room names more space"],
-    [1001, { compact: true, curveWidth: 365, listWidth: 612 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
-    [976, { compact: true, curveWidth: 340, listWidth: 612 }, "the narrowest page with both parts side by side"],
-    [975, { compact: false, curveWidth: 975, listWidth: null }, "a narrower page must stack them"],
+    [1001, { compact: true, curveWidth: 359, listWidth: 618 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
+    [982, { compact: true, curveWidth: 340, listWidth: 618 }, "the narrowest page with both parts side by side"],
+    [981, { compact: false, curveWidth: 981, listWidth: null }, "a narrower page must stack them"],
     [330, { compact: true, curveWidth: 330, listWidth: null }, "a phone uses the short axis"]
 ]) {
     assert.deepEqual(view.resolveSalesSettingLayout(containerWidth), expected, reason);

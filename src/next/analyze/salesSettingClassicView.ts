@@ -32,7 +32,7 @@ export const SALES_SETTING_VALUES_ATTRIBUTE = "data-ra-next-sales-setting-values
 const OVERVIEW_ATTRIBUTE = "data-ra-next-sales-setting-overview";
 
 /** The narrowest list that shows every column. A wide page gives the rest to the room names. */
-const MINIMUM_LIST_WIDTH = 612;
+const MINIMUM_LIST_WIDTH = 618;
 const MAXIMUM_LIST_WIDTH = 700;
 const LIST_SHARE = 0.45;
 const COLUMN_GAP = 24;
@@ -244,6 +244,8 @@ function createFrame(root: HTMLElement): OverviewFrame {
     const tableHead = documentHost.createElement("thead");
     tableHead.append(headerRow);
     const tableBody = documentHost.createElement("tbody");
+    tableBody.addEventListener("pointerover", explainCutName);
+    tableBody.addEventListener("focusin", explainCutName);
     const table = part("table", "rooms", tableHead, tableBody);
     table.setAttribute("aria-label", "部屋タイプ別の予約と調整");
 
@@ -339,9 +341,18 @@ function renderRows(frame: OverviewFrame, state: SalesSettingClassicRenderState)
             }
         }
     }
-    for (const name of frame.tableBody.querySelectorAll("button")) {
-        // Only a name that is cut needs its full text on hover.
-        setAttribute(name, "title", name.scrollWidth > name.clientWidth ? name.textContent : "");
+}
+
+/** Only a name that is cut needs its full text. This depends on the page width, so it is decided on demand. */
+function explainCutName(event: Event): void {
+    const name = event.target instanceof Element ? event.target.closest("button") : null;
+    if (name === null) {
+        return;
+    }
+    if (name.scrollWidth > name.clientWidth) {
+        name.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, name.textContent);
+    } else {
+        name.removeAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE);
     }
 }
 
@@ -689,7 +700,7 @@ ${part("notice")} { min-width: 0; color: ${NEXT_UI.notableText}; font-size: 12px
 ${part("table-wrap")} { overflow-x: auto; overflow-y: hidden; }
 ${root} table { width: 100%; margin: 0; border-collapse: collapse; border-spacing: 0; table-layout: fixed; }
 ${root} :is(th, td) {
-    height: 32px; padding: 0 6px; overflow: hidden; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft};
+    height: 32px; padding: 0 5px; overflow: hidden; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft};
     background: transparent; font-size: 14px; font-weight: 400; font-variant-numeric: tabular-nums;
     text-align: right; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap;
 }
@@ -707,11 +718,14 @@ ${root} tbody th[scope="row"] > button {
 ${root} tbody th[scope="row"] > button:focus-visible { outline-offset: -2px; }
 ${root} tbody th[scope="row"] > button:disabled { color: inherit; cursor: default; }
 ${root}[data-layout="stacked"] th[data-part="room"] { width: 24%; }
-${root} th[data-part="total"] { width: 68px; }
-${root} :is(th[data-part="count"], th[data-part="day"], th[data-part="week"], th[data-part="month"]) { width: 40px; }
-${root} th[data-part="elapsed"] { width: 64px; }
-${root} th[data-part="rank"] { width: 90px; }
-${root} th[data-part="pace"] { width: 94px; }
+/* Wide enough for "120/142", "+105", "163日前", "12→11 上げ" and "+13 → +15" in Meiryo, the widest font of the page. */
+${root} th[data-part="total"] { width: 70px; }
+${root} th[data-part="count"] { width: 38px; }
+${root} :is(th[data-part="day"], th[data-part="week"]) { width: 40px; }
+${root} th[data-part="month"] { width: 48px; }
+${root} th[data-part="elapsed"] { width: 66px; }
+${root} th[data-part="rank"] { width: 94px; }
+${root} th[data-part="pace"] { width: 92px; }
 ${part("term")} { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 ${part("notable")} {
     display: inline-block; margin-right: -4px; padding: 0 4px; border-radius: ${NEXT_UI.radius}px;

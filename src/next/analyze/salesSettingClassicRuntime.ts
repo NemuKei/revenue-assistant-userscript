@@ -1273,6 +1273,8 @@ export function startSalesSettingClassicRuntime(
     }
 
     function removeMountedArtifacts(): void {
+        // The standard cards can leave the page with the root inside, where a document query no longer finds it.
+        root?.remove();
         removeSalesSettingClassicArtifacts(documentHost);
         resizeObserver.disconnect();
         root = null;

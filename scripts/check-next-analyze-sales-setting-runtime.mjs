@@ -94,8 +94,8 @@ async function verifyOverview(origin) {
                     addedInsideStandardCards: Array.from(
                         globalThis.document.querySelectorAll("[data-mock-native-card] *")
                     ).filter(isAdded).length,
-                    clipped: Array.from(overview.querySelectorAll("th, td, button, h3"))
-                        .filter((element) => element.checkVisibility() && element.scrollWidth > element.clientWidth + 1)
+                    clipped: Array.from(overview.querySelectorAll("thead th, td, button[data-part]"))
+                        .filter((element) => element.checkVisibility() && element.scrollWidth > element.clientWidth)
                         .map((element) => element.textContent),
                     isFirstInCardList: overview.parentElement.nextElementSibling?.matches("[data-mock-native-card]"),
                     pageOverflow: globalThis.document.documentElement.scrollWidth - globalThis.window.innerWidth,
@@ -104,7 +104,7 @@ async function verifyOverview(origin) {
             }, overviewSelector);
             assert.equal(facts.addedInsideStandardCards, 0, "the standard cards must stay untouched");
             assert.equal(facts.isFirstInCardList, true);
-            assert.deepEqual(facts.clipped, [], `no text may be cut at ${viewport.width}px`);
+            assert.deepEqual(facts.clipped, [], `no value may be cut at ${viewport.width}px`);
             assert.ok(facts.pageOverflow <= 0, `the page must not scroll sideways at ${viewport.width}px`);
             assert.doesNotMatch(facts.text, /次アクション|判定|準備中|更新中|保存済み|成功|失敗/u);
         }, viewport);
@@ -294,6 +294,16 @@ async function verifyTooltips(origin) {
         assert.equal(await tooltip.innerText(), "ランクを上げた後のほうが、個人予約が多く増えています。");
         await page.mouse.move(2, 2);
         assert.equal(await tooltip.isVisible(), false);
+        const name = page.locator("[data-ra-next-sales-setting-room='room:single'] button");
+        for (const [fontSize, cut] of [["8px", false], ["28px", true]]) {
+            await name.evaluate((button, size) => { button.style.fontSize = size; }, fontSize);
+            await name.hover();
+            assert.equal(await tooltip.isVisible(), cut, "only a room name that is cut must show its full text");
+            await page.mouse.move(2, 2);
+        }
+        await name.hover();
+        assert.equal(await tooltip.innerText(), "シングル（mock）");
+        await page.mouse.move(2, 2);
         await term.focus();
         assert.equal(await tooltip.isVisible(), true, "the explanation must also open with the keyboard");
         const { left, right } = await tooltip.evaluate((element) => element.getBoundingClientRect().toJSON());
@@ -680,7 +690,11 @@ async function verifyAbsentSurfaceStayDateReset(origin) {
         await page.waitForURL(/2026-08-13$/u);
         await waitForCount(page, "data-reset", dataResetBeforeStayChange + 1);
         assert.equal(await readCount(page, "rank-reset"), rankResetBeforeStayChange + 1);
-        await page.locator("[data-mock-restore-sales]").click();
+        const returnedRoots = await page.evaluate((selector) => {
+            globalThis.document.querySelector("[data-mock-restore-sales]").click();
+            return globalThis.document.querySelectorAll(selector).length;
+        }, rootSelector);
+        assert.equal(returnedRoots, 0, "the list of the previous stay date must not come back with the standard cards");
         await waitForSettledRows(page);
         assert.equal(
             await readCount(page, "rank-load"),
