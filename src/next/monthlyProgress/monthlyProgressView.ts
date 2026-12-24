@@ -1,5 +1,6 @@
 import type { LeadTimeBucketTick } from "../../leadTimeBuckets";
 import { positionViewportTooltip } from "../analyze/viewportTooltipPosition";
+import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
 import {
     formatNextMonthlyProgressCompareLabel,
     formatNextMonthlyProgressYearMonth,
@@ -21,6 +22,7 @@ export const NEXT_MONTHLY_PROGRESS_SVG_ATTRIBUTE = "data-ra-next-monthly-progres
 export const NEXT_MONTHLY_PROGRESS_TOOLTIP_ATTRIBUTE = "data-ra-next-monthly-progress-tooltip";
 export const NEXT_MONTHLY_PROGRESS_HITBOX_ATTRIBUTE = "data-ra-next-monthly-progress-hitbox";
 export const NEXT_MONTHLY_PROGRESS_DAILY_DIFF_ATTRIBUTE = "data-ra-next-monthly-progress-daily-diff";
+export const NEXT_MONTHLY_PROGRESS_ISOLATED_POINT_ATTRIBUTE = "data-ra-next-monthly-progress-isolated-point";
 
 const LABEL_TICKS = new Set<LeadTimeBucketTick>([
     360, 270, 180, 120, 90, 60, 45, 30, 21, 14, 7, 3, "ACT"
@@ -401,6 +403,7 @@ function createPanelSvg(
             path.setAttribute("data-ra-next-monthly-progress-series", "compare");
             svg.append(path);
         }
+        appendIsolatedPoints("compareValue", withAlpha(month.color, 0.68));
         const currentPath = buildChartPath(
             points,
             activeTickIndices,
@@ -418,6 +421,21 @@ function createPanelSvg(
             path.setAttribute("stroke-width", "3");
             path.setAttribute("data-ra-next-monthly-progress-series", "current");
             svg.append(path);
+        }
+        appendIsolatedPoints("currentValue", month.color);
+
+        function appendIsolatedPoints(key: "compareValue" | "currentValue", color: string): void {
+            const values = activeTickIndices.map((pointIndex) => points[pointIndex]?.[key] ?? null);
+            for (const [displayIndex, value] of values.entries()) {
+                const x = xPositions[displayIndex];
+                const y = resolveY(value, maxValue, plotHeight, paddingTop);
+                if (x === undefined || y === null || !isIsolatedChartValue(values, displayIndex)) {
+                    continue;
+                }
+                const marker = createChartSquareMarker(documentHost, { color, x, y });
+                marker.setAttribute(NEXT_MONTHLY_PROGRESS_ISOLATED_POINT_ATTRIBUTE, key);
+                svg.append(marker);
+            }
         }
     });
 

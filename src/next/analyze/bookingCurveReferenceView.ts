@@ -7,6 +7,7 @@ import type {
 } from "./bookingCurveReferenceModel";
 import type { BookingCurveRankHistoryViewState } from "./bookingCurveRankMarkerModel";
 import { positionViewportTooltip } from "./viewportTooltipPosition";
+import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
 import {
     buildAdjustmentReviewEventKey,
     type AdjustmentReviewIntentAssessment,
@@ -32,6 +33,8 @@ export const BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE = "data-ra-next-booking-cu
 export const BOOKING_CURVE_REFERENCE_COMPONENT_ATTRIBUTE = "data-ra-next-booking-curve-reference-component";
 export const BOOKING_CURVE_REFERENCE_SERIES_ATTRIBUTE = "data-ra-next-booking-curve-reference-series";
 export const BOOKING_CURVE_REFERENCE_AREA_ATTRIBUTE = "data-ra-next-booking-curve-reference-area";
+export const BOOKING_CURVE_REFERENCE_ISOLATED_POINT_ATTRIBUTE =
+    "data-ra-next-booking-curve-reference-isolated-point";
 export const BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE = "data-ra-next-booking-curve-reference-active-guide";
 export const BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE = "data-ra-next-booking-curve-reference-active-point";
 export const BOOKING_CURVE_RANK_MARKER_ATTRIBUTE = "data-ra-next-booking-curve-rank-marker";
@@ -535,6 +538,19 @@ function createChart(
             path.setAttribute("stroke-dasharray", style.dash);
         }
         svg.append(path);
+        const values = series.points.map((point) => point.value);
+        for (const [index, value] of values.entries()) {
+            if (value === null || !isIsolatedChartValue(values, index)) {
+                continue;
+            }
+            const marker = createChartSquareMarker(documentHost, {
+                color: style.color,
+                x: scaleX(index, values.length, padding.left, plotWidth),
+                y: scaleY(value, domain, padding.top, plotHeight)
+            });
+            marker.setAttribute(BOOKING_CURVE_REFERENCE_ISOLATED_POINT_ATTRIBUTE, series.id);
+            svg.append(marker);
+        }
     }
 
     const activeGuide = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");

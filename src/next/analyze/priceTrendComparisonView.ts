@@ -16,6 +16,7 @@ import {
     getPriceComparisonDeltaTone
 } from "./priceComparisonDelta";
 import { positionViewportTooltip } from "./viewportTooltipPosition";
+import { createChartSquareMarker } from "../charts/chartSquareMarker";
 
 export const PRICE_TREND_COMPARISON_ROOT_ATTRIBUTE = "data-ra-next-price-trend-comparison-root";
 export const PRICE_TREND_COMPARISON_FILTER_KIND_ATTRIBUTE = "data-ra-next-price-trend-filter-kind";
@@ -24,6 +25,7 @@ export const PRICE_TREND_COMPARISON_SVG_ATTRIBUTE = "data-ra-next-price-trend-sv
 export const PRICE_TREND_COMPARISON_HITBOX_ATTRIBUTE = "data-ra-next-price-trend-hitbox";
 export const PRICE_TREND_COMPARISON_GUIDE_ATTRIBUTE = "data-ra-next-price-trend-guide";
 export const PRICE_TREND_COMPARISON_HITBOX_ACTIVE_ATTRIBUTE = "data-ra-next-price-trend-hitbox-active";
+export const PRICE_TREND_COMPARISON_ISOLATED_POINT_ATTRIBUTE = "data-ra-next-price-trend-isolated-point";
 
 const PRICE_TREND_COMPARISON_STYLE_ID = "ra-next-price-trend-comparison-styles";
 
@@ -606,19 +608,33 @@ function createChart(
         path.setAttribute("stroke-linejoin", "round");
         path.setAttribute("stroke-linecap", "round");
         svg.append(path);
+        const [onlyPoint] = points;
+        if (points.length === 1 && onlyPoint !== undefined) {
+            const marker = createChartSquareMarker(documentHost, {
+                color: facility.color,
+                x: scaleX(onlyPoint.leadTimeDays, maxLeadTime, minLeadTime, padding.left, plotWidth),
+                y: scaleY(onlyPoint.price, domain, padding.top, plotHeight)
+            });
+            marker.setAttribute(PRICE_TREND_COMPARISON_ISOLATED_POINT_ATTRIBUTE, facility.id);
+            svg.append(marker);
+        }
     }
 
-    const hitWidth = Math.max(28, plotWidth / Math.max(1, leadTimeDays.length));
+    // Each day owns the span up to the midpoint of its neighbours, so the pointer always reads the nearest day.
+    const centers = leadTimeDays.map((leadTime) => (
+        scaleX(leadTime, maxLeadTime, minLeadTime, padding.left, plotWidth)
+    ));
     const hitboxes: SVGRectElement[] = [];
-    for (const leadTime of leadTimeDays) {
-        const x = scaleX(leadTime, maxLeadTime, minLeadTime, padding.left, plotWidth);
+    for (const [index, leadTime] of leadTimeDays.entries()) {
+        const x = centers[index] ?? padding.left;
+        const previousX = centers[index - 1];
+        const nextX = centers[index + 1];
+        const left = previousX === undefined ? padding.left : (previousX + x) / 2;
+        const right = nextX === undefined ? width - padding.right : (x + nextX) / 2;
         const hitbox = documentHost.createElementNS("http://www.w3.org/2000/svg", "rect");
-        hitbox.setAttribute("x", String(Math.max(padding.left, x - hitWidth / 2)));
+        hitbox.setAttribute("x", left.toFixed(2));
         hitbox.setAttribute("y", String(padding.top));
-        hitbox.setAttribute(
-            "width",
-            String(Math.min(hitWidth, width - padding.right - Math.max(padding.left, x - hitWidth / 2)))
-        );
+        hitbox.setAttribute("width", Math.max(1, right - left).toFixed(2));
         hitbox.setAttribute("height", String(plotHeight));
         hitbox.setAttribute("fill", "transparent");
         hitbox.setAttribute("tabindex", "0");

@@ -110,6 +110,8 @@ Analyzeの完了点は、route全体の「全部取得」1点へまとめない�
 - booking curveのhover / keyboard focusでは、選択LTを示すvertical guideと現在値のactive pointを表示する。currentが欠損するLTではguideは表示し、active pointだけを隠す。Tooltipはchart中央へ固定せず、mouseではcursor、keyboardでは選択LTの右へ間隔を空けて置く。chart panelの端は表示境界にせず隣のpanel側へ出してよく、browser viewportの端だけでclampする。rank markerのTooltipも同じ配置でmarker位置へ追従し、離脱時はTooltip、guide、active pointを同時に隠す。SVGの読み上げ名は`aria-label`、説明は固有`desc` + `aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
 - 90日価格推移はClassicと同じく通常時は施設別lineを主役とし、全pointの常時markerは置かない。hover / keyboard focusでは選択lead time列を薄く着色し、vertical guideを表示し、Tooltipをcursorまたは選択lead timeの右へ間隔を空けて置く。panel端では押し戻さず、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は固有`desc` + `aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
 - 競合価格履歴は既存のactive列、vertical guide、cursor / 日付追従Tooltip、施設別pointを維持する。TooltipはClassicと同じくcursorまたは選択日付の右へ間隔を空け、panel端を越えてよく、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は`aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。マウス操作ではNext Tooltipだけを表示し、keyboard操作ではhitboxのfocus ringと同じNext Tooltipを維持する。
+- 90日価格推移のhitboxは隣のlead timeとの中間で区切り、cursor直下の日の値をTooltipへ出す。日ごとの点が密でも、間隔が不揃いでも、隣の日の値を出さない。
+- booking curve、90日価格推移、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。線でつながる点には常時markerを置かない。
 - 3グラフともmouseだけに依存せず、focus可能なhitbox、aria label、accessible tableを維持する。表示変更を理由に取得対象、API、保存schema、差分補充、retention、Revenue Assistant writeを変更しない。
 
 #### Next rank marker visual / interaction parity (`RAU-UX-168`)
