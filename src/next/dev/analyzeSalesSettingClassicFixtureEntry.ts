@@ -43,6 +43,8 @@ const SCOPES: readonly BookingCurveReferenceScope[] = [
 const fixtureMode = params.get("state") ?? "ready";
 const rankMode = params.get("rank") ?? "ready";
 const referenceMode = params.get("reference") ?? "ready";
+/** Rooms cancelled on the last day, so the list also has decreases. */
+const cancelledRooms = Number(params.get("cancelled") ?? "0");
 let loadCount = 0;
 let dataCancelCount = 0;
 let dataResetCount = 0;
@@ -342,7 +344,7 @@ function createResponse(scope: BookingCurveReferenceScope, compactStayDate: stri
             continue;
         }
         const progress = Math.max(0, Math.min(1, 1 - (leadDays / 420)));
-        const all = Math.round(finalRooms * progress);
+        const all = Math.round(finalRooms * progress) - (observedDate === asOfDate ? cancelledRooms : 0);
         const group = Math.round(all * (scope.kind === "hotel" ? 0.18 : 0.12));
         bookingCurve.push({
             date: observedDate,

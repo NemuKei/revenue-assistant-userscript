@@ -90,6 +90,7 @@ interface CellContent {
     pending?: boolean;
     text: string;
     tip?: string;
+    tone?: "decrease" | "increase";
 }
 
 interface CurveInputs {
@@ -386,9 +387,14 @@ function describeRow(row: SalesSettingRoomRow, state: SalesSettingClassicRenderS
         state.segment === "all"
             ? { text: "" }
             : value(row.segmentRooms === null ? null : formatNumber(row.segmentRooms)),
-        ...row.changes.map((change) => value(change === null ? null : formatSigned(change))),
+        ...row.changes.map((change) => change === null ? value(null) : describeChange(change)),
         ...describeAdjustment(row, state, pending)
     ];
+}
+
+function describeChange(change: number): CellContent {
+    const text = formatSigned(change);
+    return change === 0 ? { text } : { text, tone: change > 0 ? "increase" : "decrease" };
 }
 
 function describeAdjustment(
@@ -587,6 +593,11 @@ function setCell(cell: HTMLElement, content: CellContent): void {
         return;
     }
     cellSignatures.set(cell, signature);
+    if (content.tone === undefined) {
+        cell.removeAttribute("data-tone");
+    } else {
+        cell.setAttribute("data-tone", content.tone);
+    }
     const documentHost = cell.ownerDocument;
     if (content.pending === true) {
         const placeholder = documentHost.createElement("i");
@@ -726,6 +737,8 @@ ${root} th[data-part="month"] { width: 48px; }
 ${root} th[data-part="elapsed"] { width: 66px; }
 ${root} th[data-part="rank"] { width: 94px; }
 ${root} th[data-part="pace"] { width: 92px; }
+${root} td[data-tone="increase"] { color: ${NEXT_UI.increase}; }
+${root} td[data-tone="decrease"] { color: ${NEXT_UI.decrease}; }
 ${part("term")} { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 ${part("notable")} {
     display: inline-block; margin-right: -4px; padding: 0 4px; border-radius: ${NEXT_UI.radius}px;

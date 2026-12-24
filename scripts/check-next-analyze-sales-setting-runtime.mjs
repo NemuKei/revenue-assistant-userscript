@@ -36,6 +36,7 @@ try {
     await withFixturePage(origin, "", (page) => waitForSettledRows(page));
     await Promise.all([
         verifyOverview(origin),
+        verifyChangeColours(origin),
         verifyStandardControlsStayPut(origin),
         verifySelection(origin),
         verifySegmentSurvivesStayDate(origin),
@@ -113,6 +114,26 @@ async function verifyOverview(origin) {
             assert.doesNotMatch(facts.text, /次アクション|判定|準備中|更新中|保存済み|成功|失敗/u);
         }, viewport);
     }
+}
+
+async function verifyChangeColours(origin) {
+    await withFixturePage(origin, "?rank=ready&cancelled=1", async (page) => {
+        await waitForSettledRows(page);
+        const colours = {};
+        for (const part of ["day", "week", "month"]) {
+            for (const cell of await page.locator(`${overviewSelector} td[data-part="${part}"]`).all()) {
+                const { background, color } = await readTone(cell);
+                assert.ok(contrastRatio(color, background) >= 4.5, `${color} on ${background} must keep 4.5:1 contrast`);
+                const [sign] = await cell.innerText();
+                (colours[sign] ??= new Set()).add(color);
+            }
+        }
+        assert.deepEqual(colours, {
+            "+": new Set(["rgb(36, 115, 75)"]),
+            "-": new Set(["rgb(179, 64, 64)"]),
+            0: new Set(["rgb(85, 85, 85)"])
+        });
+    });
 }
 
 /** The reflect button writes prices, so it must never move under the pointer. */
