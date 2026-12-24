@@ -505,45 +505,45 @@ assert.equal(built.viewModel.panels.every((panel) => panel.rankMarkers.length ==
 assert.equal("adjustmentResponse" in roomRankBuilt.viewModel, false);
 assert.equal("adjustmentResponse" in built.viewModel, false);
 
-const embeddedDocument = createVirtualDocument();
-const embeddedRoomCurve = view.createEmbeddedBookingCurveReference(
-    embeddedDocument,
-    roomRankBuilt.viewModel,
-    singleRankHistory,
-    { narrow: false, titleId: "room-booking-curve-title" }
-);
-const embeddedRoomSvgs = findVirtualElementsByAttribute(
-    embeddedRoomCurve,
+const virtualDocument = createVirtualDocument();
+const renderCurve = (viewModel, rankHistory, narrow = false) => {
+    const root = view.createBookingCurveReferenceRoot(virtualDocument);
+    view.renderBookingCurveReference(root, { rankHistory, status: "ready", viewModel }, { narrow });
+    return root;
+};
+const roomCurve = renderCurve(roomRankBuilt.viewModel, singleRankHistory);
+const roomSvgs = findVirtualElementsByAttribute(
+    roomCurve,
     "data-ra-next-booking-curve-reference-svg"
 );
 assert.equal(
     findVirtualElementsByAttribute(
-        embeddedRoomCurve,
+        roomCurve,
         "data-ra-next-booking-curve-adjustment-review"
     ).length,
     1,
-    "an expanded room curve must show its latest seven-day decision summary"
+    "a room curve must show its latest seven-day decision summary"
 );
 assert.equal(
     findVirtualElementsByAttribute(
-        embeddedRoomCurve,
+        roomCurve,
         "data-ra-next-booking-curve-adjustment-review-tag"
     ).length,
     4,
     "the latest summary and event history must each expose intent and next-action text tags"
 );
-assert.match(collectVirtualText(embeddedRoomCurve), /7日比較 \/ 最新調整/u);
-assert.match(collectVirtualText(embeddedRoomCurve), /判定材料待ち/u);
-assert.equal(embeddedRoomSvgs.length, 2);
-assert.equal(findVirtualElementsByTagName(embeddedRoomCurve, "title").length, 0);
-for (const svg of embeddedRoomSvgs) {
+assert.match(collectVirtualText(roomCurve), /7日比較 \/ 最新調整/u);
+assert.match(collectVirtualText(roomCurve), /判定材料待ち/u);
+assert.equal(roomSvgs.length, 2);
+assert.equal(findVirtualElementsByTagName(roomCurve, "title").length, 0);
+for (const svg of roomSvgs) {
     assert.match(svg.getAttribute("aria-label"), /ブッキングカーブ基準比較/u);
     const description = svg.children.find((child) => child.tagName === "desc");
     assert.notEqual(description, undefined);
     assert.equal(svg.getAttribute("aria-describedby"), description.getAttribute("id"));
 }
 const wideAxisLabels = findVirtualElementsByAttribute(
-    embeddedRoomSvgs[0],
+    roomSvgs[0],
     "data-ra-next-booking-curve-reference-x-axis-label"
 );
 assert.deepEqual(
@@ -555,12 +555,7 @@ assert.equal(wideAxisLabels.find((label) => label.textContent === "0日前").get
 assert.equal(wideAxisLabels.find((label) => label.textContent === "ACT").getAttribute("text-anchor"), "start");
 assert.equal(wideAxisLabels.find((label) => label.textContent === "90日前").getAttribute("text-anchor"), "middle");
 
-const narrowRoomCurve = view.createEmbeddedBookingCurveReference(
-    embeddedDocument,
-    roomRankBuilt.viewModel,
-    singleRankHistory,
-    { narrow: true, titleId: "narrow-room-booking-curve-title" }
-);
+const narrowRoomCurve = renderCurve(roomRankBuilt.viewModel, singleRankHistory, true);
 const narrowAxisLabels = findVirtualElementsByAttribute(
     findVirtualElementsByAttribute(narrowRoomCurve, "data-ra-next-booking-curve-reference-svg")[0],
     "data-ra-next-booking-curve-reference-x-axis-label"
@@ -569,11 +564,6 @@ assert.deepEqual(
     narrowAxisLabels.map((label) => label.getAttribute("data-ra-next-booking-curve-reference-x-axis-label")),
     ["360", "180", "90", "30", "7", "ACT"],
     "narrow charts keep their smaller readable milestone set"
-);
-assert.equal(
-    findVirtualElementsByAttribute(embeddedRoomCurve, "data-ra-next-booking-curve-adjustment-response").length,
-    0,
-    "embedded room booking curve must not duplicate the rank history in an adjustment-response block"
 );
 
 const sevenDayAssessmentEvent = {
@@ -626,36 +616,31 @@ assert.equal(
     "Analyze must not fall back to a ready three-day comparison when the explicit seven-day view is missing"
 );
 const rankMarkerHitboxes = findVirtualElementsByAttribute(
-    embeddedRoomCurve,
+    roomCurve,
     "data-ra-next-booking-curve-rank-marker-hitbox"
 );
 assert.equal(rankMarkerHitboxes.length, 2);
 assert.match(rankMarkerHitboxes[0].getAttribute("aria-label"), /変更者 latest-person/u);
 const tooltip = findVirtualElementsByAttribute(
-    embeddedRoomCurve,
+    roomCurve,
     "data-ra-next-booking-curve-reference-tooltip"
 )[0];
 rankMarkerHitboxes[0].dispatch("focus");
 assert.match(collectVirtualText(tooltip), /変更者: latest-person/u, "marker focus must show the reflector");
 const leadTimeHitbox = findVirtualElementsByAttribute(
-    embeddedRoomCurve,
+    roomCurve,
     "data-ra-next-booking-curve-reference-hitbox"
 ).find((element) => /変更者 latest-person/u.test(element.getAttribute("aria-label") ?? ""));
 assert.notEqual(leadTimeHitbox, undefined);
 leadTimeHitbox.dispatch("focus");
 assert.match(collectVirtualText(tooltip), /変更者: latest-person/u, "lead-time focus must show the reflector");
-const nullReflectorCurve = view.createEmbeddedBookingCurveReference(
-    embeddedDocument,
-    {
-        ...roomRankBuilt.viewModel,
-        panels: roomRankBuilt.viewModel.panels.map((panel) => ({
-            ...panel,
-            rankMarkers: panel.rankMarkers.map((marker) => ({ ...marker, reflectorName: null }))
-        }))
-    },
-    singleRankHistory,
-    { narrow: false, titleId: "null-reflector-booking-curve-title" }
-);
+const nullReflectorCurve = renderCurve({
+    ...roomRankBuilt.viewModel,
+    panels: roomRankBuilt.viewModel.panels.map((panel) => ({
+        ...panel,
+        rankMarkers: panel.rankMarkers.map((marker) => ({ ...marker, reflectorName: null }))
+    }))
+}, singleRankHistory);
 const nullReflectorTooltip = findVirtualElementsByAttribute(
     nullReflectorCurve,
     "data-ra-next-booking-curve-reference-tooltip"
@@ -666,17 +651,29 @@ findVirtualElementsByAttribute(
 )[0].dispatch("focus");
 assert.doesNotMatch(collectVirtualText(nullReflectorTooltip), /変更者:/u, "a null reflector must omit only its row");
 
-const embeddedHotelCurve = view.createEmbeddedBookingCurveReference(
-    embeddedDocument,
-    built.viewModel,
-    { status: "scope-required" },
-    { narrow: false, titleId: "hotel-booking-curve-title" }
-);
-assert.equal(
-    findVirtualElementsByAttribute(embeddedHotelCurve, "data-ra-next-booking-curve-adjustment-response").length,
-    0,
-    "embedded hotel booking curve must not render an empty adjustment-response placeholder"
-);
+const [transientPanel] = built.viewModel.panels.filter((panel) => panel.segment === "transient");
+const singleChart = view.createBookingCurveChart(virtualDocument, {
+    compact: false,
+    height: 240,
+    panel: transientPanel,
+    viewModel: built.viewModel,
+    width: 789
+});
+const [singleChartSvg] = findVirtualElementsByAttribute(singleChart, "data-ra-next-booking-curve-reference-svg");
+assert.equal(singleChartSvg.getAttribute("viewBox"), "0 0 789 240", "a chart must be drawn at the size it is given");
+for (const seriesId of ["recent", "seasonal"]) {
+    const sampleLine = view.createBookingCurveLineSample(virtualDocument, seriesId, "transient").children[0];
+    const chartLine = findVirtualElementsByAttribute(singleChart, "data-ra-next-booking-curve-reference-series")
+        .find((element) => element.getAttribute("data-ra-next-booking-curve-reference-series") === seriesId);
+    assert.notEqual(chartLine, undefined, `the ${seriesId} line must be drawn`);
+    for (const attribute of ["stroke", "stroke-dasharray"]) {
+        assert.equal(
+            sampleLine.getAttribute(attribute),
+            chartLine.getAttribute(attribute),
+            `the ${seriesId} sample must match its line`
+        );
+    }
+}
 
 const zeroRecord = createRecord({
     scope: hotelScope,
@@ -1527,8 +1524,6 @@ assert.match(styles, /cursor: crosshair/u);
 assert.doesNotMatch(styles, /data-ra-next-booking-curve-adjustment-response/u);
 assert.match(styles, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/u);
 assert.match(viewSource, /header\.append\(createControls\(root\.ownerDocument, viewModel\)\)/u);
-assert.match(viewSource, /export function createEmbeddedBookingCurveReference/u);
-assert.match(viewSource, /createControls\(documentHost, viewModel, false\)/u);
 assert.match(
     viewSource,
     /root\.replaceChildren\(header, legend,[\s\S]*adjustmentReview[\s\S]*grid, details\)/u

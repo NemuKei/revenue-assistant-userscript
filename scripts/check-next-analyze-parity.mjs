@@ -15,7 +15,6 @@ const [
     bookingRankSource,
     bookingReferenceDataSourceSource,
     salesSettingRuntimeSource,
-    salesSettingViewSource,
     priceTrendRuntimeSource,
     smokeSource
 ] = await Promise.all([
@@ -27,7 +26,6 @@ const [
     readFile(new URL("../src/next/analyze/bookingCurveRankStatusDataSource.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/bookingCurveReferenceDataSource.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/salesSettingClassicRuntime.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/salesSettingClassicView.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/priceTrendComparisonRuntime.ts", import.meta.url), "utf8"),
     readFile(new URL("./run-distribution-smoke.mjs", import.meta.url), "utf8")
 ]);
@@ -69,8 +67,6 @@ assert.doesNotMatch(
 );
 assert.match(salesSettingRuntimeSource, /suggestions-heading/u);
 assert.match(salesSettingRuntimeSource, /suggestions-detail-wrapper/u);
-assert.match(salesSettingViewSource, /ランク変更履歴/u);
-assert.match(salesSettingViewSource, /ブッキングカーブを開く/u);
 assert.doesNotMatch(
     salesSettingRuntimeSource,
     /(?:from\s+["'][^"']*main|import\(["'][^"']*main)/u,

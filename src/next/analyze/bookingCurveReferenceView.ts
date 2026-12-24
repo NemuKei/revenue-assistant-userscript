@@ -8,6 +8,7 @@ import type {
 import type { BookingCurveRankHistoryViewState } from "./bookingCurveRankMarkerModel";
 import { positionViewportTooltip } from "./viewportTooltipPosition";
 import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
+import { MISSING_VALUE } from "../ui/designTokens";
 import {
     buildAdjustmentReviewEventKey,
     type AdjustmentReviewIntentAssessment,
@@ -30,7 +31,6 @@ export const BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE = "data-ra-next-booking-curve
 export const BOOKING_CURVE_REFERENCE_X_AXIS_LABEL_ATTRIBUTE =
     "data-ra-next-booking-curve-reference-x-axis-label";
 export const BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE = "data-ra-next-booking-curve-reference-hitbox";
-export const BOOKING_CURVE_REFERENCE_COMPONENT_ATTRIBUTE = "data-ra-next-booking-curve-reference-component";
 export const BOOKING_CURVE_REFERENCE_SERIES_ATTRIBUTE = "data-ra-next-booking-curve-reference-series";
 export const BOOKING_CURVE_REFERENCE_AREA_ATTRIBUTE = "data-ra-next-booking-curve-reference-area";
 export const BOOKING_CURVE_REFERENCE_ISOLATED_POINT_ATTRIBUTE =
@@ -82,11 +82,29 @@ const NARROW_DISPLAY_TICKS = new Set<BookingCurveReferenceSeriesPoint["tick"]>([
     7,
     "ACT"
 ]);
+const PANEL_CHART_SIZE = { height: 260, width: 680 } as const;
+const NARROW_PANEL_CHART_SIZE = { height: 270, width: 380 } as const;
 const SERIES_STYLE = {
     current: { color: "#1f5fbf", dash: "", width: 3 },
     recent: { color: "#b7791f", dash: "8 5", width: 2.4 },
     seasonal: { color: "#c2415d", dash: "2 6", width: 2.4 }
 } as const;
+
+type BookingCurveChartContext = Pick<
+    BookingCurveReferenceViewModel,
+    "capacityRooms" | "scope" | "visibility"
+>;
+
+export interface BookingCurveChartOptions {
+    /** Shows fewer lead-time labels when the chart is too narrow for all of them. */
+    compact: boolean;
+    /** Keeps several panels comparable. A single panel uses its own values. */
+    domain?: { max: number; min: number };
+    height: number;
+    panel: BookingCurveReferencePanel;
+    viewModel: BookingCurveChartContext;
+    width: number;
+}
 
 type RenderedBookingCurveReferenceRankMarker = BookingCurveReferenceRankMarker & {
     x: number;
@@ -195,7 +213,7 @@ export function renderBookingCurveReference(
     const adjustmentReview = createAdjustmentReviewSummary(root.ownerDocument, viewModel.adjustmentReviewEvents);
     const grid = root.ownerDocument.createElement("div");
     grid.setAttribute("data-ra-next-booking-curve-reference-grid", "");
-    const domain = resolveSharedDomain(viewModel);
+    const domain = resolveSharedDomain(viewModel.panels, viewModel);
     for (const panel of viewModel.panels) {
         grid.append(createPanel(root.ownerDocument, panel, viewModel, domain, options.narrow));
     }
@@ -204,59 +222,13 @@ export function renderBookingCurveReference(
     root.replaceChildren(header, legend, ...(adjustmentReview === null ? [] : [adjustmentReview]), grid, details);
 }
 
-export function createEmbeddedBookingCurveReference(
-    documentHost: Document,
-    viewModel: BookingCurveReferenceViewModel,
-    rankHistory: BookingCurveRankHistoryViewState,
-    options: { narrow: boolean; titleId: string }
-): HTMLElement {
-    const component = documentHost.createElement("section");
-    component.setAttribute(BOOKING_CURVE_REFERENCE_COMPONENT_ATTRIBUTE, viewModel.scope.key);
-    component.setAttribute("aria-labelledby", options.titleId);
-    const header = createHeader(documentHost, viewModel.scope.label, options.titleId);
-    header.append(createControls(documentHost, viewModel, false));
-    const meta = documentHost.createElement("p");
-    meta.setAttribute("data-ra-next-booking-curve-reference-meta", "");
-    meta.textContent = [
-        `対象宿泊日 ${formatDate(viewModel.stayDate)}`,
-        `データ更新 ${formatDate(viewModel.asOfDate)}`,
-        `利用cache ${viewModel.sourceRecordCount}日分`
-    ].join(" / ");
-    const note = documentHost.createElement("p");
-    note.setAttribute("data-ra-next-booking-curve-reference-note", "");
-    note.textContent = "欠損位置は推測せず、保存済みsourceと不足tailだけで描画します。";
-    const legend = createLegend(documentHost, viewModel);
-    const adjustmentReview = createAdjustmentReviewSummary(documentHost, viewModel.adjustmentReviewEvents);
-    const grid = documentHost.createElement("div");
-    grid.setAttribute("data-ra-next-booking-curve-reference-grid", "");
-    const domain = resolveSharedDomain(viewModel);
-    for (const panel of viewModel.panels) {
-        grid.append(createPanel(documentHost, panel, viewModel, domain, options.narrow));
-    }
-    const diagnostics = createSeriesDiagnostics(documentHost, viewModel.panels);
-    const details = createReferenceDetails(documentHost, meta, note, diagnostics, createRankHistorySummary(
-        documentHost,
-        rankHistory,
-        viewModel.scope.label,
-        viewModel.adjustmentReviewEvents
-    ));
-    component.replaceChildren(
-        header,
-        legend,
-        ...(adjustmentReview === null ? [] : [adjustmentReview]),
-        grid,
-        details
-    );
-    return component;
-}
-
-function createHeader(documentHost: Document, scopeLabel?: string, titleId = "ra-next-booking-curve-reference-title"): HTMLElement {
+function createHeader(documentHost: Document, scopeLabel?: string): HTMLElement {
     const header = documentHost.createElement("div");
     header.setAttribute("data-ra-next-booking-curve-reference-header", "");
     const titleWrap = documentHost.createElement("div");
     titleWrap.setAttribute("data-ra-next-booking-curve-reference-title-wrap", "");
     const title = documentHost.createElement("h2");
-    title.id = titleId;
+    title.id = "ra-next-booking-curve-reference-title";
     title.textContent = scopeLabel === undefined
         ? "ブッキングカーブ"
         : `ブッキングカーブ（${scopeLabel}）`;
@@ -270,13 +242,12 @@ function createHeader(documentHost: Document, scopeLabel?: string, titleId = "ra
 
 function createControls(
     documentHost: Document,
-    viewModel: BookingCurveReferenceViewModel,
-    includeScope = true
+    viewModel: BookingCurveReferenceViewModel
 ): HTMLElement {
     const controls = documentHost.createElement("div");
     controls.setAttribute("data-ra-next-booking-curve-reference-controls", "");
     controls.append(
-        ...(includeScope ? [createScopeButtonGroup(documentHost, viewModel)] : []),
+        createScopeButtonGroup(documentHost, viewModel),
         createButtonGroup(
             documentHost,
             "内訳",
@@ -419,6 +390,32 @@ function createLegend(documentHost: Document, viewModel: BookingCurveReferenceVi
     return legend;
 }
 
+/** Draws the same stroke as the chart, so a legend elsewhere cannot drift from it. */
+export function createBookingCurveLineSample(
+    documentHost: Document,
+    seriesId: BookingCurveReferenceSeries["id"],
+    segment: BookingCurveReferencePanel["segment"]
+): SVGSVGElement {
+    const style = SERIES_STYLE[seriesId];
+    const svg = documentHost.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "26");
+    svg.setAttribute("height", "8");
+    svg.setAttribute("viewBox", "0 0 26 8");
+    svg.setAttribute("aria-hidden", "true");
+    const line = documentHost.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", "0");
+    line.setAttribute("x2", "26");
+    line.setAttribute("y1", "4");
+    line.setAttribute("y2", "4");
+    line.setAttribute("stroke", seriesId === "current" ? resolveCurrentSeriesColor(segment) : style.color);
+    line.setAttribute("stroke-width", String(style.width));
+    if (style.dash !== "") {
+        line.setAttribute("stroke-dasharray", style.dash);
+    }
+    svg.append(line);
+    return svg;
+}
+
 function createPanel(
     documentHost: Document,
     panel: BookingCurveReferencePanel,
@@ -432,25 +429,28 @@ function createPanel(
     title.textContent = panel.title;
     element.append(
         title,
-        createChart(documentHost, panel, viewModel, domain, narrow),
+        createBookingCurveChart(documentHost, {
+            ...(narrow ? NARROW_PANEL_CHART_SIZE : PANEL_CHART_SIZE),
+            compact: narrow,
+            domain,
+            panel,
+            viewModel
+        }),
         createAccessibleTable(documentHost, panel, viewModel)
     );
     return element;
 }
 
-function createChart(
+export function createBookingCurveChart(
     documentHost: Document,
-    panel: BookingCurveReferencePanel,
-    viewModel: BookingCurveReferenceViewModel,
-    domain: { max: number; min: number },
-    narrow: boolean
+    options: BookingCurveChartOptions
 ): HTMLElement {
-    const width = narrow ? 380 : 680;
-    const height = narrow ? 270 : 260;
+    const { height, panel, viewModel, width } = options;
+    const domain = options.domain ?? resolveSharedDomain([panel], viewModel);
     const padding = { top: 18, right: 18, bottom: 40, left: 48 };
     const plotWidth = width - padding.left - padding.right;
     const plotHeight = height - padding.top - padding.bottom;
-    const displayTicks = narrow ? NARROW_DISPLAY_TICKS : DISPLAY_TICKS;
+    const displayTicks = options.compact ? NARROW_DISPLAY_TICKS : DISPLAY_TICKS;
     const wrapper = documentHost.createElement("div");
     wrapper.setAttribute("data-ra-next-booking-curve-reference-chart-wrap", "");
     const tooltip = documentHost.createElement("div");
@@ -465,7 +465,7 @@ function createChart(
     const description = documentHost.createElementNS("http://www.w3.org/2000/svg", "desc");
     const descriptionId = `ra-next-booking-curve-reference-chart-description-${++bookingCurveChartDescriptionSequence}`;
     description.setAttribute("id", descriptionId);
-    description.textContent = "360日前から0日前とACTまでの現在、直近型、季節型。全値はグラフ下の表でも確認できます。";
+    description.textContent = "360日前から0日前とACTまでの現在、直近型、季節型。全値は表でも確認できます。";
     svg.setAttribute("aria-describedby", descriptionId);
     svg.append(description);
 
@@ -829,10 +829,25 @@ function createAccessibleTable(
     const details = documentHost.createElement("details");
     const summary = documentHost.createElement("summary");
     summary.textContent = "全データを表で確認";
+    details.append(summary, createBookingCurveValueTable(documentHost, panel, viewModel.visibility));
+    return details;
+}
+
+export function createBookingCurveValueTable(
+    documentHost: Document,
+    panel: BookingCurveReferencePanel,
+    visibility: BookingCurveReferenceViewModel["visibility"],
+    leadTimeLabel = "LT"
+): HTMLTableElement {
     const table = documentHost.createElement("table");
     const thead = documentHost.createElement("thead");
     const header = documentHost.createElement("tr");
-    for (const label of ["LT", "現在", "直近型", "季節型"]) {
+    const visibleSeries = [
+        { label: "現在", series: panel.current },
+        ...(visibility.recent ? [{ label: "直近型", series: panel.recent }] : []),
+        ...(visibility.seasonal ? [{ label: "季節型", series: panel.seasonal }] : [])
+    ];
+    for (const label of [leadTimeLabel, ...visibleSeries.map((item) => item.label)]) {
         const cell = documentHost.createElement("th");
         cell.scope = "col";
         cell.textContent = label;
@@ -845,36 +860,27 @@ function createAccessibleTable(
         const tick = documentHost.createElement("th");
         tick.scope = "row";
         tick.textContent = formatTick(current.tick);
-        row.append(
-            tick,
-            createValueCell(documentHost, current),
-            createValueCell(documentHost, panel.recent.points[index], !viewModel.visibility.recent),
-            createValueCell(documentHost, panel.seasonal.points[index], !viewModel.visibility.seasonal)
-        );
+        row.append(tick, ...visibleSeries.map(({ series }) => createValueCell(documentHost, series.points[index])));
         tbody.append(row);
     }
     table.append(thead, tbody);
-    details.append(summary, table);
-    return details;
+    return table;
 }
 
 function createValueCell(
     documentHost: Document,
-    point: BookingCurveReferenceSeriesPoint | undefined,
-    hiddenSeries = false
+    point: BookingCurveReferenceSeriesPoint | undefined
 ): HTMLTableCellElement {
     const cell = documentHost.createElement("td");
-    cell.textContent = hiddenSeries
-        ? "非表示"
-        : point?.value === null || point === undefined
-            ? "-"
-            : `${formatRooms(point.value)}${point.interpolated ? "（補間）" : ""}`;
+    cell.textContent = point?.value === null || point === undefined
+        ? MISSING_VALUE
+        : `${formatRooms(point.value)}${point.interpolated ? "（補間）" : ""}`;
     return cell;
 }
 
 function resolveVisibleSeries(
     panel: BookingCurveReferencePanel,
-    viewModel: BookingCurveReferenceViewModel
+    viewModel: Pick<BookingCurveReferenceViewModel, "visibility">
 ): BookingCurveReferenceSeries[] {
     return [
         panel.current,
@@ -883,8 +889,11 @@ function resolveVisibleSeries(
     ];
 }
 
-function resolveSharedDomain(viewModel: BookingCurveReferenceViewModel): { max: number; min: number } {
-    const values = viewModel.panels.flatMap((panel) => resolveVisibleSeries(panel, viewModel)
+function resolveSharedDomain(
+    panels: readonly BookingCurveReferencePanel[],
+    viewModel: BookingCurveChartContext
+): { max: number; min: number } {
+    const values = panels.flatMap((panel) => resolveVisibleSeries(panel, viewModel)
         .flatMap((series) => series.points.map((point) => point.value))
         .filter((value): value is number => value !== null)
         .concat(panel.rankMarkers.map((marker) => marker.value)));
@@ -1337,6 +1346,54 @@ function formatDate(value: string): string {
         : value;
 }
 
+/** Rules for one chart, scoped to whichever element holds it. */
+export function getBookingCurveChartStyles(rootSelector: string): string {
+    return `${rootSelector} [data-ra-next-booking-curve-reference-chart-wrap] {
+    position: relative; min-width: 0;
+}
+${rootSelector} [${BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE}] {
+    display: block; width: 100%; height: auto; overflow: visible;
+}
+${rootSelector} svg text { fill: #607486; font-family: inherit; font-size: 10px; }
+${rootSelector} [data-ra-next-booking-curve-reference-grid-line] {
+    stroke: #dfe7ed; stroke-width: 1;
+}
+${rootSelector} [data-ra-next-booking-curve-reference-capacity] {
+    stroke: #7b8791; stroke-width: 1.2; stroke-dasharray: 2 4;
+}
+${rootSelector} [${BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE}] {
+    stroke: rgba(95, 118, 148, .42); stroke-width: 1.5; stroke-dasharray: 4 4;
+}
+${rootSelector} [${BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE}] {
+    fill: #fff; stroke-width: 2.5;
+}
+${rootSelector} [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}] {
+    cursor: crosshair;
+}
+${rootSelector} [${BOOKING_CURVE_RANK_MARKER_ATTRIBUTE}] {
+    pointer-events: none;
+}
+${rootSelector} [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}] {
+    fill: transparent; cursor: pointer;
+}
+${rootSelector} [data-ra-next-booking-curve-reference-tooltip] {
+    position: fixed; z-index: 10;
+    width: max-content; max-width: min(300px, calc(100vw - 16px));
+    padding: 7px 9px; border: 1px solid #d7e0ef; border-radius: 10px; background: rgba(255,255,255,.96);
+    box-shadow: 0 8px 24px rgba(80,98,122,.12); color: #243447; font-size: 11px; line-height: 1.5;
+    pointer-events: none;
+}
+${rootSelector} [data-ra-next-booking-curve-reference-tooltip][hidden] { display: none; }
+${rootSelector} [data-ra-next-booking-curve-reference-tooltip] ul {
+    display: grid; gap: 3px; margin: 5px 0 0; padding: 0; list-style: none;
+}
+${rootSelector} [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}]:focus-visible,
+${rootSelector} [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}]:focus-visible {
+    outline: 3px solid #d98200; outline-offset: 2px;
+}
+`;
+}
+
 export function getBookingCurveReferenceStyles(): string {
     return `
 [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] {
@@ -1393,9 +1450,7 @@ export function getBookingCurveReferenceStyles(): string {
 [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button[aria-pressed="true"] {
     border-color: #9fb7d4; background: #f7fbff; color: #243447;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button:focus-visible,
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}]:focus-visible,
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}]:focus-visible {
+[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] button:focus-visible {
     outline: 3px solid #d98200; outline-offset: 2px;
 }
 [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-meta],
@@ -1467,46 +1522,7 @@ export function getBookingCurveReferenceStyles(): string {
 [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-diagnostics] p {
     margin: 3px 0 0;
 }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-chart-wrap] {
-    position: relative; min-width: 0;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_SVG_ATTRIBUTE}] {
-    display: block; width: 100%; height: auto; overflow: visible;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] svg text { fill: #607486; font-family: inherit; font-size: 10px; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-grid-line] {
-    stroke: #dfe7ed; stroke-width: 1;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-capacity] {
-    stroke: #7b8791; stroke-width: 1.2; stroke-dasharray: 2 4;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_ACTIVE_GUIDE_ATTRIBUTE}] {
-    stroke: rgba(95, 118, 148, .42); stroke-width: 1.5; stroke-dasharray: 4 4;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_ACTIVE_POINT_ATTRIBUTE}] {
-    fill: #fff; stroke-width: 2.5;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_REFERENCE_HITBOX_ATTRIBUTE}] {
-    cursor: crosshair;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_RANK_MARKER_ATTRIBUTE}] {
-    pointer-events: none;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [${BOOKING_CURVE_RANK_MARKER_HITBOX_ATTRIBUTE}] {
-    fill: transparent; cursor: pointer;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-tooltip] {
-    position: fixed; z-index: 10;
-    width: max-content; max-width: min(300px, calc(100vw - 16px));
-    padding: 7px 9px; border: 1px solid #d7e0ef; border-radius: 10px; background: rgba(255,255,255,.96);
-    box-shadow: 0 8px 24px rgba(80,98,122,.12); color: #243447; font-size: 11px; line-height: 1.5;
-    pointer-events: none;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-tooltip][hidden] { display: none; }
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-tooltip] ul {
-    display: grid; gap: 3px; margin: 5px 0 0; padding: 0; list-style: none;
-}
-[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details] {
+${getBookingCurveChartStyles(`[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}]`)}[${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details] {
     margin-top: 0; padding-top: 8px; border-top: 1px solid #dfe7f5;
 }
 [${BOOKING_CURVE_REFERENCE_ROOT_ATTRIBUTE}] [data-ra-next-booking-curve-reference-details] > summary {

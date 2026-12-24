@@ -8,8 +8,17 @@ import { createServer } from "vite";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixturePath = "/dev/fixtures/next-analyze-sales-setting/";
 const rootSelector = "[data-ra-next-sales-setting-classic-root]";
+const overviewSelector = "[data-ra-next-sales-setting-overview]";
 const stateAttribute = "data-ra-next-sales-setting-classic-state";
-const toggleSelector = "[data-ra-next-sales-setting-classic-curve-toggle]";
+const roomAttribute = "data-ra-next-sales-setting-room";
+const PENDING = "(pending)";
+const MISSING = "−";
+const WAIT_LIMIT_MS = 15_000;
+/** Elapsed days are counted from today, so every page starts on the same day. */
+const FIXED_NOW = new Date("2026-08-08T03:00:00Z");
+/** The checks run side by side, but more pages at once would keep the development server from answering. */
+const pageSlots = Array.from({ length: 4 }, () => Promise.resolve());
+let pageCount = 0;
 const server = await createServer({
     configFile: path.join(repoRoot, "vite.next-fixture.config.mjs"),
     logLevel: "error",
@@ -22,125 +31,359 @@ try {
     const origin = server.resolvedUrls?.local[0];
     assert.notEqual(origin, undefined, "Vite did not expose a local fixture URL");
     browser = await launchBrowser();
-    await verifyPerformanceMarkers(origin);
-    await verifyRevalidatingCachePaint(origin);
-    await verifyDeferredReferenceDoesNotPrematurelySettle(origin);
-    await verifyDeferredReferenceRefreshUsesTrailingDebounce(origin);
-    await verifyStoredScopeRefreshIsBounded(origin);
-    await verifyDelayedRankStatusUpdatesClosedRoomOverview(origin);
-    await verifyRankStatusSurvivesTransientRemount(origin);
-    await verifyDecisionTagsAndResponsiveLayout(origin);
-    await verifyInitialBatchStopsWithoutNativeSurface(origin);
-    await verifyHiddenAndRouteTransitions(origin);
-    await verifyAbsentSurfaceStayDateReset(origin);
+    // The first load compiles the sources once for every page below.
+    await withFixturePage(origin, "", (page) => waitForSettledRows(page));
+    await Promise.all([
+        verifyOverview(origin),
+        verifyStandardControlsStayPut(origin),
+        verifySelection(origin),
+        verifySegmentSurvivesStayDate(origin),
+        verifyCurveControls(origin),
+        verifyTooltips(origin),
+        verifyListFollowsStandardCards(origin),
+        verifyUnavailableValues(origin),
+        verifyLateShortReadKeepsReferences(origin),
+        verifyPerformanceMarkers(origin),
+        verifyRevalidatingCachePaint(origin),
+        verifyStoredScopeRefreshIsBounded(origin),
+        verifyDelayedRankHistoryFillsTheList(origin),
+        verifyRankHistorySurvivesRemount(origin),
+        verifyInitialBatchStopsWithoutNativeSurface(origin),
+        verifyHiddenAndRouteTransitions(origin),
+        verifyAbsentSurfaceStayDateReset(origin),
+        verifyDeferredReferenceDoesNotPrematurelySettle(origin),
+        verifyDeferredReferenceRefreshUsesTrailingDebounce(origin)
+    ]);
     console.log("Next Analyze SalesSetting runtime remount checks passed");
 } finally {
     await browser?.close();
     await server.close();
 }
 
-async function verifyDecisionTagsAndResponsiveLayout(origin) {
-    for (const viewport of [
-        { height: 900, name: "desktop", width: 1280 },
-        { height: 844, name: "mobile", width: 390 }
-    ]) {
-        const page = await browser.newPage({ viewport: { height: viewport.height, width: viewport.width } });
-        const pageErrors = [];
-        page.on("pageerror", (error) => pageErrors.push(error.message));
-        try {
-            await page.goto(new URL(`${fixturePath}?rank=ready`, origin).href, { waitUntil: "networkidle" });
-            await waitForRoot(page, "ready");
-            await page.waitForSelector("[data-ra-next-sales-setting-decision-tag]");
-            assert.equal(
-                await page.locator(
-                    "[data-ra-next-sales-setting-rank-overview] [data-ra-next-sales-setting-decision-tag]"
-                ).count(),
-                4,
-                `${viewport.name} rank overview must show intent and next action for both room types`
-            );
-            assert.equal(
-                await page.locator("[data-ra-next-sales-setting-card-decision]").count(),
-                2,
-                `${viewport.name} room cards must show decisions before opening their curves`
-            );
-            assert.equal(
-                await page.locator(
-                    '[data-ra-next-sales-setting-decision-tag][data-location="card"]'
-                ).count(),
-                4,
-                `${viewport.name} room cards must show intent and next action for both room types`
-            );
-            assert.equal(
-                await page.locator(`${toggleSelector}[aria-expanded="true"]`).count(),
-                0,
-                `${viewport.name} room decisions must be visible while every curve remains closed`
-            );
-            assert.equal(
-                await page.locator('[data-ra-next-sales-setting-curve-section="card"]').count(),
-                0,
-                `${viewport.name} room decisions must not require hidden curve content`
-            );
-            assert.match(
-                await page.locator("[data-ra-next-sales-setting-rank-overview-table]").innerText(),
-                /意図（7日）[\s\S]*次アクション/u
-            );
-            assert.match(
-                await page.locator("[data-ra-next-sales-setting-card-decision]").first().innerText(),
-                /意図（7日）[\s\S]*次アクション/u
-            );
-            const overviewTagStyle = await readElementToneStyle(
-                page.locator(
-                    "[data-ra-next-sales-setting-rank-overview] [data-ra-next-sales-setting-decision-tag]"
-                ).first()
-            );
-            assert.ok(
-                contrastRatio(overviewTagStyle.color, overviewTagStyle.backgroundColor) >= 4.5,
-                `${viewport.name} rank-overview decision tag must keep 4.5:1 text contrast`
-            );
-            const cardTagStyle = await readElementToneStyle(
-                page.locator(
-                    '[data-ra-next-sales-setting-decision-tag][data-location="card"]'
-                ).first()
-            );
-            assert.ok(
-                contrastRatio(cardTagStyle.color, cardTagStyle.backgroundColor) >= 4.5,
-                `${viewport.name} collapsed-card decision tag must keep 4.5:1 text contrast`
-            );
-            await page.locator(toggleSelector).first().click();
-            await page.waitForSelector("[data-ra-next-booking-curve-adjustment-review]");
-            const curveText = await page.locator(
-                '[data-ra-next-sales-setting-curve-section="card"]'
-            ).first().innerText();
-            assert.match(curveText, /7日比較 \/ 最新調整/u);
-            assert.match(curveText, /観測:/u);
-            assert.doesNotMatch(curveText, /成功|失敗|正解/u);
-            const curveTagStyle = await readElementToneStyle(
-                page.locator(
-                    "[data-ra-next-booking-curve-adjustment-review] [data-ra-next-booking-curve-adjustment-review-tag]"
-                ).first()
-            );
-            assert.ok(
-                contrastRatio(curveTagStyle.color, curveTagStyle.backgroundColor) >= 4.5,
-                `${viewport.name} expanded-curve decision tag must keep 4.5:1 text contrast`
-            );
-            assert.equal(
-                await page.evaluate(() => (
-                    globalThis.document.documentElement.scrollWidth <= globalThis.window.innerWidth
-                )),
-                true,
-                `${viewport.name} decision tags must not create page-level horizontal overflow`
-            );
-            assert.deepEqual(pageErrors, [], `${viewport.name} decision-tag view must not emit runtime errors`);
-        } finally {
-            await page.close();
-        }
+async function verifyOverview(origin) {
+    for (const viewport of [{ height: 800, width: 1440 }, { height: 844, width: 390 }]) {
+        await withFixturePage(origin, "?rank=ready", async (page) => {
+            await waitForSettledRows(page);
+            assert.deepEqual(await readRows(page), [
+                { cells: ["39/42", "32", "0", "+1", "+2", "", "", ""], name: "ホテル全体", selected: true },
+                {
+                    cells: ["17/18", "15", "0", "0", "+1", "19日前", "12→11 上げ", "0 → 0"],
+                    name: "シングル（mock）",
+                    selected: false
+                },
+                {
+                    cells: ["22/24", "19", "0", "+1", "+1", "10日前", "10→9 上げ", "0 → +1"],
+                    name: "ツイン（mock）",
+                    selected: false
+                }
+            ]);
+            const notable = page.locator(`${overviewSelector} [data-part="notable"]`);
+            assert.deepEqual(await notable.allTextContents(), ["0 → +1"], "only a result against the change is marked");
+            for (const locator of [
+                notable,
+                page.locator(`[${roomAttribute}="room:single"] button`),
+                page.locator(`${overviewSelector} thead th`).first()
+            ]) {
+                const { background, color } = await readTone(locator);
+                assert.ok(contrastRatio(color, background) >= 4.5, `${color} on ${background} must keep 4.5:1 contrast`);
+            }
+            const facts = await page.evaluate((selector) => {
+                const overview = globalThis.document.querySelector(selector);
+                const isAdded = (element) => element.getAttributeNames().some((name) => name.startsWith("data-ra-next"));
+                return {
+                    addedInsideStandardCards: Array.from(
+                        globalThis.document.querySelectorAll("[data-mock-native-card] *")
+                    ).filter(isAdded).length,
+                    clipped: Array.from(overview.querySelectorAll("th, td, button, h3"))
+                        .filter((element) => element.checkVisibility() && element.scrollWidth > element.clientWidth + 1)
+                        .map((element) => element.textContent),
+                    isFirstInCardList: overview.parentElement.nextElementSibling?.matches("[data-mock-native-card]"),
+                    pageOverflow: globalThis.document.documentElement.scrollWidth - globalThis.window.innerWidth,
+                    text: overview.innerText
+                };
+            }, overviewSelector);
+            assert.equal(facts.addedInsideStandardCards, 0, "the standard cards must stay untouched");
+            assert.equal(facts.isFirstInCardList, true);
+            assert.deepEqual(facts.clipped, [], `no text may be cut at ${viewport.width}px`);
+            assert.ok(facts.pageOverflow <= 0, `the page must not scroll sideways at ${viewport.width}px`);
+            assert.doesNotMatch(facts.text, /次アクション|判定|準備中|更新中|保存済み|成功|失敗/u);
+        }, viewport);
     }
+}
+
+/** The reflect button writes prices, so it must never move under the pointer. */
+async function verifyStandardControlsStayPut(origin) {
+    await Promise.all([1440, 1280, 390].map((width) => withFixturePage(
+        origin,
+        "?state=deferred-once&rank=deferred-once",
+        async (page) => {
+            const readPositions = () => page.locator("[data-mock-reflect]").evaluateAll((buttons) => buttons.map(
+                (button) => Math.round((button.getBoundingClientRect().top + globalThis.window.scrollY) * 10) / 10
+            ));
+            await waitForRoot(page, "loading");
+            const initial = await readPositions();
+            const press = (attribute) => page.locator(`[${attribute}]`).click();
+            for (const [name, run] of [
+                ["booking data", async () => {
+                    await resolveFixtureRead(page, "data");
+                    await page.waitForFunction((attribute) => (
+                        globalThis.document.querySelector(`[${attribute}="room:twin"] td`)?.textContent === "22/24"
+                    ), roomAttribute);
+                }],
+                ["rank history", async () => {
+                    await resolveFixtureRead(page, "rank-status");
+                    await waitForSettledRows(page);
+                }],
+                ["a selected room", async () => selectRoom(page, "room:twin")],
+                ["the group segment", async () => press('data-ra-next-sales-setting-segment="group"')],
+                ["a hidden reference line", async () => press('data-ra-next-booking-curve-reference-visibility="recent"')],
+                ["the table", async () => press("data-ra-next-sales-setting-values")],
+                ["a stored refresh", async () => {
+                    const before = (await readScopeLoadCounts(page)).single;
+                    await page.evaluate(() => {
+                        globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
+                    });
+                    await waitForScopeLoads(page, "single", before + 1);
+                    await drainFixtureTasks(page);
+                }]
+            ]) {
+                await run();
+                assert.deepEqual(await readPositions(), initial, `${name} must not move the standard buttons at ${width}px`);
+            }
+        },
+        { height: 800, width }
+    )));
+}
+
+async function verifySelection(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        const before = await readScopeLoadCounts(page);
+        const single = page.locator(`[${roomAttribute}="room:single"]`);
+        const readShape = () => single.evaluate((row) => ({
+            cursor: globalThis.getComputedStyle(row).cursor,
+            fontWeight: globalThis.getComputedStyle(row.querySelector("button")).fontWeight,
+            height: row.getBoundingClientRect().height,
+            widths: Array.from(row.cells).map((cell) => cell.getBoundingClientRect().width)
+        }));
+        const shape = await readShape();
+        assert.equal(shape.cursor, "pointer");
+        assert.equal(await readHeading(page), "ホテル全体");
+        assert.equal(await page.locator("[data-ra-next-sales-setting-jump]").isVisible(), false, "the hotel has no standard card");
+
+        await single.locator("td").nth(3).click();
+        await waitForHeading(page, "シングル（mock）");
+        await waitForScopeLoads(page, "single", before.single + 1);
+        await drainFixtureTasks(page);
+        assert.deepEqual(await readShape(), shape, "selecting a row must not change its size or font weight");
+        assert.equal(await readProfile(page, "room-single"), "full", "a selected room must read its references");
+        assert.equal(await readProfile(page, "room-twin"), "current-only", "other rooms must not read references");
+        assert.deepEqual(await readScopeLoadCounts(page), { ...before, single: before.single + 1 });
+
+        await single.locator("td").nth(3).click();
+        await drainFixtureTasks(page);
+        assert.equal((await readScopeLoadCounts(page)).single, before.single + 1, "the selected row must not load twice");
+
+        await page.locator(`[${roomAttribute}="room:twin"] button`).focus();
+        await page.keyboard.press("Enter");
+        await waitForHeading(page, "ツイン（mock）");
+        await waitForScopeLoads(page, "twin", before.twin + 1);
+        await drainFixtureTasks(page);
+        assert.equal(
+            await page.evaluate((attribute) => (
+                globalThis.document.activeElement?.closest(`[${attribute}]`)?.getAttribute(attribute)
+            ), roomAttribute),
+            "room:twin",
+            "arriving data must not take the keyboard focus away"
+        );
+        assert.deepEqual((await readRows(page)).map((row) => row.selected), [false, false, true]);
+    });
+}
+
+async function verifySegmentSurvivesStayDate(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        await selectRoom(page, "room:single");
+        await page.locator('[data-ra-next-sales-setting-segment="group"]').click();
+        await page.locator('[data-ra-next-booking-curve-reference-visibility="seasonal"]').click();
+        const readChoice = async () => ({
+            chart: await page.locator(`${overviewSelector} svg[data-ra-next-booking-curve-reference-svg]`)
+                .getAttribute("data-ra-next-booking-curve-reference-svg"),
+            counts: (await readRows(page)).map((row) => row.cells[1]),
+            header: await page.locator(`${overviewSelector} th[data-part="count"]`).innerText(),
+            seasonal: await page.locator('[data-ra-next-booking-curve-reference-visibility="seasonal"]')
+                .getAttribute("aria-pressed")
+        });
+        await page.locator('[data-ra-next-sales-setting-segment="all"]').click();
+        assert.deepEqual(
+            await readChoice(),
+            { chart: "all", counts: ["", "", ""], header: "", seasonal: "false" },
+            "the total column already shows the count of all bookings"
+        );
+        await page.locator('[data-ra-next-sales-setting-segment="group"]').click();
+        const choice = { chart: "group", counts: ["7", "2", "3"], header: "団体", seasonal: "false" };
+        assert.deepEqual(await readChoice(), choice);
+        await page.locator("[data-mock-stay-next]").click();
+        await waitForHeading(page, "ホテル全体");
+        await waitForSettledRows(page);
+        assert.deepEqual(await readChoice(), choice, "the segment and the visible lines must survive a stay date change");
+        assert.deepEqual((await readRows(page)).map((row) => row.selected), [true, false, false]);
+    });
+}
+
+async function verifyCurveControls(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        await selectRoom(page, "room:twin");
+        await page.waitForFunction((selector) => (
+            /直近型と同じ[\s\S]*季節型と同じ/u.test(globalThis.document.querySelector(selector).innerText)
+        ), overviewSelector);
+        const body = page.locator(`${overviewSelector} [data-part="body"]`);
+        const recent = page.locator('[data-ra-next-booking-curve-reference-visibility="recent"]');
+        const line = page.locator(`${overviewSelector} [data-part="body"] [data-ra-next-booking-curve-reference-series="recent"]`);
+        const lineCount = await line.count();
+        assert.ok(lineCount > 0, "the reference line must be drawn");
+        await recent.click();
+        assert.equal(await line.count(), 0, "a released button must hide its line");
+        assert.equal(await recent.getAttribute("aria-pressed"), "false");
+        assert.equal(await recent.innerText(), "直近型と同じ", "the difference must stay readable while the line is hidden");
+        assert.equal(await recent.evaluate((button) => globalThis.document.activeElement === button), true);
+        await recent.click();
+        assert.equal(await line.count(), lineCount);
+
+        const readFrame = () => body.evaluate((element) => {
+            const { height, left, top, width } = element.getBoundingClientRect();
+            return { height, left, top: top + globalThis.window.scrollY, width };
+        });
+        const frame = await readFrame();
+        const values = page.locator("[data-ra-next-sales-setting-values]");
+        assert.equal(await values.innerText(), "表で見る");
+        await values.click();
+        assert.equal(await values.innerText(), "グラフで見る");
+        assert.deepEqual(await readFrame(), frame, "the table must use the frame of the chart");
+        assert.equal(await body.locator("svg").count(), 0);
+        assert.match(await body.innerText(), /調整日[\s\S]*7\/29[\s\S]*14日[\s\S]*10→9 上げ[\s\S]*0 → \+1[\s\S]*360日前/u);
+        await recent.click();
+        assert.doesNotMatch(await body.innerText(), /直近型/u, "a released button must also hide its column");
+        await recent.click();
+        await values.click();
+        assert.equal(await body.locator("svg").count(), 1);
+
+        await page.locator("[data-ra-next-sales-setting-jump]").click();
+        const twinCard = page.locator("[data-mock-native-card]").nth(1);
+        const { bottom, top } = await twinCard.evaluate((card) => card.getBoundingClientRect().toJSON());
+        const { scrolledToEnd, viewportHeight } = await page.evaluate(() => ({
+            scrolledToEnd: globalThis.window.scrollY + globalThis.window.innerHeight
+                >= globalThis.document.documentElement.scrollHeight - 1,
+            viewportHeight: globalThis.window.innerHeight
+        }));
+        assert.ok(top >= 0 && bottom <= viewportHeight, "the button must bring the standard card into view");
+        assert.ok(Math.abs(top) < 1 || scrolledToEnd, "the card must be placed at the top when the page is long enough");
+    }, { height: 420, width: 1440 });
+}
+
+async function verifyTooltips(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        const tooltip = page.locator("[data-ra-next-text-tooltip]");
+        const term = page.locator(`${overviewSelector} [data-part="term"]`);
+        assert.equal(await tooltip.isVisible(), false);
+        await term.hover();
+        assert.equal(await tooltip.innerText(), "調整の前の7日間と、後の7日間に増えた個人予約の室数です。");
+        await page.locator("[data-ra-next-sales-setting-room='room:twin'] [data-part='notable']").hover();
+        assert.equal(await tooltip.innerText(), "ランクを上げた後のほうが、個人予約が多く増えています。");
+        await page.mouse.move(2, 2);
+        assert.equal(await tooltip.isVisible(), false);
+        await term.focus();
+        assert.equal(await tooltip.isVisible(), true, "the explanation must also open with the keyboard");
+        const { left, right } = await tooltip.evaluate((element) => element.getBoundingClientRect().toJSON());
+        assert.ok(left >= 0 && right <= await page.evaluate(() => globalThis.window.innerWidth));
+        await page.keyboard.press("Escape");
+        assert.equal(await tooltip.isVisible(), false);
+    });
+}
+
+async function verifyListFollowsStandardCards(origin) {
+    await withFixturePage(origin, "?rank=empty&order=reversed", async (page) => {
+        await waitForSettledRows(page);
+        assert.deepEqual(
+            (await readRows(page)).map((row) => row.name),
+            ["ホテル全体", "シングル（mock）", "ツイン（mock）"],
+            "the list must follow the standard cards even when the settings list them in another order"
+        );
+        assert.deepEqual(
+            (await readRows(page))[1].cells.slice(5),
+            ["", "", ""],
+            "a room without a rank change must stay blank"
+        );
+    });
+}
+
+async function verifyUnavailableValues(origin) {
+    const notice = `${overviewSelector} [data-part="notice"]`;
+    await Promise.all([
+        withFixturePage(origin, "?state=cold&rank=empty", async (page) => {
+            const pendingCells = Array(5).fill(PENDING);
+            const missingCells = Array(5).fill(MISSING);
+            await waitForRoot(page, "ready");
+            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(pendingCells));
+            assert.equal(await page.locator(notice).innerText(), "", "a normal wait must not be announced");
+            await page.clock.fastForward(WAIT_LIMIT_MS);
+            assert.match(await page.locator(notice).innerText(), /取得できない室数があります/u);
+            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(missingCells));
+            await selectRoom(page, "room:single");
+            assert.deepEqual(
+                (await readRows(page)).map((row) => row.cells.slice(0, 5)),
+                Array(3).fill(missingCells),
+                "selecting a room must not turn unavailable values back into pending ones"
+            );
+            await resolveFixtureRead(page, "revalidate");
+            await page.waitForFunction((attribute) => (
+                globalThis.document.querySelector(`[${attribute}="hotel"] td`)?.textContent === "39/42"
+            ), roomAttribute);
+            assert.equal(await page.locator(notice).innerText(), "", "values that arrive late must clear the notice");
+        }),
+        withFixturePage(origin, "?rank=error", async (page) => {
+            await waitForSettledRows(page);
+            assert.match(await page.locator(notice).innerText(), /調整履歴を取得できません/u);
+            assert.deepEqual((await readRows(page))[1].cells, ["17/18", "15", "0", "0", "+1", MISSING, MISSING, MISSING]);
+        }),
+        withFixturePage(origin, "?state=error&rank=ready", async (page) => {
+            await waitForSettledRows(page);
+            assert.match(await page.locator(notice).innerText(), /取得できない室数があります/u);
+            assert.deepEqual((await readRows(page)).map((row) => row.name), ["ホテル全体", "シングル（mock）", "ツイン（mock）"]);
+            assert.equal(await page.locator(`[${roomAttribute}] button:enabled`).count(), 0, "unknown rooms must not look selectable");
+            assert.equal(await page.locator("[data-ra-next-sales-setting-values]").isVisible(), false, "there is no table to show");
+        }),
+        withFixturePage(origin, "?rank=empty&reference=deferred", async (page) => {
+            await waitForSettledRows(page);
+            await selectRoom(page, "room:single");
+            const recent = page.locator('[data-ra-next-booking-curve-reference-visibility="recent"]');
+            assert.equal(await recent.innerText(), "直近型", "an unfinished reference must not show a difference");
+            await page.clock.fastForward(WAIT_LIMIT_MS);
+            assert.equal(await recent.innerText(), "直近型と同じ", "after the limit the difference follows the line drawn so far");
+        })
+    ]);
+}
+
+async function verifyLateShortReadKeepsReferences(origin) {
+    await withFixturePage(origin, "?state=slow-rooms&rank=empty", async (page) => {
+        await waitForRoot(page, "ready");
+        await selectRoom(page, "room:single");
+        const recent = page.locator('[data-ra-next-booking-curve-reference-visibility="recent"]');
+        await page.waitForFunction(() => globalThis.document.querySelector(
+            '[data-ra-next-booking-curve-reference-visibility="recent"]'
+        )?.innerText === "直近型と同じ");
+        await resolveFixtureRead(page, "rooms");
+        await waitForSettledRows(page);
+        assert.equal(await recent.innerText(), "直近型と同じ", "the short read of the first load must not drop the references");
+    });
 }
 
 async function verifyDeferredReferenceDoesNotPrematurelySettle(origin) {
     await withFixturePage(origin, "?rank=empty&reference=deferred", async (page) => {
         await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
+        await selectRoom(page, "room:single");
         await drainFixtureTasks(page);
         const roomSummary = await readPerformanceSummary(page);
         assert.equal(roomSummary.operation, "room-open");
@@ -156,7 +399,7 @@ async function verifyDeferredReferenceDoesNotPrematurelySettle(origin) {
 async function verifyDeferredReferenceRefreshUsesTrailingDebounce(origin) {
     await withFixturePage(origin, "?rank=empty&reference=deferred", async (page) => {
         await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
+        await selectRoom(page, "room:single");
         await page.waitForFunction(() => (
             globalThis.document.documentElement.getAttribute(
                 "data-mock-sales-setting-read-room-single-profile"
@@ -164,32 +407,21 @@ async function verifyDeferredReferenceRefreshUsesTrailingDebounce(origin) {
         ));
         await drainFixtureTasks(page);
         const before = await readScopeLoadCounts(page);
-        await page.evaluate(() => {
-            globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
-        });
-        await page.waitForTimeout(150);
-        await page.evaluate(() => {
-            globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
-        });
-        await page.waitForTimeout(150);
-        await page.evaluate(() => {
-            globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
-        });
+        await page.clock.pauseAt(new Date(FIXED_NOW.getTime() + 60_000));
+        for (const elapsedMs of [150, 150, 0]) {
+            await page.evaluate(() => {
+                globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
+            });
+            await page.clock.runFor(elapsedMs);
+        }
         assert.equal(
             (await readScopeLoadCounts(page)).single,
             before.single,
             "a continuous full-reference batch must not refresh on the first 250ms leading edge"
         );
-        await page.waitForFunction(
-            ({ attribute, expected }) => Number(
-                globalThis.document.documentElement.getAttribute(attribute) ?? "0"
-            ) === expected,
-            {
-                attribute: "data-mock-sales-setting-load-room-single-count",
-                expected: before.single + 1
-            }
-        );
-        await page.waitForTimeout(350);
+        await page.clock.runFor(250);
+        await waitForScopeLoads(page, "single", before.single + 1);
+        await page.clock.runFor(350);
         assert.equal(
             (await readScopeLoadCounts(page)).single,
             before.single + 1,
@@ -200,7 +432,7 @@ async function verifyDeferredReferenceRefreshUsesTrailingDebounce(origin) {
 
 async function verifyPerformanceMarkers(origin) {
     await withFixturePage(origin, "?rank=empty", async (page) => {
-        await waitForRoot(page, "ready");
+        await waitForSettledRows(page);
         const surfaceSummary = await readPerformanceSummary(page);
         assert.equal(surfaceSummary.schemaVersion, "rau-next-performance-v2");
         assert.equal(surfaceSummary.requestProfile, "booking-curve-top-50ms-20-foreground-35ms-20");
@@ -216,27 +448,9 @@ async function verifyPerformanceMarkers(origin) {
         assert.equal(await page.locator("[data-ra-fetch-performance-summary]").count(), 1);
 
         const singleLoadCount = (await readScopeLoadCounts(page)).single;
-        assert.equal(
-            await page.locator("html").getAttribute("data-mock-sales-setting-read-room-single-profile"),
-            "current-only",
-            "an unopened room must hydrate only its current source"
-        );
-        await page.locator(toggleSelector).first().click();
-        await page.waitForFunction(
-            ({ attribute, minimum }) => Number(
-                globalThis.document.documentElement.getAttribute(attribute) ?? "0"
-            ) >= minimum,
-            {
-                attribute: "data-mock-sales-setting-load-room-single-count",
-                minimum: singleLoadCount + 1
-            }
-        );
+        await selectRoom(page, "room:single");
+        await waitForScopeLoads(page, "single", singleLoadCount + 1);
         await drainFixtureTasks(page);
-        assert.equal(
-            await page.locator("html").getAttribute("data-mock-sales-setting-read-room-single-profile"),
-            "full",
-            "opening a room must hydrate its saved reference sources"
-        );
         const roomSummary = await readPerformanceSummary(page);
         assert.equal(roomSummary.operation, "room-open");
         assert.equal(roomSummary.milestones.selectedRoomCurrentSettled.outcome, "ready");
@@ -268,61 +482,35 @@ async function verifyPerformanceMarkers(origin) {
 
 async function verifyStoredScopeRefreshIsBounded(origin) {
     await withFixturePage(origin, "?rank=empty", async (page) => {
-        await waitForRoot(page, "ready");
+        await waitForSettledRows(page);
         const before = await readScopeLoadCounts(page);
-        await page.evaluate(() => {
-            const findSupplement = (scopeKey) => globalThis.document.querySelector(
-                `[data-ra-next-sales-setting-classic-supplement]`
-                + `[data-ra-next-sales-setting-classic-scope="${scopeKey}"]`
-            );
-            globalThis.__mockSalesSettingRefreshNodes = {
-                overallCurve: globalThis.document.querySelector(
-                    '[data-ra-next-sales-setting-curve-section="overall"]'
-                ),
-                singleContent: findSupplement("room:single")?.firstElementChild ?? null,
-                twinContent: findSupplement("room:twin")?.firstElementChild ?? null
-            };
-        });
+        const markNodes = () => page.evaluate(({ attribute, selector }) => {
+            globalThis.__mockSalesSettingNodes = [
+                globalThis.document.querySelector(`${selector} [data-part="body"] svg`),
+                ...globalThis.document.querySelectorAll(`[${attribute}]`)
+            ];
+        }, { attribute: roomAttribute, selector: overviewSelector });
+        await markNodes();
         await page.evaluate(() => {
             globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
             globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
         });
-        await page.waitForFunction(
-            ({ attribute, minimum }) => Number(
-                globalThis.document.documentElement.getAttribute(attribute) ?? "0"
-            ) >= minimum,
-            {
-                attribute: "data-mock-sales-setting-load-room-single-count",
-                minimum: before.single + 1
-            }
-        );
+        await waitForScopeLoads(page, "single", before.single + 1);
         await drainFixtureTasks(page);
         const after = await readScopeLoadCounts(page);
         assert.equal(after.hotel, before.hotel, "a room write must not reread hotel evidence");
         assert.equal(after.single, before.single + 1, "duplicate room writes must coalesce into one scope read");
         assert.equal(after.twin, before.twin, "a room write must not reread other room evidence");
         assert.equal(
-            await page.locator("html").getAttribute("data-mock-sales-setting-read-room-single-profile"),
+            await readProfile(page, "room-single"),
             "current-only",
-            "a stored-source refresh must not hydrate references for an unopened room"
+            "a stored-source refresh must not hydrate references for an unselected room"
         );
-        const nodeReuse = await page.evaluate(() => {
-            const previous = globalThis.__mockSalesSettingRefreshNodes;
-            const findSupplement = (scopeKey) => globalThis.document.querySelector(
-                `[data-ra-next-sales-setting-classic-supplement]`
-                + `[data-ra-next-sales-setting-classic-scope="${scopeKey}"]`
-            );
-            return {
-                overallCurve: previous.overallCurve === globalThis.document.querySelector(
-                    '[data-ra-next-sales-setting-curve-section="overall"]'
-                ),
-                singleContent: previous.singleContent === findSupplement("room:single")?.firstElementChild,
-                twinContent: previous.twinContent === findSupplement("room:twin")?.firstElementChild
-            };
-        });
-        assert.equal(nodeReuse.overallCurve, true, "a room write must reuse the overall curve DOM");
-        assert.equal(nodeReuse.singleContent, false, "the dirty room must rerender its current summary");
-        assert.equal(nodeReuse.twinContent, true, "a room write must preserve unrelated room DOM");
+        assert.equal(
+            await page.evaluate(() => globalThis.__mockSalesSettingNodes.every((node) => node?.isConnected === true)),
+            true,
+            "a room write must keep the rows and the chart of the selected scope in place"
+        );
     });
 }
 
@@ -342,10 +530,7 @@ async function readScopeLoadCounts(page) {
 
 async function verifyRevalidatingCachePaint(origin) {
     await withFixturePage(origin, "?state=revalidate&rank=empty", async (page) => {
-        await waitForRoot(page, "ready");
-        await page.waitForFunction(() => (
-            globalThis.document.querySelectorAll("[data-ra-next-sales-setting-revalidating]").length === 3
-        ));
+        await waitForSettledRows(page);
         const pendingSummary = await readPerformanceSummary(page);
         assert.equal(
             pendingSummary.milestones.overallSettled,
@@ -357,14 +542,9 @@ async function verifyRevalidatingCachePaint(origin) {
             undefined,
             "last-known room paint must not settle the fresh all-room milestone"
         );
-        assert.equal(await page.locator(toggleSelector).count(), 2, "cached room curves must remain usable while revalidating");
+        assert.equal((await readRows(page))[0].cells[0], "39/42", "last-known values must stay readable while revalidating");
 
-        await page.evaluate(() => {
-            globalThis.document.dispatchEvent(new Event("mock-resolve-revalidate"));
-        });
-        await page.waitForFunction(() => (
-            globalThis.document.querySelectorAll("[data-ra-next-sales-setting-revalidating]").length === 0
-        ));
+        await resolveFixtureRead(page, "revalidate");
         await page.waitForFunction(() => {
             const marker = globalThis.document.querySelector("[data-ra-fetch-performance-summary]");
             const summary = marker === null ? null : JSON.parse(marker.textContent ?? "null");
@@ -374,7 +554,7 @@ async function verifyRevalidatingCachePaint(origin) {
     });
 }
 
-async function verifyRankStatusSurvivesTransientRemount(origin) {
+async function verifyRankHistorySurvivesRemount(origin) {
     await withFixturePage(origin, "?rank=deferred-once", async (page) => {
         await waitForRoot(page, "ready");
         await waitForCount(page, "rank-load", 1);
@@ -384,9 +564,8 @@ async function verifyRankStatusSurvivesTransientRemount(origin) {
         await page.locator("[data-mock-resolve-rank-status]").click();
         await drainFixtureTasks(page);
         await page.locator("[data-mock-restore-sales]").click();
-        await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
-        await drainFixtureTasks(page);
+        await waitForSettledRows(page);
+        assert.equal((await readRows(page))[1].cells[6], "12→11 上げ");
         assert.equal(
             await readCount(page, "rank-load"),
             1,
@@ -396,64 +575,35 @@ async function verifyRankStatusSurvivesTransientRemount(origin) {
     });
 }
 
-async function verifyDelayedRankStatusUpdatesClosedRoomOverview(origin) {
+async function verifyDelayedRankHistoryFillsTheList(origin) {
     await withFixturePage(origin, "?rank=deferred-once", async (page) => {
         await waitForRoot(page, "ready");
         await waitForCount(page, "rank-load", 1);
         await waitForMarker(page, "mounted-classic-ui");
         const before = await readScopeLoadCounts(page);
-        assert.equal(
-            await page.locator("[data-ra-next-sales-setting-decision-tag]").count(),
-            0,
-            "the rank overview must wait while the shared rank-status read is pending"
+        assert.deepEqual(
+            (await readRows(page)).map((row) => row.cells.slice(5)),
+            [["", "", ""], [PENDING, PENDING, PENDING], [PENDING, PENDING, PENDING]],
+            "only the rank columns of the rooms wait for the rank history"
         );
-        assert.equal(
-            await page.locator(`${toggleSelector}[aria-expanded="true"]`).count(),
-            0,
-            "the delayed-rank regression must keep every room curve closed"
-        );
-
         await resolveFixtureRead(page, "rank-status");
-        await page.waitForFunction(() => (
-            globalThis.document.querySelectorAll(
-                "[data-ra-next-sales-setting-decision-tag]"
-            ).length === 8
-        ));
-        await drainFixtureTasks(page);
-
-        assert.equal(
-            await page.locator(
-                '[data-ra-next-sales-setting-decision-tag][data-location="card"]'
-            ).count(),
-            4,
-            "settling rank status must add decisions to closed room cards"
-        );
-
-        assert.equal(
-            await page.locator(
-                '[data-ra-next-sales-setting-decision-tag][data-state="unavailable"]'
-            ).count(),
-            0,
-            "settling rank status must replace evidence-waiting tags with evaluated intent and action"
-        );
-
+        await waitForSettledRows(page);
+        assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(6)), [
+            ["", ""],
+            ["12→11 上げ", "0 → 0"],
+            ["10→9 上げ", "0 → +1"]
+        ]);
         assert.deepEqual(
             await readScopeLoadCounts(page),
             before,
             "settling rank status must not add booking-curve reads"
         );
         assert.equal(
-            await page.locator("html").getAttribute(
-                "data-mock-sales-setting-read-room-single-profile"
-            ),
+            await readProfile(page, "room-single"),
             "current-only",
-            "settling rank status must keep unopened rooms on the bounded current-only profile"
+            "settling rank status must keep unselected rooms on the bounded current-only profile"
         );
-        assert.equal(
-            await page.locator(`${toggleSelector}[aria-expanded="true"]`).count(),
-            0,
-            "the rank overview must settle without opening a room curve"
-        );
+        assert.equal(await readHeading(page), "ホテル全体", "settling rank status must not select a room");
     });
 }
 
@@ -487,7 +637,7 @@ async function verifyInitialBatchStopsWithoutNativeSurface(origin) {
 async function verifyHiddenAndRouteTransitions(origin) {
     await withFixturePage(origin, "?rank=deferred-once", async (page) => {
         await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
+        await selectRoom(page, "room:single");
         await waitForCount(page, "rank-load", 1);
         await setFixtureVisibility(page, "hidden");
         await waitForMarker(page, "suspended-hidden");
@@ -497,9 +647,9 @@ async function verifyHiddenAndRouteTransitions(origin) {
         await waitForRoot(page, "ready");
         await waitForCount(page, "rank-load", 2);
         assert.equal(
-            await page.locator(toggleSelector).first().getAttribute("aria-expanded"),
-            "true",
-            "hidden suspension must preserve the open room preference while retrying the aborted read"
+            await readHeading(page),
+            "シングル（mock）",
+            "hidden suspension must keep the selected room while retrying the aborted read"
         );
 
         const dataResetBeforeRoute = await readCount(page, "data-reset");
@@ -512,20 +662,15 @@ async function verifyHiddenAndRouteTransitions(origin) {
         assert.equal(await readCount(page, "rank-reset"), rankResetBeforeRoute + 1);
         await page.locator("[data-mock-route-back]").click();
         await waitForRoot(page, "ready");
-        await page.waitForFunction(
-            ({ attribute, minimum }) => Number(
-                globalThis.document.documentElement.getAttribute(attribute) ?? "0"
-            ) >= minimum,
-            { attribute: countAttribute("rank-load"), minimum: rankLoadBeforeRoute + 1 }
-        );
+        await waitForCount(page, "rank-load", rankLoadBeforeRoute + 1);
         assert.equal(await page.locator(rootSelector).count(), 1);
+        assert.equal(await readHeading(page), "ホテル全体", "a new visit must start from the hotel");
     });
 }
 
 async function verifyAbsentSurfaceStayDateReset(origin) {
     await withFixturePage(origin, "?rank=ready", async (page) => {
         await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
         await waitForCount(page, "rank-load", 1);
         await page.locator("[data-mock-detach-sales]").click();
         await waitForMarker(page, "waiting-native-sales-setting");
@@ -533,17 +678,10 @@ async function verifyAbsentSurfaceStayDateReset(origin) {
         const rankResetBeforeStayChange = await readCount(page, "rank-reset");
         await page.locator("[data-mock-stay-next]").click();
         await page.waitForURL(/2026-08-13$/u);
-        await page.waitForFunction(
-            ({ attribute, minimum }) => Number(
-                globalThis.document.documentElement.getAttribute(attribute) ?? "0"
-            ) >= minimum,
-            { attribute: countAttribute("data-reset"), minimum: dataResetBeforeStayChange + 1 }
-        );
+        await waitForCount(page, "data-reset", dataResetBeforeStayChange + 1);
         assert.equal(await readCount(page, "rank-reset"), rankResetBeforeStayChange + 1);
         await page.locator("[data-mock-restore-sales]").click();
-        await waitForRoot(page, "ready");
-        await page.locator(toggleSelector).first().click();
-        await waitForCount(page, "rank-load", 2);
+        await waitForSettledRows(page);
         assert.equal(
             await readCount(page, "rank-load"),
             2,
@@ -553,17 +691,73 @@ async function verifyAbsentSurfaceStayDateReset(origin) {
     });
 }
 
-async function withFixturePage(origin, query, run) {
-    const page = await browser.newPage();
+function withFixturePage(origin, query, run, viewport = { height: 800, width: 1440 }) {
+    const slot = pageCount % pageSlots.length;
+    pageCount += 1;
+    const result = pageSlots[slot].then(() => runFixturePage(origin, query, run, viewport));
+    pageSlots[slot] = result.catch(() => undefined);
+    return result;
+}
+
+async function runFixturePage(origin, query, run, viewport) {
+    const page = await browser.newPage({ viewport });
+    page.setDefaultTimeout(10_000);
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     try {
-        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { waitUntil: "networkidle" });
+        await page.clock.install({ time: FIXED_NOW });
+        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { waitUntil: "load" });
         await run(page);
         assert.deepEqual(pageErrors, [], "fixture page must not emit runtime errors");
     } finally {
         await page.close();
     }
+}
+
+async function selectRoom(page, scopeKey) {
+    const row = page.locator(`[${roomAttribute}="${scopeKey}"]`);
+    const name = await row.locator("button").innerText();
+    await row.click();
+    await waitForHeading(page, name);
+}
+
+async function readHeading(page) {
+    return page.locator(`${overviewSelector} [data-part="heading"]`).innerText();
+}
+
+async function waitForHeading(page, expected) {
+    await page.waitForFunction(({ selector, text }) => (
+        globalThis.document.querySelector(`${selector} [data-part="heading"]`)?.textContent === text
+    ), { selector: overviewSelector, text: expected });
+}
+
+async function readRows(page) {
+    return page.locator(`[${roomAttribute}]`).evaluateAll((rows, pendingText) => rows.map((row) => {
+        const [name, ...cells] = Array.from(row.cells);
+        return {
+            cells: cells.map((cell) => (
+                cell.querySelector('[data-part="placeholder"]') === null ? cell.textContent : pendingText
+            )),
+            name: name.textContent,
+            selected: row.getAttribute("data-selected") === "true"
+        };
+    }), PENDING);
+}
+
+/** Every value is shown or reported as unavailable. */
+async function waitForSettledRows(page) {
+    await waitForRoot(page, "ready");
+    await page.waitForFunction((selector) => (
+        globalThis.document.querySelector(`${selector} [data-part="placeholder"]`) === null
+    ), overviewSelector);
+}
+
+async function waitForScopeLoads(page, name, minimum) {
+    await waitForCount(page, name === "hotel" ? "load-hotel" : `load-room-${name}`, minimum);
+}
+
+async function readProfile(page, name) {
+    return page.locator("html").getAttribute(`data-mock-sales-setting-read-${name}-profile`);
 }
 
 async function waitForRoot(page, state) {
@@ -615,12 +809,15 @@ async function readPerformanceSummary(page) {
     });
 }
 
-async function readElementToneStyle(locator) {
+async function readTone(locator) {
     return locator.evaluate((element) => {
-        const style = globalThis.getComputedStyle(element);
+        let painted = element;
+        while (/^(?:transparent|rgba\(.*, 0\))$/u.test(globalThis.getComputedStyle(painted).backgroundColor)) {
+            painted = painted.parentElement;
+        }
         return {
-            backgroundColor: style.backgroundColor,
-            color: style.color
+            background: globalThis.getComputedStyle(painted).backgroundColor,
+            color: globalThis.getComputedStyle(element).color
         };
     });
 }

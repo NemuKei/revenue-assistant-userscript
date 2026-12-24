@@ -31,12 +31,15 @@ const FACILITY_ID = "yad:fixture";
 const FACILITY_LABEL = "施設A（mock）";
 const STAY_DATE = "20260812";
 const AS_OF_DATE = "20260808";
-const SCOPES: readonly BookingCurveReferenceScope[] = [
-    { key: "hotel", kind: "hotel", label: "ホテル全体", roomGroupId: null },
+const params = new URLSearchParams(window.location.search);
+const ROOM_SCOPES: readonly BookingCurveReferenceScope[] = [
     { key: "room:single", kind: "roomGroup", label: "シングル（mock）", roomGroupId: "single" },
     { key: "room:twin", kind: "roomGroup", label: "ツイン（mock）", roomGroupId: "twin" }
 ];
-const params = new URLSearchParams(window.location.search);
+const SCOPES: readonly BookingCurveReferenceScope[] = [
+    { key: "hotel", kind: "hotel", label: "ホテル全体", roomGroupId: null },
+    ...(params.get("order") === "reversed" ? ROOM_SCOPES.slice().reverse() : ROOM_SCOPES)
+];
 const fixtureMode = params.get("state") ?? "ready";
 const rankMode = params.get("rank") ?? "ready";
 const referenceMode = params.get("reference") ?? "ready";
@@ -78,6 +81,19 @@ const dataSource: BookingCurveReferenceDataSource = {
         }
         if (fixtureMode === "deferred-once" && loadCount === 1) {
             await waitForFixtureSignal("data");
+        }
+        if (fixtureMode === "slow-rooms" && readProfile === "current-only") {
+            await waitForFixtureSignal("rooms");
+        }
+        if (fixtureMode === "cold" && !revalidationResolved) {
+            return buildReadyResult(
+                scope,
+                { status: "missing", reason: "database-missing" },
+                [],
+                readProfile,
+                undefined,
+                1
+            );
         }
         if (fixtureMode === "missing" && scope.kind === "roomGroup") {
             return buildReadyResult(scope, { status: "missing", reason: "database-missing" }, [], readProfile);
@@ -205,7 +221,7 @@ function setFixtureCount(name: string, value: number): void {
     document.documentElement.setAttribute(`data-mock-sales-setting-${name}-count`, String(value));
 }
 
-function waitForFixtureSignal(name: "data" | "rank-status"): Promise<void> {
+function waitForFixtureSignal(name: "data" | "rank-status" | "rooms"): Promise<void> {
     return new Promise((resolve) => {
         document.addEventListener(`mock-resolve-${name}`, () => resolve(), { once: true });
     });

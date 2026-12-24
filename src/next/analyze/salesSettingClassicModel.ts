@@ -1,6 +1,13 @@
-import { getDaysBetweenDateKeys, normalizeDateKey } from "../../curveCore";
+import {
+    getDaysBetweenDateKeys,
+    normalizeDateKey,
+    shiftDate,
+    type CurveSegment
+} from "../../curveCore";
+import { resolveRankRecommendationRankChangeDirection } from "../../rankOrder";
 import {
     buildAdjustmentReviewEventKey,
+    type AdjustmentReviewDirection,
     type AdjustmentReviewIntentAssessment,
     type AdjustmentReviewObservation
 } from "../adjustmentReview/adjustmentReviewModel";
@@ -8,6 +15,7 @@ import type { BookingCurveReferenceScope } from "./bookingCurveReferenceDataSour
 import type {
     BookingCurveReferenceCurrentSummary,
     BookingCurveReferenceMetricSummary,
+    BookingCurveReferenceSeriesPoint,
     BookingCurveReferenceViewModel
 } from "./bookingCurveReferenceModel";
 import {
@@ -17,14 +25,31 @@ import {
 } from "./bookingCurveRankMarkerModel";
 import type { BookingCurveRankStatusLoadResult } from "./bookingCurveRankStatusDataSource";
 
+const CHANGE_DAYS = [1, 7, 30] as const;
+const PACE_DAYS = 7;
+/** Differs from "全体", which means both individual and group bookings. */
+export const SALES_SETTING_HOTEL_LABEL = "ホテル全体";
+
 export interface SalesSettingClassicRankSummary {
     afterRankName: string | null;
     beforeRankName: string | null;
     daysAgo: number | null;
+    direction: AdjustmentReviewDirection;
     intentAssessment: AdjustmentReviewIntentAssessment;
     observation: AdjustmentReviewObservation | null;
-    reflectedAt: string;
-    roomDelta: number | null;
+    /** The first date on which the seven days after the change are complete. */
+    settledDate: string | null;
+}
+
+export interface SalesSettingRoomRow {
+    capacityRooms: number | null;
+    /** Changes since 1, 7 and 30 days ago, in the selected segment. */
+    changes: readonly (number | null)[];
+    label: string;
+    rank: SalesSettingClassicRankSummary | null;
+    scopeKey: string;
+    segmentRooms: number | null;
+    totalRooms: number | null;
 }
 
 export interface SalesSettingClassicCardViewModel {
@@ -43,9 +68,6 @@ export interface SalesSettingClassicOverallViewModel {
 export interface SalesSettingClassicViewModel {
     cards: readonly SalesSettingClassicCardViewModel[];
     overall: SalesSettingClassicOverallViewModel;
-    rankOverviewCards: readonly SalesSettingClassicCardViewModel[];
-    scopes: readonly BookingCurveReferenceScope[];
-    stayDate: string;
 }
 
 export interface SalesSettingClassicRankState {
@@ -58,7 +80,6 @@ export function buildSalesSettingClassicViewModel(options: {
     curves: readonly BookingCurveReferenceViewModel[];
     rankState: SalesSettingClassicRankState;
     scopes: readonly BookingCurveReferenceScope[];
-    stayDate: string;
     todayDate: string;
 }): SalesSettingClassicViewModel {
     const curveByScope = new Map(options.curves.map((curve) => [curve.scope.key, curve]));
@@ -70,12 +91,6 @@ export function buildSalesSettingClassicViewModel(options: {
         const latestEvent = rankHistory.status === "ready"
             ? rankHistory.events.slice().sort((left, right) => right.reflectedAt.localeCompare(left.reflectedAt))[0] ?? null
             : null;
-        const markerValue = latestEvent === null || curve === null
-            ? null
-            : curve.panels
-                .find((panel) => panel.segment === "all")
-                ?.rankMarkers.find((marker) => marker.signature === latestEvent.signature)?.value ?? null;
-        const currentValue = curve?.currentSummary.all.currentValue ?? null;
         const evaluatedEvent = latestEvent === null || curve === null
             ? null
             : curve.adjustmentReviewEvents.find((event) => event.eventKey === buildAdjustmentReviewEventKey({
@@ -94,16 +109,14 @@ export function buildSalesSettingClassicViewModel(options: {
                     afterRankName: latestEvent.afterRankName,
                     beforeRankName: latestEvent.beforeRankName,
                     daysAgo: resolveDaysAgo(options.todayDate, latestEvent.reflectedDate),
-                    intentAssessment: evaluatedEvent?.intentAssessments[7] ?? {
+                    direction: resolveRankRecommendationRankChangeDirection(latestEvent).direction,
+                    intentAssessment: evaluatedEvent?.intentAssessments[PACE_DAYS] ?? {
                         followUpDirection: null,
                         nextAction: "needs-evidence",
                         state: "unavailable"
                     },
-                    observation: evaluatedEvent?.observations[7] ?? null,
-                    reflectedAt: latestEvent.reflectedAt,
-                    roomDelta: currentValue === null || markerValue === null
-                        ? null
-                        : currentValue - markerValue
+                    observation: evaluatedEvent?.observations[PACE_DAYS] ?? null,
+                    settledDate: shiftDate(latestEvent.reflectedDate, PACE_DAYS)
                 },
             scope
         };
@@ -118,11 +131,108 @@ export function buildSalesSettingClassicViewModel(options: {
                 group: hotelCurve?.currentSummary.group ?? createEmptyMetricSummary(),
                 transient: hotelCurve?.currentSummary.transient ?? createEmptyMetricSummary()
             }
-        },
-        rankOverviewCards: cards.filter((card) => card.rankSummary !== null),
-        scopes: options.scopes,
-        stayDate: options.stayDate
+        }
     };
+}
+
+/** One row per room group in the standard card order, led by the whole hotel. */
+export function buildSalesSettingRoomRows(
+    viewModel: SalesSettingClassicViewModel,
+    segment: CurveSegment
+): SalesSettingRoomRow[] {
+    return [
+        buildRoomRow({
+            capacityRooms: viewModel.overall.capacityRooms,
+            label: SALES_SETTING_HOTEL_LABEL,
+            rank: null,
+            scopeKey: "hotel",
+            segment,
+            summary: viewModel.overall.summary
+        }),
+        ...viewModel.cards.map((card) => buildRoomRow({
+            capacityRooms: card.curve?.capacityRooms ?? null,
+            label: card.scope.label,
+            rank: card.rankSummary,
+            scopeKey: card.scope.key,
+            segment,
+            summary: card.curve?.currentSummary ?? null
+        }))
+    ];
+}
+
+function buildRoomRow(options: {
+    capacityRooms: number | null;
+    label: string;
+    rank: SalesSettingClassicRankSummary | null;
+    scopeKey: string;
+    segment: CurveSegment;
+    summary: BookingCurveReferenceCurrentSummary | null;
+}): SalesSettingRoomRow {
+    const metric = options.summary?.[options.segment] ?? createEmptyMetricSummary();
+    const previousValues: Record<typeof CHANGE_DAYS[number], number | null> = {
+        1: metric.previousDayValue,
+        7: metric.previousWeekValue,
+        30: metric.previousMonthValue
+    };
+    return {
+        capacityRooms: options.capacityRooms,
+        changes: CHANGE_DAYS.map((days) => {
+            const previous = previousValues[days];
+            return metric.currentValue === null || previous === null ? null : metric.currentValue - previous;
+        }),
+        label: options.label,
+        rank: options.rank,
+        scopeKey: options.scopeKey,
+        segmentRooms: metric.currentValue,
+        totalRooms: options.summary?.all.currentValue ?? null
+    };
+}
+
+/** How far the rooms on hand are from a reference line, read at today's position on the drawn line. */
+export function resolveSalesSettingReferenceGap(
+    curve: BookingCurveReferenceViewModel,
+    segment: CurveSegment,
+    seriesId: "recent" | "seasonal"
+): number | null {
+    const current = curve.currentSummary[segment].currentValue;
+    const points = curve.panels.find((panel) => panel.segment === segment)?.[seriesId].points;
+    const stayDate = normalizeDateKey(curve.stayDate);
+    const asOfDate = normalizeDateKey(curve.asOfDate);
+    const leadDays = stayDate === null || asOfDate === null
+        ? null
+        : getDaysBetweenDateKeys(stayDate, asOfDate);
+    if (current === null || points === undefined || leadDays === null) {
+        return null;
+    }
+    const reference = readLineValueAtLeadDays(points, leadDays);
+    return reference === null ? null : current - reference;
+}
+
+function readLineValueAtLeadDays(
+    points: readonly BookingCurveReferenceSeriesPoint[],
+    leadDays: number
+): number | null {
+    if (leadDays < 0) {
+        return points.find((point) => point.tick === "ACT")?.value ?? null;
+    }
+    let farther: { tick: number; value: number | null } | null = null;
+    for (const { tick, value } of points) {
+        if (typeof tick !== "number") {
+            continue;
+        }
+        if (tick === leadDays) {
+            return value;
+        }
+        if (tick > leadDays) {
+            farther = { tick, value };
+            continue;
+        }
+        if (farther === null || farther.value === null || value === null) {
+            return null;
+        }
+        return farther.value + (value - farther.value) * ((farther.tick - leadDays) / (farther.tick - tick));
+    }
+    return null;
 }
 
 function resolveRankHistory(

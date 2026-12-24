@@ -18,11 +18,11 @@ TopからAnalyzeへ進む一連のSLO、計測母集団、privacy-safe markerは
 
 公開Next `0.2.0.27`までのbooking curve queueは、`critical-current`、`visible-current`、`selected-reference`、`visible-reference`、`background`の順に開始するが、TopとAnalyzeが同じ`requestCount`、bootstrap 800 / daily 200を共有する。次の契約では、単一coordinatorとpriority queueを維持したままrequest-count budgetだけを分ける。Top backgroundはbootstrap 800 / daily 200のままとし、Analyze foregroundはこのcounterを消費せず、Topが上限へ達しても`budget-reached`で停止しない。
 
-Analyzeの件数上限なしは、現在のstay dateでhotel / 確認済みroom currentを描画し、利用者が開いたroomのrecent / seasonal referenceとrank markerを確定するためにpure plannerが生成した有限のdue taskだけを指す。未選択room reference、画面外日、半年coverage、学習用backgroundをAnalyze枠へ混ぜない。due判定、Classic / Next reuse、source dedupeを通し、同じsourceを再取得しない。Topの自動backgroundは50ms以上 / concurrency 20以下、AnalyzeまたはTopの明示操作で生じるforegroundは35ms以上 / concurrency 20以下とする。401 / 403 / 429即停止、連続3 error停止、同一run retryなし、document hidden / route / facility / as-of変更abortは共有する。401 / 403 / 429の停止はpage reloadまで解除せず、route / hidden / facility / as-of変更やscope操作で再開しない。連続3 error停止は同じcontextでは同一page session中に再開しない。Analyze critical / selected taskがpendingの間は新しいTop backgroundを開始せず、開始済みrequestはpriority elevationだけを理由にabortしない。
+Analyzeの件数上限なしは、現在のstay dateでhotel / 確認済みroom currentを描画し、利用者が選んだroomのrecent / seasonal referenceとrank markerを確定するためにpure plannerが生成した有限のdue taskだけを指す。未選択room reference、画面外日、半年coverage、学習用backgroundをAnalyze枠へ混ぜない。due判定、Classic / Next reuse、source dedupeを通し、同じsourceを再取得しない。Topの自動backgroundは50ms以上 / concurrency 20以下、AnalyzeまたはTopの明示操作で生じるforegroundは35ms以上 / concurrency 20以下とする。401 / 403 / 429即停止、連続3 error停止、同一run retryなし、document hidden / route / facility / as-of変更abortは共有する。401 / 403 / 429の停止はpage reloadまで解除せず、route / hidden / facility / as-of変更やscope操作で再開しない。連続3 error停止は同じcontextでは同一page session中に再開しない。Analyze critical / selected taskがpendingの間は新しいTop backgroundを開始せず、開始済みrequestはpriority elevationだけを理由にabortしない。
 
-販売設定はhotel currentをcriticalとして先に描画し、その後の全確認済みroom currentを逐次awaitせず同時にqueueへ入れる。初期の未展開room cache readはtarget stay dateのcurrent sourceだけへ限定して並列に行い、現在値と1 / 7 / 30日前差分をbatch完了後の1回描画で確定する。未展開roomの直近型 / 季節型reference sourceはlocal cacheからも初期読込せず、利用者がroom cardを開いた場合だけ、そのscopeの保存済みreferenceを読んでqueued currentをcritical、referenceをselectedへ昇格または追加する。local read profileが異なる同一scope loadは、current-only resultでfull resultをdedupeまたは上書きしない。全roomの完了を個別curveのbarrierにせず、reference未読を空、取得済み、decision-readyへ読み替えない。hotel referenceはcurrent後とし、同じtaskはdedupeし、priority elevationだけを理由にactive requestをpreemptしない。route / facility / as-of / visible-range context変更では従来どおりqueued / in-flightをabortする。entry内のacquisition runtime、Top lens、Analyze booking curve / sales settingは別data sourceからfacility / current settings contextを確認するため、同じexact contextのGETが重なる可能性は残る。booking curve、競合価格、90日価格推移も独立schedulerのままで、active tabのforegroundを画面横断で保護するadmission controlはまだない。
+販売設定はhotel currentをcriticalとして先に描画し、その後の全確認済みroom currentを逐次awaitせず同時にqueueへ入れる。初期の未選択room cache readはtarget stay dateのcurrent sourceだけへ限定して並列に行い、現在値と1 / 7 / 30日前差分をbatch完了後の1回描画で確定する。未選択roomの直近型 / 季節型reference sourceはlocal cacheからも初期読込せず、利用者が一覧で部屋を選んだ場合だけ、そのscopeの保存済みreferenceを読んでqueued currentをcritical、referenceをselectedへ昇格または追加する。local read profileが異なる同一scope loadは、current-only resultでfull resultをdedupeまたは上書きしない。全roomの完了を個別curveのbarrierにせず、reference未読を空、取得済み、decision-readyへ読み替えない。hotel referenceはcurrent後とし、同じtaskはdedupeし、priority elevationだけを理由にactive requestをpreemptしない。route / facility / as-of / visible-range context変更では従来どおりqueued / in-flightをabortする。entry内のacquisition runtime、Top lens、Analyze booking curve / sales settingは別data sourceからfacility / current settings contextを確認するため、同じexact contextのGETが重なる可能性は残る。booking curve、競合価格、90日価格推移も独立schedulerのままで、active tabのforegroundを画面横断で保護するadmission controlはまだない。
 
-currentがdueでも同じfacility / stay date / scopeの有効な保存済みsourceがある場合は、network完了をcache readのbarrierにせずlast-known curve / summaryを先に描画し、画面内に`最新データを更新中（保存済みデータを表示）`を示す。fresh source保存時は更新されたscope keyだけをpage memoryの通知へ渡し、250ms程度で重複をまとめ、そのscopeだけを再読込して全chart描画を1回行う。未展開roomのdirty refreshはcurrent-onlyを維持し、hotel、開いているroom、一度full化済みのroomだけfullで再読込する。current dueが0、reference dueが1件以上、read profileがfullで、dirty集合が同条件のscopeだけなら、連続する保存通知ごとに250ms timerをresetし、batch静止後のtrailing refreshでfresh referenceを1回反映する。保存済みreferenceは初回full loadで先に描画し、current-only、current due中、fallback通知、異なるprofileが混在するdirty集合はtrailing待ちへ巻き込まない。scopeを特定できないfallback通知だけはactive scope全体を同じprofile規則で再読込する。dueが0になった時点で更新中表示を外す。保存済みsourceがないcold scopeは0で埋めず`比較準備中`を維持し、取得完了したscopeから順に表示する。stale-revalidating paintをdecision-readyの`overallSettled` / `allRoomSummarySettled` / `selectedRoomCurrentSettled`へ数えず、これらはcurrent due 0かつ既存のexact current条件を満たした時だけreadyとする。この順序変更でcandidate task、request数、endpoint、保存schema / retentionを増やさない。
+currentがdueでも同じfacility / stay date / scopeの有効な保存済みsourceがある場合は、network完了をcache readのbarrierにせずlast-known curve / summaryを先に描画する。更新中であることは文で示さない。fresh source保存時は更新されたscope keyだけをpage memoryの通知へ渡し、250ms程度で重複をまとめ、そのscopeだけを再読込して全chart描画を1回行う。未選択roomのdirty refreshはcurrent-onlyを維持し、hotel、選択中のroom、一度full化済みのroomだけfullで再読込する。current dueが0、reference dueが1件以上、read profileがfullで、dirty集合が同条件のscopeだけなら、連続する保存通知ごとに250ms timerをresetし、batch静止後のtrailing refreshでfresh referenceを1回反映する。保存済みreferenceは初回full loadで先に描画し、current-only、current due中、fallback通知、異なるprofileが混在するdirty集合はtrailing待ちへ巻き込まない。scopeを特定できないfallback通知だけはactive scope全体を同じprofile規則で再読込する。保存済みsourceがないcold scopeは0で埋めず、確保済みの行に淡い棒を出し、取得完了したscopeから順に値へ替える。stale-revalidating paintをdecision-readyの`overallSettled` / `allRoomSummarySettled` / `selectedRoomCurrentSettled`へ数えず、これらはcurrent due 0かつ既存のexact current条件を満たした時だけreadyとする。この順序変更でcandidate task、request数、endpoint、保存schema / retentionを増やさない。
 
 booking curveの`開始間隔 / concurrency`は、同じdue task集合をどの時間密度で開始するかを制御する。`取得対象 / due判定 / session上限 / 表示外scope`は計画task数とsession最大件数を制御する別契約である。開始間隔だけを短くしてbootstrap 800 / daily 200、interactive reserve 32、due task集合を維持する試験は、計画taskやsession cap、半年coverageを増やす変更と同一視しない。ただしroute / hidden abortまたは429 responseが返るまでの短い時間窓では、実際に開始済みとなる件数とin-flightがcontrolより増え得る。profileごとにplanned / started / aborted、開始間隔、最大同時数、HTTP status、stop reason、interactive latencyを測り、段階的に切り替える。
 
@@ -86,22 +86,23 @@ Analyzeの完了点は、route全体の「全部取得」1点へまとめない�
 
 ### Sales Setting Tab
 
-- 室タイプ別の販売室数に対して `1日前差分 / 7日前差分 / 30日前差分` を表示する
-- 室タイプ別の `全体 / 個人 / 団体` に対して `室数 / 1日前差分 / 7日前差分 / 30日前差分` を表形式で表示する
-- 最上段に `全体 販売室数: current / max` を表示し、その下へ `区分 / 室数 / 1日前 / 7日前 / 30日前` の表形式で全体・個人・団体のサマリーを表示する
-- 全体サマリーの下に、室タイプカードと同じ順序で、室タイプ別の `部屋タイプ / 最終変更 / ランク / 増減` を表形式で俯瞰できる rank overview を表示する
-- 各室タイプカードの `最終変更履歴` の下に、`ランク：A→B` を 1 行で表示する
-- 各室タイプカードの booking curve には、同 stay_date の rank 変更履歴を小さな丸 marker として重ねて表示できるようにする
-- 全体販売室数サマリーは、販売設定タブ上に描画済みの室タイプ別表示を合算して生成する
-- 販売設定タブの販売室数差分は、Phase 1 では `/api/v4/booking_curve` の室タイプ別 `all.this_year_room_sum` を正として維持する
+Nextの販売設定タブは、2026-12-24の利用者判断（`RAU-UX-171`）により、Classicの配置を基準にせず次の形にする。目的は、どの部屋タイプのランクを変えるかを、標準の操作部を動かさずに1つの一覧で選べるようにすることである。
 
-#### Next Classic UI baseline correction (`RAU-UX-160`)
-
-- Nextでも標準の`販売設定`タブとnative部屋cardを隠す、移動する、置換する処理は持たない。RAU追加表示は、native card群の直前と各card内の非干渉領域へ追加し、tab切替、React再描画、route変更では重複せず再同期 / cleanupする。
-- 初期の読む順序はClassicを正とし、native card群の前へ`ランク変更履歴`overview、その次へ`全体`summaryを置く。全体summaryは`販売室数`と`区分 / 室数 / 1日前 / 7日前 / 30日前`を表示し、その直下の`ブッキングカーブ（全体）`は開いた状態にする。
-- 各native部屋cardには、標準heading / detailを残したまま、`全体 / 個人 / 団体`の`室数 / 1日前 / 7日前 / 30日前`summaryをdetail wrapperの直前へ置く。変更前後rankを標準の最終変更表示の近くへ追加し、`ブッキングカーブ（部屋タイプ）`はcardごとに独立した初期折りたたみとする。
-- 全体 / 部屋別booking curveはClassicと同じ`全体`と`個人 / 団体`の2 panel、reference toggle、共通凡例、room scopeだけのrank markerを維持する。全体blockは常時展開、部屋別blockは必要なcardだけ開く操作を既定とする。
-- summaryとcurveの入力はNextの保存済みsource、Classic read-through seed、必要な不足tailだけに限定する。`販売設定`表示を理由に過去sourceを毎回全件取得せず、欠損scope / tickを0や`類似日なし`へ読み替えず`比較準備中`とする。API、IndexedDB、session上限、重複防止、停止条件、`0日前` / `ACT`分離は既存Next契約を変えない。
+- 標準の部屋card群の直前に、`部屋タイプの一覧`と`選択中の1件のbooking curve`を1組だけ置く。標準の部屋cardの中には何も追加しない。標準cardとタブを隠す、移動する、置換する処理は持たない。
+- 一覧は1行1部屋タイプとし、先頭を`ホテル全体`、以降を標準cardと同じ順序にする。列は`部屋タイプ`、`販売室数`（団体込みの室数 / 定員）、`選択中の区分の室数`、`1日` / `7日` / `30日`（それぞれの日数前からの増減）、`前回調整`、`ランク`、`前後7日の予約`とする。
+- 区分は`全体 / 個人 / 団体`から1つを選び、既定を`個人`とする。区分の室数、増減、booking curveを同時に切り替える。`全体`では区分の室数が`販売室数`と同じになるため、その列を空にする。区分と参考線の表示有無は、同じpage内で宿泊日を移っても維持する。
+- `前回調整`は最新のrank変更からの経過日数で、当日は`今日`とする。`ランク`は`12→11 上げ`のように変更前後と向きを並べ、向きが解決できない場合は向きを出さない。変更履歴がない部屋は3列とも空欄にする。
+- `前後7日の予約`は、調整の前の7日間と後の7日間に増えた個人予約の室数を`+3 → +5`の形で出す。値と判定は`spec_003`のpure modelを使う。判定名、次の行動、iconは表示しない。色を付けるのは判定が`意図と逆方向`の行、つまり上げたのに増えた場合と下げたのに減った場合だけとする。比較できない場合は`−`とし、理由をTooltipと読み上げ名へ置く。
+- 行全体をクリックして部屋を選ぶ。部屋名はbuttonとしてkeyboardでも選べ、クリックできることをhover前から色で示す。既定の選択は`ホテル全体`とし、宿泊日を移ると`ホテル全体`へ戻す。選択で行の高さ、列幅、文字の太さを変えない。
+- booking curveは選択中の区分の1 graphだけを出す。見出しの横に、現在の室数と、同じ時点の直近型・季節型との差（`直近型より +4.2`）を出し、この表示を凡例と表示切替に兼用する。差は参考線の取得が終わるまで出さない。参考線の作り方はTooltipへ置く。
+- `設定へ移動`は、選択中の部屋の標準cardまでscrollするだけとし、標準の操作、focus、入力値を変えない。
+- `表で見る`は同じ枠の中でgraphと表を切り替える。表は調整の履歴と全LTの値を持ち、枠の中でscrollする。切替とデータ更新で枠の高さを変えない。
+- 取得前から行数とgraphの高さを確保し、名前以外は1種類の淡い棒で埋める。取得完了、保存済みsourceの再取得、部屋と区分の切替のいずれでも、標準の部屋cardの位置を動かさない。
+- 取得中や更新中を文で知らせない。15秒待っても揃わない場合、または調整履歴の取得に失敗した場合だけ、一覧の上の確保済みの場所へ1文で知らせ、欠損を`−`にする。欠損を0へ読み替えない。
+- 表示幅は標準card群の親要素の幅で決める。976px以上は一覧（幅の45%、612〜700px）とgraphを左右に並べ、それ未満は縦に積む。左に標準calendarがあるため、画面幅1440pxでの実効幅は約1,000pxである。
+- 文字色、罫線、角の丸み、部品の高さは標準画面の実測値（文字`#555555`、罫線`#CCCCCC`、青`#2D7DC3`、角4px、高さ32px）に合わせる。
+- 全体の販売室数は室タイプ別の値を合算して生成し、1部屋でも欠ける間は合計を出さない。個人と団体はhotel scopeの直接値を使う。
+- 入力はNextの保存済みsource、Classic read-through seed、必要な不足tailだけに限定する。選択していない部屋のreferenceは取得しない。API、IndexedDB、session上限、重複防止、停止条件、`0日前` / `ACT`分離は変えない。
 
 #### Next chart visual / interaction parity (`RAU-UX-165`)
 
@@ -279,7 +280,7 @@ BCL-tuned first wave の定義:
 - Top backgroundのcurrentは、日付ごとにhotel / roomを揃える順ではなく、可視stay dateのhotel currentを全日分先に開始し、その後にroom group currentへ進む。この順序は未保存か、保存済みで本日分だけ不足しているかより優先し、未保存のroom sourceが多くてもhotel currentがsession上限から漏れないようにする。青い団体cueはhotel sourceだけで描画できるため、room currentを待たせない。referenceは従来どおり全currentの後ろとする。
 - 標準calendarの月送りで可視stay date fingerprintが変わった場合は、最新の可視範囲のhotel currentだけを`visible-current`のfinite foregroundへ入れる。1 contextの候補は有効な可視stay dateごとに最大1件で、Top bootstrap 800 / daily 200 counterを消費しない。room group current、recent / seasonal reference、画面外stay dateは追加せず、保存済みsourceを先に読み、due / Classic seed / Next store / pending dedupe後の不足分だけを取得する。
 - 標準の料金ランク一括反映dialogで選んだ部屋グループ / 月のcurrent source、または選択中Analyze stay dateのcurrent sourceを`critical-current`として最優先にする。表示中stay dateの残りの確認済みroom group currentは`visible-current`とし、当日`as_of_date`と一致するrecordを優先する。
-- Analyzeのホテル全体referenceは`visible-reference`として全currentの後ろ、backgroundの前へ置く。room group referenceはそのcardを開いたときだけ`selected-reference`として不足分を追加し、未選択room分を初期queueへ入れない。直近型はcoreが必要とする同曜日source、季節型は前年同月と2年前同月のtarget weekdayだけを対象とし、全部屋タイプ分を初回bootstrapで一括取得しない。
+- Analyzeのホテル全体referenceは`visible-reference`として全currentの後ろ、backgroundの前へ置く。room group referenceは利用者がその部屋を選んだときだけ`selected-reference`として不足分を追加し、未選択room分を初期queueへ入れない。直近型はcoreが必要とする同曜日source、季節型は前年同月と2年前同月のtarget weekdayだけを対象とし、全部屋タイプ分を初回bootstrapで一括取得しない。
 - 独立した`-14日 / -7日 / +7日 / +14日`同曜日補助線、表示中scope以外の季節型reference、表示範囲外の週 / 月 / 隣接日prefetchは対象外とする。直近型coreがtarget weekdayと同じsourceを選ぶ既存算出意味は維持するが、別の同曜日線や別queueは作らない。
 - current lineは選択日のcurrent sourceが保存できた時点で先に描画し、直近型referenceはsource coverageの増加に合わせて段階更新する。reference完了をcurrent描画のbarrierにしない。
 

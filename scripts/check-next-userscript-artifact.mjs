@@ -66,6 +66,7 @@ const expectedSources = [
     "src/next/bulkRankCalendar/bulkRankCalendarRuntime.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarTooltip.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarView.ts",
+    "src/next/charts/chartSquareMarker.ts",
     "src/next/entry.ts",
     "src/next/facilityContext.ts",
     "src/next/live/liveCalendarDomAdapter.ts",
@@ -91,6 +92,8 @@ const expectedSources = [
     "src/next/runtimeDomMutation.ts",
     "src/next/runtimeLease.ts",
     "src/next/runtimeMarker.ts",
+    "src/next/ui/designTokens.ts",
+    "src/next/ui/textTooltip.ts",
     "src/rankOrder.ts"
 ].sort();
 assert.equal(Array.isArray(sourceMap.sources), true, "Next source map must include sources");

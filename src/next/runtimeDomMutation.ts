@@ -1,7 +1,6 @@
 const NEXT_RUNTIME_OWNED_SELECTOR = [
     "[data-ra-fetch-performance-summary]",
     "[data-ra-next-sales-setting-classic-root]",
-    "[data-ra-next-sales-setting-classic-supplement]",
     "[data-ra-next-booking-curve-reference-root]",
     "[data-ra-next-competitor-history-root]",
     "[data-ra-next-price-trend-comparison-root]",

@@ -1,3 +1,4 @@
+import type { CurveSegment } from "../../curveCore";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
 import {
@@ -13,7 +14,6 @@ import {
 } from "./bookingCurveReferenceDataSource";
 import {
     buildBookingCurveReferenceViewModel,
-    type BookingCurveReferenceSecondarySegment,
     type BookingCurveReferenceVisibility,
     type BookingCurveReferenceViewModel
 } from "./bookingCurveReferenceModel";
@@ -28,23 +28,25 @@ import {
     type BookingCurveRankStatusLoadResult
 } from "./bookingCurveRankStatusDataSource";
 import { parseBookingCurveReferenceAnalyzeStayDate } from "./bookingCurveReferenceRuntime";
-import {
-    BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE,
-    BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE
-} from "./bookingCurveReferenceView";
+import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveReferenceView";
 import {
     buildSalesSettingClassicViewModel,
-    type SalesSettingClassicRankState
+    buildSalesSettingRoomRows,
+    SALES_SETTING_HOTEL_LABEL,
+    type SalesSettingClassicRankState,
+    type SalesSettingRoomRow
 } from "./salesSettingClassicModel";
 import {
-    SALES_SETTING_CLASSIC_CURVE_TOGGLE_ATTRIBUTE,
     SALES_SETTING_CLASSIC_ROOT_ATTRIBUTE,
-    SALES_SETTING_CLASSIC_SCOPE_ATTRIBUTE,
-    SALES_SETTING_CLASSIC_SUPPLEMENT_ATTRIBUTE,
+    SALES_SETTING_JUMP_ATTRIBUTE,
+    SALES_SETTING_ROOM_ATTRIBUTE,
+    SALES_SETTING_SEGMENT_ATTRIBUTE,
+    SALES_SETTING_VALUES_ATTRIBUTE,
     createSalesSettingClassicRoot,
     ensureSalesSettingClassicStyles,
     removeSalesSettingClassicArtifacts,
     renderSalesSettingClassic,
+    resolveSalesSettingLayout,
     type SalesSettingClassicNativeCard
 } from "./salesSettingClassicView";
 import {
@@ -56,8 +58,13 @@ import {
 const NEXT_SALES_SETTING_STATE_ATTRIBUTE = "data-ra-next-sales-setting-classic-state";
 const SALES_SETTING_HEADING_SELECTOR = '[data-testid="suggestions-heading"]';
 const SALES_SETTING_ROOM_LABEL_SELECTOR = '[data-testid="suggestions-room-type-name"]';
-const SALES_SETTING_LATEST_REFLECTION_SELECTOR = '[data-testid="suggestions-latest-reflection-at"]';
 const SALES_SETTING_DETAIL_SELECTOR = '[data-testid="suggestions-detail-wrapper"]';
+
+const HOTEL_SCOPE_KEY = "hotel";
+/** Longer than a normal load, so a value still missing after this is shown as unavailable. */
+const WAIT_LIMIT_MS = 15_000;
+const ROOMS_NOTICE = "取得できない室数があります。時間をおいて再読み込みしてください。";
+const RANK_NOTICE = "調整履歴を取得できません。時間をおいて再読み込みしてください。";
 
 type SalesSettingClassicRuntimeState = "idle" | "loading" | "ready";
 
@@ -115,7 +122,14 @@ export function startSalesSettingClassicRuntime(
     let scheduledDataRefreshTimer: number | null = null;
     let dataRefreshPending = false;
     const dirtyScopeKeys = new Set<string>();
-    let narrow = windowHost.innerWidth <= 680;
+    let selectedScopeKey = HOTEL_SCOPE_KEY;
+    let segment: CurveSegment = "transient";
+    let visibility: BookingCurveReferenceVisibility = { recent: true, seasonal: true };
+    let showsValues = false;
+    let renderedLayout: ReturnType<typeof resolveSalesSettingLayout> | null = null;
+    const roomsWait = createWait();
+    const rankWait = createWait();
+    const referenceWait = createWait();
     let stopped = false;
     let performanceContextSequence = 0;
     let performanceGeneration: number | null = null;
@@ -124,11 +138,10 @@ export function startSalesSettingClassicRuntime(
     let performanceWarmth: "revalidate" | "unknown" | "warm" = "unknown";
     const performanceSourceByScope = new Map<string, NextPerformanceSource>();
     let selectedScopeReadyAtOpen = false;
-    const openScopes = new Set<string>();
     const hydratingScopeTokens = new Map<string, symbol>();
-    const secondarySegments = new Map<string, BookingCurveReferenceSecondarySegment>();
-    const visibilities = new Map<string, BookingCurveReferenceVisibility>();
     const abortController = new AbortController();
+    // The callback only asks for the next frame, because redrawing can change the height of the observed element.
+    const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
     const observer = new MutationObserver((records) => {
         if (shouldReconcileForDomMutations(records)) {
             scheduleReconcile();
@@ -145,7 +158,6 @@ export function startSalesSettingClassicRuntime(
     windowHost.addEventListener("load", scheduleReconcile, { signal: abortController.signal });
     windowHost.addEventListener("pageshow", scheduleReconcile, { signal: abortController.signal });
     windowHost.addEventListener("popstate", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("resize", handleResize, { signal: abortController.signal });
     documentHost.addEventListener("visibilitychange", scheduleReconcile, { signal: abortController.signal });
     observer.observe(documentHost.body, {
         attributeFilter: ["aria-hidden", "aria-selected", "class", "data-testid", "hidden", "inert", "style"],
@@ -187,9 +199,7 @@ export function startSalesSettingClassicRuntime(
             resetContext(stayDate, asOfDate);
         }
         if (contextBlocked) {
-            removeSalesSettingClassicArtifacts(documentHost);
-            root = null;
-            surface = null;
+            removeMountedArtifacts();
             setRuntimeMarker("suspended-facility-context-mismatch");
             return;
         }
@@ -217,19 +227,6 @@ export function startSalesSettingClassicRuntime(
         }
         if (state === "idle") {
             startLoadAll(stayDate, asOfDate, true);
-            return;
-        }
-        if (root !== null && state === "ready") {
-            const mappedCards = mapNativeCards(nextSurface.nativeCards, activeScopes);
-            const expectedSupplements = mappedCards.length;
-            const presentSupplements = mappedCards.filter((card) => (
-                Array.from(card.cardElement.children).some((child) => (
-                    child instanceof HTMLElement && child.hasAttribute(SALES_SETTING_CLASSIC_SUPPLEMENT_ATTRIBUTE)
-                ))
-            )).length;
-            if (presentSupplements !== expectedSupplements) {
-                renderCurrentState();
-            }
         }
     }
 
@@ -251,14 +248,14 @@ export function startSalesSettingClassicRuntime(
         initialScopeBatchLoading = false;
         contextBlocked = false;
         state = "idle";
-        openScopes.clear();
+        selectedScopeKey = HOTEL_SCOPE_KEY;
+        showsValues = false;
         hydratingScopeTokens.clear();
-        secondarySegments.clear();
-        visibilities.clear();
         discardPendingDataRefresh();
         performanceSourceByScope.clear();
         clearPerformanceContext();
         removeMountedArtifacts();
+        startWaits();
     }
 
     function startLoadAll(stayDate: string, asOfDate: string, showLoading: boolean): void {
@@ -268,6 +265,7 @@ export function startSalesSettingClassicRuntime(
         dataRefreshPending = false;
         scopeBatchLoading = true;
         initialScopeBatchLoading = showLoading;
+        startWaits();
         if (showLoading) {
             state = "loading";
             renderCurrentState();
@@ -302,8 +300,7 @@ export function startSalesSettingClassicRuntime(
         }
         activeScopes = hotelResult.scopes;
         updateAnalyzePerformanceCohort(hotelResult);
-        activeData.set(hotelResult.scope.key, hotelResult);
-        ensurePreference(hotelResult.scope.key);
+        storeScopeData(hotelResult);
         state = "ready";
         rebuildCurves();
         renderCurrentState();
@@ -313,16 +310,15 @@ export function startSalesSettingClassicRuntime(
         await Promise.all(roomScopes.map(async (scope) => {
             const result = await dataSource.load(stayDate, asOfDate, scope.key, {
                 currentPriority: "visible-current",
-                readProfile: openScopes.has(scope.key) ? "full" : "current-only",
-                referencePriority: openScopes.has(scope.key) ? "selected-reference" : null,
+                readProfile: scope.key === selectedScopeKey ? "full" : "current-only",
+                referencePriority: scope.key === selectedScopeKey ? "selected-reference" : null,
                 waitForCurrent: false
             });
             if (!isCurrentLoad(generation, stayDate, asOfDate)) {
                 return;
             }
             if (result.status === "ready") {
-                activeData.set(scope.key, result);
-                ensurePreference(scope.key);
+                storeScopeData(result);
                 updateAnalyzePerformanceCohort(result);
                 return;
             }
@@ -347,20 +343,18 @@ export function startSalesSettingClassicRuntime(
         }
     }
 
+    /** A short read that ends after the full read of a selected room must not drop its references. */
+    function storeScopeData(result: Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }>): void {
+        if (result.readProfile === "full" || activeData.get(result.scope.key)?.readProfile !== "full") {
+            activeData.set(result.scope.key, result);
+        }
+    }
+
     function isCurrentLoad(generation: number, stayDate: string, asOfDate: string): boolean {
         return !stopped
             && generation === loadGeneration
             && activeStayDate === stayDate
             && activeAsOfDate === asOfDate;
-    }
-
-    function ensurePreference(scopeKey: string): void {
-        if (!secondarySegments.has(scopeKey)) {
-            secondarySegments.set(scopeKey, "transient");
-        }
-        if (!visibilities.has(scopeKey)) {
-            visibilities.set(scopeKey, { recent: true, seasonal: true });
-        }
     }
 
     function rebuildCurves(scopeKeys?: ReadonlySet<string>): void {
@@ -386,9 +380,8 @@ export function startSalesSettingClassicRuntime(
                 rankHistory,
                 scope: data.scope,
                 scopes: data.scopes,
-                secondarySegment: secondarySegments.get(scopeKey) ?? "transient",
-                stayDate: data.stayDate,
-                visibility: visibilities.get(scopeKey) ?? { recent: true, seasonal: true }
+                secondarySegment: segment === "group" ? "group" : "transient",
+                stayDate: data.stayDate
             });
             if (result.status === "ready") {
                 curves.set(scopeKey, result.viewModel);
@@ -397,6 +390,14 @@ export function startSalesSettingClassicRuntime(
             }
         }
         activeCurves = curves;
+    }
+
+    /** Other rooms keep the segment they were built with until they are selected. */
+    function ensureSelectedCurveSegment(): void {
+        const curve = activeCurves.get(selectedScopeKey);
+        if (curve !== undefined && segment !== "all" && curve.secondarySegment !== segment) {
+            rebuildCurves(new Set([selectedScopeKey]));
+        }
     }
 
     function resolveRankHistory(scope: BookingCurveReferenceScope): BookingCurveRankHistoryViewState {
@@ -419,8 +420,8 @@ export function startSalesSettingClassicRuntime(
         const generation = ++rankGeneration;
         rankFacilityId = facilityId;
         rankLoading = true;
+        rankWait.start();
         if (!scopeBatchLoading) {
-            rebuildOpenRoomCurves();
             renderCurrentState();
         }
         void rankStatusDataSource.load(facilityId, stayDate).then((result) => {
@@ -443,8 +444,6 @@ export function startSalesSettingClassicRuntime(
             if (!scopeBatchLoading) {
                 if (activeRankSnapshot !== null) {
                     rebuildAllRoomCurves();
-                } else {
-                    rebuildOpenRoomCurves();
                 }
                 renderCurrentState();
             }
@@ -454,15 +453,6 @@ export function startSalesSettingClassicRuntime(
     function rebuildAllRoomCurves(): void {
         const scopeKeys = new Set(activeScopes
             .filter((scope) => scope.kind === "roomGroup")
-            .map((scope) => scope.key));
-        if (scopeKeys.size > 0) {
-            rebuildCurves(scopeKeys);
-        }
-    }
-
-    function rebuildOpenRoomCurves(): void {
-        const scopeKeys = new Set(activeScopes
-            .filter((scope) => scope.kind === "roomGroup" && openScopes.has(scope.key))
             .map((scope) => scope.key));
         if (scopeKeys.size > 0) {
             rebuildCurves(scopeKeys);
@@ -495,6 +485,8 @@ export function startSalesSettingClassicRuntime(
                 : createSalesSettingClassicRoot(documentHost);
             nextSurface.mountTarget.insertBefore(root, nextSurface.insertionAnchor);
             ensureSalesSettingClassicStyles(documentHost);
+            resizeObserver.disconnect();
+            resizeObserver.observe(nextSurface.mountTarget);
             renderCurrentState();
             return;
         }
@@ -504,45 +496,155 @@ export function startSalesSettingClassicRuntime(
         ensureSalesSettingClassicStyles(documentHost);
     }
 
-    function renderCurrentState(changedScopeKeys?: ReadonlySet<string>): void {
-        measureAnalyzePhase("curveRender", () => renderCurrentStateNow(changedScopeKeys));
+    function renderCurrentState(): void {
+        measureAnalyzePhase("curveRender", renderCurrentStateNow);
         flushAnalyzePerformance();
     }
 
-    function renderCurrentStateNow(changedScopeKeys?: ReadonlySet<string>): void {
+    function renderCurrentStateNow(): void {
         if (root === null || !root.isConnected || surface === null) {
             return;
         }
-        const nativeCards = mapNativeCards(surface.nativeCards, activeScopes);
-        if (state !== "ready" || activeStayDate === null) {
-            renderSalesSettingClassic(
-                root,
-                { status: "loading", stayDate: activeStayDate ?? "" },
-                nativeCards.length > 0 ? nativeCards : surface.nativeCards.map((card, index) => ({
-                    ...card,
-                    scopeKey: `pending:${index}`
-                })),
-                { narrow, openScopes, revalidatingScopes: new Set() }
-            );
+        const model = state === "ready"
+            ? buildSalesSettingClassicViewModel({
+                curves: Array.from(activeCurves.values()),
+                rankState: rankState(),
+                scopes: sortScopesByCard(activeScopes, surface.nativeCards),
+                todayDate: getJstTodayDate()
+            })
+            : null;
+        const rows = model === null || model.cards.length === 0
+            ? createPlaceholderRows(surface)
+            : buildSalesSettingRoomRows(model, segment);
+        const pendingScopes = resolvePendingScopes(rows);
+        const rankPending = !rankWait.expired
+            && activeRankSnapshot === null
+            && rankLoadError === null
+            && (state !== "ready" || activeScopes.length > 0);
+        renderedLayout = resolveSalesSettingLayout(surface.mountTarget.clientWidth);
+        renderSalesSettingClassic(root, {
+            canJump: findNativeCard(selectedScopeKey) !== null,
+            canSelect: activeScopes.length > 0,
+            curve: activeCurves.get(selectedScopeKey) ?? null,
+            layout: renderedLayout,
+            notice: resolveNotice(rows, pendingScopes),
+            pendingScopes,
+            rankPending,
+            rankUnavailable: activeRankSnapshot === null && !rankPending,
+            referencePending: isSelectedReferencePending(),
+            rows,
+            segment,
+            selectedScopeKey,
+            showsValues,
+            status: model === null ? "loading" : "ready",
+            visibility
+        });
+        if (model === null) {
             markAnalyzeShell();
-            return;
+        } else {
+            recordAnalyzeMilestones(model);
         }
-        const model = buildSalesSettingClassicViewModel({
-            curves: Array.from(activeCurves.values()),
-            rankState: rankState(),
-            scopes: activeScopes,
-            stayDate: activeStayDate,
-            todayDate: getJstTodayDate()
+    }
+
+    /** Reserves the final number of rows from the standard cards before any scope is known. */
+    function createPlaceholderRows(currentSurface: SalesSettingClassicSurface): SalesSettingRoomRow[] {
+        return [
+            { label: SALES_SETTING_HOTEL_LABEL, scopeKey: HOTEL_SCOPE_KEY },
+            ...currentSurface.nativeCards.map((card, index) => ({
+                label: card.roomLabel,
+                scopeKey: `pending:${index}`
+            }))
+        ].map((row) => ({
+            ...row,
+            capacityRooms: null,
+            changes: [null, null, null],
+            rank: null,
+            segmentRooms: null,
+            totalRooms: null
+        }));
+    }
+
+    function resolvePendingScopes(rows: readonly SalesSettingRoomRow[]): Set<string> {
+        if (roomsWait.expired) {
+            return new Set();
+        }
+        const pending = new Set(rows
+            .map((row) => row.scopeKey)
+            .filter((scopeKey) => state !== "ready" || isCurrentPending(scopeKey)));
+        if (pending.size > 0) {
+            // The hotel total is the sum of every room.
+            pending.add(HOTEL_SCOPE_KEY);
+        }
+        return pending;
+    }
+
+    function isCurrentPending(scopeKey: string): boolean {
+        const data = activeData.get(scopeKey);
+        return data === undefined ? scopeBatchLoading : isCurrentRevalidating(data);
+    }
+
+    function isSelectedReferencePending(): boolean {
+        if (referenceWait.expired || (state === "ready" && activeScopes.length === 0)) {
+            return false;
+        }
+        const data = activeData.get(selectedScopeKey);
+        if (data === undefined || data.readProfile !== "full" || hydratingScopeTokens.has(selectedScopeKey)) {
+            return true;
+        }
+        const diagnostics = data.acquisitionDiagnostics;
+        return diagnostics?.referenceDeferred === true
+            // Not requested yet, so the number of outstanding reads is unknown and only the lines can tell.
+            ? !hasReferenceLines(activeCurves.get(selectedScopeKey) ?? null)
+            : (diagnostics?.reference.dueTaskCount ?? 0) > 0;
+    }
+
+    function resolveNotice(
+        rows: readonly SalesSettingRoomRow[],
+        pendingScopes: ReadonlySet<string>
+    ): string | null {
+        // A stored source without a value is a fact about the room, and reloading would not change it.
+        const hasUnreadRoom = rows.some(({ scopeKey }) => {
+            const data = activeData.get(scopeKey);
+            return !pendingScopes.has(scopeKey)
+                && (data === undefined || data.readStatus.status !== "ready" || isCurrentRevalidating(data));
         });
-        renderSalesSettingClassic(root, { status: "ready", viewModel: model }, nativeCards, {
-            changedScopeKeys,
-            narrow,
-            openScopes,
-            revalidatingScopes: new Set(Array.from(activeData)
-                .filter(([, data]) => isCurrentRevalidating(data))
-                .map(([scopeKey]) => scopeKey))
-        });
-        recordAnalyzeMilestones(model);
+        if (hasUnreadRoom) {
+            return ROOMS_NOTICE;
+        }
+        return rankLoadError === null ? null : RANK_NOTICE;
+    }
+
+    function startWaits(): void {
+        roomsWait.start();
+        rankWait.start();
+        referenceWait.start();
+    }
+
+    /** The timer may end while nothing is mounted. The next mount then shows the same result. */
+    function createWait(): { clear(): void; readonly expired: boolean; start(): void } {
+        let expired = false;
+        let timer: number | null = null;
+        const clear = (): void => {
+            if (timer !== null) {
+                windowHost.clearTimeout(timer);
+                timer = null;
+            }
+        };
+        return {
+            clear,
+            get expired() {
+                return expired;
+            },
+            start() {
+                clear();
+                expired = false;
+                timer = windowHost.setTimeout(() => {
+                    timer = null;
+                    expired = true;
+                    renderCurrentState();
+                }, WAIT_LIMIT_MS);
+            }
+        };
     }
 
     function beginAnalyzePerformance(
@@ -724,8 +826,8 @@ export function startSalesSettingClassicRuntime(
             && selectedCard.curve.panels
                 .filter((panel) => panel.segment === "all")
                 .every((panel) => (
-                    (!selectedCard.curve?.visibility.recent || isReferenceSeriesReady(panel.recent))
-                    && (!selectedCard.curve?.visibility.seasonal || isReferenceSeriesReady(panel.seasonal))
+                    (!visibility.recent || isReferenceSeriesReady(panel.recent))
+                    && (!visibility.seasonal || isReferenceSeriesReady(panel.seasonal))
                 ));
         const rankSettled = selectedCard.rankHistory.status === "ready"
             || selectedCard.rankHistory.status === "empty";
@@ -788,81 +890,64 @@ export function startSalesSettingClassicRuntime(
     }
 
     function handleDocumentClick(event: MouseEvent): void {
-        if (stopped || !(event.target instanceof Element)) {
+        if (stopped || root === null || !(event.target instanceof Element) || !root.contains(event.target)) {
             return;
         }
-        const curveToggle = event.target.closest<HTMLElement>(`[${SALES_SETTING_CLASSIC_CURVE_TOGGLE_ATTRIBUTE}]`);
-        if (curveToggle !== null) {
-            const scopeKey = curveToggle.getAttribute(SALES_SETTING_CLASSIC_CURVE_TOGGLE_ATTRIBUTE) ?? "";
-            if (scopeKey !== "") {
-                event.preventDefault();
-                if (openScopes.has(scopeKey)) {
-                    openScopes.delete(scopeKey);
-                } else {
-                    openScopes.add(scopeKey);
-                    beginAnalyzePerformance("room-open", scopeKey);
-                    if (activeStayDate !== null && activeAsOfDate !== null) {
-                        hydrateOpenedScope(activeStayDate, activeAsOfDate, scopeKey);
-                    }
-                }
-                renderCurrentState(new Set([scopeKey]));
-                focusControl(SALES_SETTING_CLASSIC_CURVE_TOGGLE_ATTRIBUTE, scopeKey, scopeKey);
-            }
+        const { target } = event;
+        const segmentValue = target.closest(`[${SALES_SETTING_SEGMENT_ATTRIBUTE}]`)
+            ?.getAttribute(SALES_SETTING_SEGMENT_ATTRIBUTE);
+        if (segmentValue === "all" || segmentValue === "transient" || segmentValue === "group") {
+            segment = segmentValue;
+            ensureSelectedCurveSegment();
+            renderCurrentState();
             return;
         }
-        const segmentButton = event.target.closest<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE}]`);
-        if (segmentButton !== null) {
-            const value = segmentButton.getAttribute(BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE);
-            const scopeKey = resolveControlScope(segmentButton);
-            if (scopeKey !== null && (value === "transient" || value === "group")) {
-                event.preventDefault();
-                secondarySegments.set(scopeKey, value);
-                const changedScopeKeys = new Set([scopeKey]);
-                rebuildCurves(changedScopeKeys);
-                renderCurrentState(changedScopeKeys);
-                focusControl(BOOKING_CURVE_REFERENCE_SEGMENT_ATTRIBUTE, value, scopeKey);
-            }
+        const referenceId = target.closest(`[${BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE}]`)
+            ?.getAttribute(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE);
+        if (referenceId === "recent" || referenceId === "seasonal") {
+            visibility = { ...visibility, [referenceId]: !visibility[referenceId] };
+            renderCurrentState();
             return;
         }
-        const visibilityButton = event.target.closest<HTMLElement>(`[${BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE}]`);
-        if (visibilityButton === null) {
+        if (target.closest(`[${SALES_SETTING_VALUES_ATTRIBUTE}]`) !== null) {
+            showsValues = !showsValues;
+            renderCurrentState();
             return;
         }
-        const value = visibilityButton.getAttribute(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE);
-        const scopeKey = resolveControlScope(visibilityButton);
-        if (scopeKey === null || (value !== "recent" && value !== "seasonal")) {
+        if (target.closest(`[${SALES_SETTING_JUMP_ATTRIBUTE}]`) !== null) {
+            findNativeCard(selectedScopeKey)?.cardElement.scrollIntoView({ block: "start" });
             return;
         }
-        event.preventDefault();
-        const current = visibilities.get(scopeKey) ?? { recent: true, seasonal: true };
-        visibilities.set(scopeKey, { ...current, [value]: !current[value] });
-        const changedScopeKeys = new Set([scopeKey]);
-        rebuildCurves(changedScopeKeys);
-        renderCurrentState(changedScopeKeys);
-        focusControl(BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE, value, scopeKey);
-    }
-
-    function resolveControlScope(control: HTMLElement): string | null {
-        return control.closest<HTMLElement>(`[${SALES_SETTING_CLASSIC_SCOPE_ATTRIBUTE}]`)
-            ?.getAttribute(SALES_SETTING_CLASSIC_SCOPE_ATTRIBUTE) ?? null;
-    }
-
-    function focusControl(attribute: string, value: string, scopeKey: string): void {
-        const scopeElements = documentHost.querySelectorAll<HTMLElement>(`[${SALES_SETTING_CLASSIC_SCOPE_ATTRIBUTE}]`);
-        for (const scopeElement of scopeElements) {
-            if (scopeElement.getAttribute(SALES_SETTING_CLASSIC_SCOPE_ATTRIBUTE) !== scopeKey) {
-                continue;
-            }
-            for (const control of scopeElement.querySelectorAll<HTMLElement>(`[${attribute}]`)) {
-                if (control.getAttribute(attribute) === value) {
-                    control.focus({ preventScroll: true });
-                    return;
-                }
-            }
+        const scopeKey = target.closest(`[${SALES_SETTING_ROOM_ATTRIBUTE}]`)
+            ?.getAttribute(SALES_SETTING_ROOM_ATTRIBUTE) ?? null;
+        if (scopeKey !== null && activeScopes.some((scope) => scope.key === scopeKey)) {
+            selectScope(scopeKey);
         }
     }
 
-    function hydrateOpenedScope(stayDate: string, asOfDate: string, scopeKey: string): void {
+    function selectScope(scopeKey: string): void {
+        if (scopeKey === selectedScopeKey) {
+            return;
+        }
+        selectedScopeKey = scopeKey;
+        referenceWait.start();
+        if (scopeKey !== HOTEL_SCOPE_KEY) {
+            beginAnalyzePerformance("room-open", scopeKey);
+            if (activeStayDate !== null && activeAsOfDate !== null) {
+                hydrateSelectedScope(activeStayDate, activeAsOfDate, scopeKey);
+            }
+        }
+        ensureSelectedCurveSegment();
+        renderCurrentState();
+    }
+
+    function findNativeCard(scopeKey: string): SalesSettingClassicNativeCard | null {
+        return surface === null
+            ? null
+            : mapNativeCards(surface.nativeCards, activeScopes).find((card) => card.scopeKey === scopeKey) ?? null;
+    }
+
+    function hydrateSelectedScope(stayDate: string, asOfDate: string, scopeKey: string): void {
         if (hydratingScopeTokens.has(scopeKey)) {
             return;
         }
@@ -887,12 +972,11 @@ export function startSalesSettingClassicRuntime(
                 return;
             }
             if (result.status === "ready") {
-                activeData.set(scopeKey, result);
-                ensurePreference(scopeKey);
+                storeScopeData(result);
                 updateAnalyzePerformanceCohort(result);
-                const changedScopeKeys = new Set([scopeKey]);
-                rebuildCurves(changedScopeKeys);
-                renderCurrentState(changedScopeKeys);
+                hydratingScopeTokens.delete(scopeKey);
+                rebuildCurves(new Set([scopeKey]));
+                renderCurrentState();
                 return;
             }
             if (result.reason === "facility-context-mismatch") {
@@ -905,13 +989,14 @@ export function startSalesSettingClassicRuntime(
         });
     }
 
-    function handleResize(): void {
-        const nextNarrow = windowHost.innerWidth <= 680;
-        if (nextNarrow === narrow) {
+    function renderAfterResize(): void {
+        if (stopped || surface === null || renderedLayout === null) {
             return;
         }
-        narrow = nextNarrow;
-        renderCurrentState();
+        const next = resolveSalesSettingLayout(surface.mountTarget.clientWidth);
+        if (next.curveWidth !== renderedLayout.curveWidth || next.listWidth !== renderedLayout.listWidth) {
+            renderCurrentState();
+        }
     }
 
     function scheduleReconcile(): void {
@@ -1034,13 +1119,13 @@ export function startSalesSettingClassicRuntime(
                 {
                     currentPriority: scope.kind === "hotel" ? "critical-current" : "visible-current",
                     readProfile: scope.kind === "hotel"
-                        || openScopes.has(scope.key)
+                        || scope.key === selectedScopeKey
                         || activeData.get(scope.key)?.readProfile === "full"
                         ? "full"
                         : "current-only",
                     referencePriority: scope.kind === "hotel"
                         ? "visible-reference"
-                        : openScopes.has(scope.key)
+                        : scope.key === selectedScopeKey
                             ? "selected-reference"
                             : null,
                     waitForCurrent: false
@@ -1052,8 +1137,7 @@ export function startSalesSettingClassicRuntime(
         }
         for (const result of results) {
             if (result.status === "ready") {
-                activeData.set(result.scope.key, result);
-                ensurePreference(result.scope.key);
+                storeScopeData(result);
                 updateAnalyzePerformanceCohort(result);
                 continue;
             }
@@ -1064,7 +1148,7 @@ export function startSalesSettingClassicRuntime(
         }
         scopeBatchLoading = false;
         rebuildCurves(requested);
-        renderCurrentState(requested);
+        renderCurrentState();
         setRuntimeMarker("mounted-classic-ui");
         if (dataRefreshPending || dirtyScopeKeys.size > 0) {
             schedulePendingDataRefresh();
@@ -1116,10 +1200,9 @@ export function startSalesSettingClassicRuntime(
         initialScopeBatchLoading = false;
         contextBlocked = false;
         state = "idle";
-        openScopes.clear();
+        selectedScopeKey = HOTEL_SCOPE_KEY;
+        showsValues = false;
         hydratingScopeTokens.clear();
-        secondarySegments.clear();
-        visibilities.clear();
         discardPendingDataRefresh();
         clearPerformanceContext();
         removeMountedArtifacts();
@@ -1191,8 +1274,10 @@ export function startSalesSettingClassicRuntime(
 
     function removeMountedArtifacts(): void {
         removeSalesSettingClassicArtifacts(documentHost);
+        resizeObserver.disconnect();
         root = null;
         surface = null;
+        renderedLayout = null;
     }
 
     function setRuntimeMarker(value: string): void {
@@ -1224,6 +1309,9 @@ export function startSalesSettingClassicRuntime(
         rankStatusDataSource.stop();
         abortController.abort();
         observer.disconnect();
+        for (const wait of [roomsWait, rankWait, referenceWait]) {
+            wait.clear();
+        }
         if (scheduledReconcileTimer !== null) {
             windowHost.clearTimeout(scheduledReconcileTimer);
             scheduledReconcileTimer = null;
@@ -1239,6 +1327,12 @@ function isExactCurrentReady(curve: BookingCurveReferenceViewModel | null): bool
     return current !== undefined
         && current.missingReason === null
         && current.points.some((point) => point.value !== null);
+}
+
+function hasReferenceLines(curve: BookingCurveReferenceViewModel | null): boolean {
+    return curve !== null
+        && curve.panels.some((panel) => isReferenceSeriesReady(panel.recent))
+        && curve.panels.some((panel) => isReferenceSeriesReady(panel.seasonal));
 }
 
 function isReferenceSeriesReady(
@@ -1262,12 +1356,7 @@ export function resolveSalesSettingClassicSurface(documentHost: Document): Sales
         if (roomLabel === "") {
             continue;
         }
-        nativeCards.push({
-            cardElement,
-            detailWrapperElement: cardElement.querySelector<HTMLElement>(SALES_SETTING_DETAIL_SELECTOR),
-            latestReflectionElement: cardElement.querySelector<HTMLElement>(SALES_SETTING_LATEST_REFLECTION_SELECTOR),
-            roomLabel
-        });
+        nativeCards.push({ cardElement, roomLabel });
     }
     const distinctCards = nativeCards.filter((card, index, all) => (
         all.findIndex((candidate) => candidate.cardElement === card.cardElement) === index
@@ -1292,6 +1381,19 @@ function resolveNativeCardElement(heading: HTMLElement): HTMLElement | null {
         candidate = candidate.parentElement;
     }
     return heading.parentElement;
+}
+
+/** The list follows the standard cards from top to bottom. Rooms without a card come last. */
+function sortScopesByCard(
+    scopes: readonly BookingCurveReferenceScope[],
+    cards: SalesSettingClassicSurface["nativeCards"]
+): BookingCurveReferenceScope[] {
+    const cardKeys = mapNativeCards(cards, scopes).map((card) => card.scopeKey);
+    const position = (scope: BookingCurveReferenceScope): number => {
+        const index = cardKeys.indexOf(scope.key);
+        return index < 0 ? cardKeys.length : index;
+    };
+    return scopes.slice().sort((left, right) => position(left) - position(right));
 }
 
 function mapNativeCards(
