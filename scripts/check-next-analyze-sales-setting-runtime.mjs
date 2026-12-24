@@ -9,6 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const fixturePath = "/dev/fixtures/next-analyze-sales-setting/";
 const rootSelector = "[data-ra-next-sales-setting-classic-root]";
 const overviewSelector = "[data-ra-next-sales-setting-overview]";
+const noticeSelector = `${overviewSelector} [data-part="notice"]`;
 const stateAttribute = "data-ra-next-sales-setting-classic-state";
 const roomAttribute = "data-ra-next-sales-setting-room";
 const PENDING = "(pending)";
@@ -49,6 +50,9 @@ try {
         verifyDelayedRankHistoryFillsTheList(origin),
         verifyRankHistorySurvivesRemount(origin),
         verifyInitialBatchStopsWithoutNativeSurface(origin),
+        verifyListArrivesWithStandardCards(origin),
+        verifyHiddenTabKeepsTheList(origin),
+        verifyInterruptedReadsResume(origin),
         verifyHiddenAndRouteTransitions(origin),
         verifyAbsentSurfaceStayDateReset(origin),
         verifyDeferredReferenceDoesNotPrematurelySettle(origin),
@@ -330,16 +334,15 @@ async function verifyListFollowsStandardCards(origin) {
 }
 
 async function verifyUnavailableValues(origin) {
-    const notice = `${overviewSelector} [data-part="notice"]`;
     await Promise.all([
         withFixturePage(origin, "?state=cold&rank=empty", async (page) => {
             const pendingCells = Array(5).fill(PENDING);
             const missingCells = Array(5).fill(MISSING);
             await waitForRoot(page, "ready");
             assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(pendingCells));
-            assert.equal(await page.locator(notice).innerText(), "", "a normal wait must not be announced");
+            assert.equal(await page.locator(noticeSelector).innerText(), "", "a normal wait must not be announced");
             await page.clock.fastForward(WAIT_LIMIT_MS);
-            assert.match(await page.locator(notice).innerText(), /取得できない室数があります/u);
+            assert.match(await page.locator(noticeSelector).innerText(), /取得できない室数があります/u);
             assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(missingCells));
             await selectRoom(page, "room:single");
             assert.deepEqual(
@@ -351,16 +354,16 @@ async function verifyUnavailableValues(origin) {
             await page.waitForFunction((attribute) => (
                 globalThis.document.querySelector(`[${attribute}="hotel"] td`)?.textContent === "39/42"
             ), roomAttribute);
-            assert.equal(await page.locator(notice).innerText(), "", "values that arrive late must clear the notice");
+            assert.equal(await page.locator(noticeSelector).innerText(), "", "values that arrive late must clear the notice");
         }),
         withFixturePage(origin, "?rank=error", async (page) => {
             await waitForSettledRows(page);
-            assert.match(await page.locator(notice).innerText(), /調整履歴を取得できません/u);
+            assert.match(await page.locator(noticeSelector).innerText(), /調整履歴を取得できません/u);
             assert.deepEqual((await readRows(page))[1].cells, ["17/18", "15", "0", "0", "+1", MISSING, MISSING, MISSING]);
         }),
         withFixturePage(origin, "?state=error&rank=ready", async (page) => {
             await waitForSettledRows(page);
-            assert.match(await page.locator(notice).innerText(), /取得できない室数があります/u);
+            assert.match(await page.locator(noticeSelector).innerText(), /取得できない室数があります/u);
             assert.deepEqual((await readRows(page)).map((row) => row.name), ["ホテル全体", "シングル（mock）", "ツイン（mock）"]);
             assert.equal(await page.locator(`[${roomAttribute}] button:enabled`).count(), 0, "unknown rooms must not look selectable");
             assert.equal(await page.locator("[data-ra-next-sales-setting-values]").isVisible(), false, "there is no table to show");
@@ -644,6 +647,108 @@ async function verifyInitialBatchStopsWithoutNativeSurface(origin) {
     });
 }
 
+/** Checked before any timer or frame, so the browser never draws the cards without the list. */
+async function verifyListArrivesWithStandardCards(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        const facts = await page.evaluate(async (selector) => {
+            const { document, window } = globalThis;
+            const list = document.querySelector("[data-mock-native-card-list]");
+            const cards = Array.from(list.querySelectorAll("[data-mock-native-card]"));
+            const count = () => document.querySelectorAll(selector).length;
+            for (const card of cards) {
+                card.remove();
+            }
+            await Promise.resolve();
+            const withoutCards = count();
+            await new Promise((resolve) => window.setTimeout(resolve, 25));
+            list.append(...cards);
+            await Promise.resolve();
+            return {
+                isBeforeCards: cards[0].previousElementSibling?.matches(selector) === true,
+                withCards: count(),
+                withoutCards
+            };
+        }, rootSelector);
+        assert.deepEqual(facts, { isBeforeCards: true, withCards: 1, withoutCards: 0 });
+        await waitForSettledRows(page);
+    });
+}
+
+async function verifyHiddenTabKeepsTheList(origin) {
+    await withFixturePage(origin, "?rank=ready", async (page) => {
+        await waitForSettledRows(page);
+        await selectRoom(page, "room:single");
+        const isFirstList = () => page.evaluate((selector) => {
+            const roots = globalThis.document.querySelectorAll(selector);
+            globalThis.firstList ??= roots[0];
+            return roots.length === 1 && roots[0] === globalThis.firstList;
+        }, rootSelector);
+        const readPositions = () => page.locator("[data-mock-reflect]").evaluateAll(
+            (buttons) => buttons.map((button) => button.getBoundingClientRect().top)
+        );
+        await isFirstList();
+        const positions = await readPositions();
+        const rows = await readRows(page);
+        const loads = await readScopeLoadCounts(page);
+        await setFixtureVisibility(page, "hidden");
+        await waitForMarker(page, "suspended-hidden");
+        assert.equal(await isFirstList(), true, "a hidden browser tab must keep the list");
+        assert.deepEqual(await readPositions(), positions);
+
+        await page.evaluate(() => globalThis.document.dispatchEvent(new Event("mock-refresh-room-single")));
+        await page.clock.fastForward(60_000);
+        assert.deepEqual(await readScopeLoadCounts(page), loads, "nothing may be read while the browser tab is hidden");
+        await setFixtureVisibility(page, "visible");
+        await waitForMarker(page, "mounted-classic-ui");
+        assert.equal(await isFirstList(), true, "the same list must be there when the browser tab is shown again");
+        assert.deepEqual(await readPositions(), positions);
+        assert.deepEqual(await readRows(page), rows);
+        assert.equal(await page.locator(noticeSelector).innerText(), "");
+        await waitForScopeLoads(page, "single", loads.single + 1);
+        assert.deepEqual(
+            await readScopeLoadCounts(page),
+            { ...loads, single: loads.single + 1 },
+            "only the room stored meanwhile is read again"
+        );
+    });
+}
+
+async function verifyInterruptedReadsResume(origin) {
+    const leaveBrowserTab = [
+        (page) => setFixtureVisibility(page, "hidden"),
+        (page) => setFixtureVisibility(page, "visible")
+    ];
+    const leaveSalesSetting = [
+        (page) => page.locator("[data-mock-detach-sales]").click(),
+        (page) => page.locator("[data-mock-restore-sales]").click()
+    ];
+    await Promise.all([leaveBrowserTab, leaveSalesSetting].map(([leave, comeBack]) => withFixturePage(
+        origin,
+        "?state=cold&rank=ready",
+        async (page) => {
+            await waitForMarker(page, "mounted-classic-ui");
+            const before = await readScopeLoadCounts(page);
+            await page.clock.fastForward(WAIT_LIMIT_MS);
+            assert.match(await page.locator(noticeSelector).innerText(), /取得できない室数/u);
+            await leave(page);
+            await page.waitForFunction((attribute) => (
+                globalThis.document.documentElement.getAttribute(attribute) !== "mounted-classic-ui"
+            ), stateAttribute);
+            await comeBack(page);
+            await waitForMarker(page, "mounted-classic-ui");
+            assert.equal(await page.locator(noticeSelector).innerText(), "", "the wait must start again with the reading");
+            for (const name of ["hotel", "single", "twin"]) {
+                await waitForScopeLoads(page, name, before[name] + 1);
+            }
+            assert.ok((await readRows(page)).every((row) => row.cells[0] === PENDING));
+            await resolveFixtureRead(page, "revalidate");
+            await waitForSettledRows(page);
+            assert.deepEqual((await readRows(page)).map((row) => row.cells[0]), ["39/42", "17/18", "22/24"]);
+        }
+    )));
+}
+
 async function verifyHiddenAndRouteTransitions(origin) {
     await withFixturePage(origin, "?rank=deferred-once", async (page) => {
         await waitForRoot(page, "ready");
@@ -651,7 +756,6 @@ async function verifyHiddenAndRouteTransitions(origin) {
         await waitForCount(page, "rank-load", 1);
         await setFixtureVisibility(page, "hidden");
         await waitForMarker(page, "suspended-hidden");
-        await waitForRootCount(page, 0);
         await waitForCount(page, "rank-cancel", 1);
         await setFixtureVisibility(page, "visible");
         await waitForRoot(page, "ready");

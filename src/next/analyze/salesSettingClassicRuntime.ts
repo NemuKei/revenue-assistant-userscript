@@ -116,6 +116,8 @@ export function startSalesSettingClassicRuntime(
     let root: HTMLElement | null = null;
     let surface: SalesSettingClassicSurface | null = null;
     let contextBlocked = false;
+    /** The browser tab is hidden or the standard cards are gone, so nothing is read until both are back. */
+    let readingSuspended = false;
     let loadGeneration = 0;
     let rankGeneration = 0;
     let scheduledReconcileTimer: number | null = null;
@@ -143,7 +145,12 @@ export function startSalesSettingClassicRuntime(
     // The callback only asks for the next frame, because redrawing can change the height of the observed element.
     const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
     const observer = new MutationObserver((records) => {
-        if (shouldReconcileForDomMutations(records)) {
+        if (!shouldReconcileForDomMutations(records)) {
+            return;
+        }
+        if (isOutOfStepWithCards()) {
+            reconcile();
+        } else {
             scheduleReconcile();
         }
     });
@@ -185,11 +192,11 @@ export function startSalesSettingClassicRuntime(
         if (activeStayDate !== null && activeStayDate !== stayDate) {
             resetContext(stayDate, null);
         }
-        const nextSurface = resolveSalesSettingClassicSurface(documentHost);
-        if (documentHost.visibilityState === "hidden") {
-            suspendForInactiveSurface("suspended-hidden");
-            return;
+        const isHidden = documentHost.visibilityState === "hidden";
+        if (isHidden) {
+            stopReadingWhileHidden();
         }
+        const nextSurface = resolveSalesSettingClassicSurface(documentHost);
         if (nextSurface === null) {
             waitForNativeSalesSettingSurface();
             return;
@@ -204,6 +211,11 @@ export function startSalesSettingClassicRuntime(
             return;
         }
         surface = nextSurface;
+        if (isHidden) {
+            ensureMountedRoot(nextSurface);
+            setRuntimeMarker("suspended-hidden");
+            return;
+        }
         if (performanceGeneration === null) {
             beginAnalyzePerformance("analyze-surface");
         }
@@ -213,6 +225,10 @@ export function startSalesSettingClassicRuntime(
             renderCurrentState();
             setRuntimeMarker("comparison-preparing");
             return;
+        }
+        if (readingSuspended) {
+            readingSuspended = false;
+            resumeReading(stayDate, asOfDate);
         }
         if (state === "ready") {
             const hotelData = activeData.get("hotel");
@@ -228,6 +244,12 @@ export function startSalesSettingClassicRuntime(
         if (state === "idle") {
             startLoadAll(stayDate, asOfDate, true);
         }
+    }
+
+    /** The list comes and goes with the standard cards before the browser draws them, so the cards never jump. */
+    function isOutOfStepWithCards(): boolean {
+        const hasCards = documentHost.querySelector(SALES_SETTING_HEADING_SELECTOR) !== null;
+        return !contextBlocked && hasCards !== (root?.isConnected === true);
     }
 
     function resetContext(stayDate: string, asOfDate: string | null): void {
@@ -584,17 +606,20 @@ export function startSalesSettingClassicRuntime(
     }
 
     function isSelectedReferencePending(): boolean {
-        if (referenceWait.expired || (state === "ready" && activeScopes.length === 0)) {
-            return false;
-        }
-        const data = activeData.get(selectedScopeKey);
-        if (data === undefined || data.readProfile !== "full" || hydratingScopeTokens.has(selectedScopeKey)) {
+        return !referenceWait.expired
+            && (state !== "ready" || activeScopes.length > 0)
+            && isReferenceUnread(selectedScopeKey);
+    }
+
+    function isReferenceUnread(scopeKey: string): boolean {
+        const data = activeData.get(scopeKey);
+        if (data === undefined || data.readProfile !== "full" || hydratingScopeTokens.has(scopeKey)) {
             return true;
         }
         const diagnostics = data.acquisitionDiagnostics;
         return diagnostics?.referenceDeferred === true
             // Not requested yet, so the number of outstanding reads is unknown and only the lines can tell.
-            ? !hasReferenceLines(activeCurves.get(selectedScopeKey) ?? null)
+            ? !hasReferenceLines(activeCurves.get(scopeKey) ?? null)
             : (diagnostics?.reference.dueTaskCount ?? 0) > 0;
     }
 
@@ -618,6 +643,12 @@ export function startSalesSettingClassicRuntime(
         roomsWait.start();
         rankWait.start();
         referenceWait.start();
+    }
+
+    function clearWaits(): void {
+        for (const wait of [roomsWait, rankWait, referenceWait]) {
+            wait.clear();
+        }
     }
 
     /** The timer may end while nothing is mounted. The next mount then shows the same result. */
@@ -1040,6 +1071,7 @@ export function startSalesSettingClassicRuntime(
     function schedulePendingDataRefresh(): void {
         if (
             stopped
+            || readingSuspended
             || activeStayDate === null
             || activeAsOfDate === null
             || root === null
@@ -1156,12 +1188,17 @@ export function startSalesSettingClassicRuntime(
     }
 
     function discardPendingDataRefresh(): void {
+        cancelScheduledDataRefresh();
+        dirtyScopeKeys.clear();
+    }
+
+    /** The scopes stay marked, so they are read when reading resumes. */
+    function cancelScheduledDataRefresh(): void {
         if (scheduledDataRefreshTimer !== null) {
             windowHost.clearTimeout(scheduledDataRefreshTimer);
             scheduledDataRefreshTimer = null;
         }
         dataRefreshPending = false;
-        dirtyScopeKeys.clear();
     }
 
     function blockMismatchedContext(): void {
@@ -1209,12 +1246,13 @@ export function startSalesSettingClassicRuntime(
         setRuntimeMarker("suspended-route");
     }
 
-    function suspendForInactiveSurface(finalState: string): void {
-        discardPendingDataRefresh();
+    /** The list stays mounted, so the standard cards are in the same place when the browser tab is shown again. */
+    function stopReadingWhileHidden(): void {
+        readingSuspended = true;
+        cancelScheduledDataRefresh();
         clearPerformanceContext();
         if (rankLoading) {
             rankGeneration += 1;
-            rankStatusDataSource.cancel();
             activeRankSnapshot = null;
             rankLoadError = null;
             rankFacilityId = null;
@@ -1223,32 +1261,36 @@ export function startSalesSettingClassicRuntime(
         }
         rankStatusDataSource.cancel();
         cancelScopeBatchForInactiveSurface();
-        if (root === null) {
-            setRuntimeMarker(finalState);
+        dataSource.cancel();
+        hydratingScopeTokens.clear();
+        clearWaits();
+    }
+
+    /** Reads what was stored meanwhile and asks again only for the sources that are still missing. */
+    function resumeReading(stayDate: string, asOfDate: string): void {
+        if (state !== "ready") {
             return;
         }
-        if (state === "loading") {
-            loadGeneration += 1;
-            rankGeneration += 1;
-            dataSource.cancel();
-            rankStatusDataSource.reset();
-            state = "idle";
-            activeData = new Map();
-            activeCurves = new Map();
-            activeScopes = [];
-            activeRankSnapshot = null;
-            rankLoadError = null;
-            rankLoading = false;
-            scopeBatchLoading = false;
-            initialScopeBatchLoading = false;
-            hydratingScopeTokens.clear();
+        const dirty = new Set(takeDirtyScopeKeys());
+        const unfinishedScopeKeys = activeScopes
+            .map((scope) => scope.key)
+            .filter((scopeKey) => (
+                dirty.has(scopeKey)
+                || !activeData.has(scopeKey)
+                || isCurrentRevalidating(activeData.get(scopeKey))
+                || ((scopeKey === HOTEL_SCOPE_KEY || scopeKey === selectedScopeKey) && isReferenceUnread(scopeKey))
+            ));
+        if (unfinishedScopeKeys.length > 0) {
+            startWaits();
+            startScopeRefresh(stayDate, asOfDate, unfinishedScopeKeys);
         }
-        removeMountedArtifacts();
-        setRuntimeMarker(finalState);
+        renderCurrentState();
+        setRuntimeMarker("mounted-classic-ui");
     }
 
     function waitForNativeSalesSettingSurface(): void {
-        discardPendingDataRefresh();
+        readingSuspended = true;
+        cancelScheduledDataRefresh();
         clearPerformanceContext();
         cancelScopeBatchForInactiveSurface();
         removeMountedArtifacts();
@@ -1269,6 +1311,8 @@ export function startSalesSettingClassicRuntime(
             activeData = new Map();
             activeCurves = new Map();
             activeScopes = [];
+        } else {
+            dirtyScopeKeys.add("*");
         }
     }
 
@@ -1311,9 +1355,7 @@ export function startSalesSettingClassicRuntime(
         rankStatusDataSource.stop();
         abortController.abort();
         observer.disconnect();
-        for (const wait of [roomsWait, rankWait, referenceWait]) {
-            wait.clear();
-        }
+        clearWaits();
         if (scheduledReconcileTimer !== null) {
             windowHost.clearTimeout(scheduledReconcileTimer);
             scheduledReconcileTimer = null;

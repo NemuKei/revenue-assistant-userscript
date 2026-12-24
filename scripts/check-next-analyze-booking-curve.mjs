@@ -1604,33 +1604,28 @@ assert.match(
 assert.doesNotMatch(salesSettingRuntimeSource, /rankOrder|rank-order|rank_sequences/u);
 const salesSurfaceReconcileSource = sliceSourceBetween(
     salesSettingRuntimeSource,
-    "        const nextSurface = resolveSalesSettingClassicSurface(documentHost);",
+    '        const isHidden = documentHost.visibilityState === "hidden";',
     "        const asOfDate = resolveAsOfDate(documentHost);"
 );
 assert.match(
     salesSurfaceReconcileSource,
-    /if \(documentHost\.visibilityState === "hidden"\) \{\s*suspendForInactiveSurface\("suspended-hidden"\);\s*return;\s*\}\s*if \(nextSurface === null\) \{\s*waitForNativeSalesSettingSurface\(\);\s*return;/u,
+    /if \(isHidden\) \{\s*stopReadingWhileHidden\(\);\s*\}[\s\S]*if \(nextSurface === null\) \{\s*waitForNativeSalesSettingSurface\(\);\s*return;/u,
     "a transient missing native surface must remain distinct from a hidden document"
 );
-const inactiveSalesSurfaceSource = sliceSourceBetween(
+const hiddenSalesSurfaceSource = sliceSourceBetween(
     salesSettingRuntimeSource,
-    "    function suspendForInactiveSurface(finalState: string): void {",
-    "    function waitForNativeSalesSettingSurface(): void {"
-);
-const hiddenRankStatusLoadingSource = sliceSourceBetween(
-    inactiveSalesSurfaceSource,
-    "        if (rankLoading) {",
-    "        rankStatusDataSource.cancel();\n        cancelScopeBatchForInactiveSurface();"
+    "    function stopReadingWhileHidden(): void {",
+    "    function resumeReading(stayDate: string, asOfDate: string): void {"
 );
 assert.match(
-    hiddenRankStatusLoadingSource,
-    /rankStatusDataSource\.cancel\(\);[\s\S]*rankLoadError = null;[\s\S]*rankLoading = false;/u,
+    hiddenSalesSurfaceSource,
+    /rankLoadError = null;[\s\S]*rankLoading = false;[\s\S]*rankStatusDataSource\.cancel\(\);\s*cancelScopeBatchForInactiveSurface\(\);/u,
     "hiding the Sales surface must release an in-flight rank-status lease without invalidating its cache"
 );
-assert.doesNotMatch(hiddenRankStatusLoadingSource, /rankStatusDataSource\.reset\(\)/u);
-assert.match(
-    inactiveSalesSurfaceSource,
-    /rankStatusDataSource\.cancel\(\);\s*cancelScopeBatchForInactiveSurface\(\);[\s\S]*if \(root === null\)/u,
+assert.doesNotMatch(hiddenSalesSurfaceSource, /rankStatusDataSource\.reset\(\)/u);
+assert.doesNotMatch(
+    hiddenSalesSurfaceSource,
+    /root|return;/u,
     "an inactive Sales surface must release its shared rank-status lease even without a mounted root"
 );
 const waitingNativeSalesSurfaceSource = sliceSourceBetween(
@@ -1657,7 +1652,7 @@ assert.doesNotMatch(resetSalesContextSource, /rankOrder/u);
 const inactiveSalesRouteSource = sliceSourceBetween(
     salesSettingRuntimeSource,
     "    function suspendForInactiveRoute(): void {",
-    "    function suspendForInactiveSurface(finalState: string): void {"
+    "    function stopReadingWhileHidden(): void {"
 );
 assert.match(
     inactiveSalesRouteSource,
