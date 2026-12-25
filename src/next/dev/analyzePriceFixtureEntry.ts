@@ -23,6 +23,8 @@ const captureState = params.get("capture") ?? "ready";
 const LOAD_MS = params.has("slow-load") ? 150 : 0;
 /** The source of the trends may end on the day before. */
 const isTrendOfYesterday = params.get("source") === "yesterday";
+/** Only the first stay date has this room type. */
+const EXTRA_ROOM = params.has("extra-room") ? { code: "SEMI_DOUBLE", extra: 500 } : null;
 /** The hotel got another name since the last record. */
 const isRenamed = params.has("renamed");
 const competitorCount = Number(params.get("competitors") ?? "5");
@@ -200,8 +202,9 @@ function createSnapshots(stayDate: string, leads: readonly number[]): Competitor
 
 function createSnapshot(stayDate: string, lead: number, roomType: string | null): CompetitorPriceSnapshotRecord {
     const competitors = HOTELS.slice(1);
+    const rooms = EXTRA_ROOM !== null && stayDate === STAY_DATE ? [...ROOMS, EXTRA_ROOM] : ROOMS;
     const createHotel = ({ id, prices }: typeof HOTELS[number]) => ({
-        plans: ROOMS.filter(({ code }) => roomType === null || code === roomType).flatMap((room) => MEALS.flatMap((meal) => (
+        plans: rooms.filter(({ code }) => roomType === null || code === roomType).flatMap((room) => MEALS.flatMap((meal) => (
             [1, 2, 3, 4].filter((guestCount) => MISSING_GUESTS.get(id)?.includes(guestCount) !== true).map((guestCount) => ({
                 jalanFacilityRoomType: room.code,
                 mealType: meal.code,

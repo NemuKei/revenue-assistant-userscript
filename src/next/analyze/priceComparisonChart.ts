@@ -33,9 +33,10 @@ const PLOT_BOTTOM = 24;
 const LEFT = 56;
 const RIGHT = 12;
 /** Room for the names at the line ends. A narrow chart relies on the samples in the list. */
-const NAMES_RIGHT = 128;
-const NAMES_FROM_WIDTH = 560;
-const NAME_LENGTH = 9;
+const NAME_ROOMS = [
+    { fromWidth: 900, length: 15, right: 200 },
+    { fromWidth: 560, length: 9, right: 128 }
+] as const;
 const NAME_HEIGHT = 16;
 const MARK_SIZE = 7;
 /** With more days the marks would hide the lines. */
@@ -69,7 +70,8 @@ interface PriceLine {
 export function createPriceChart(documentHost: Document, options: PriceChartOptions): PriceChart {
     const { axis, comparison, guestCount, height, width } = options;
     const { days } = comparison;
-    const area: ChartArea = { left: LEFT, right: width >= NAMES_FROM_WIDTH ? NAMES_RIGHT : RIGHT, width };
+    const nameRoom = NAME_ROOMS.find(({ fromWidth }) => width >= fromWidth);
+    const area: ChartArea = { left: LEFT, right: nameRoom?.right ?? RIGHT, width };
     const plot = { bottom: height - PLOT_BOTTOM, top: PLOT_TOP };
     const steps = listPriceSteps(days.flatMap((day) => comparison.facilities.flatMap((facility) => (
         comparison.read(guestCount, facility.id, day)?.price ?? []
@@ -157,8 +159,8 @@ export function createPriceChart(documentHost: Document, options: PriceChartOpti
         for (const name of svg.querySelectorAll(`[${NAME_ATTRIBUTE}]`)) {
             name.remove();
         }
-        if (area.right === NAMES_RIGHT) {
-            svg.append(...drawNames(documentHost, [ownLine, line], width - area.right + 8));
+        if (nameRoom !== undefined) {
+            svg.append(...drawNames(documentHost, [ownLine, line], width - area.right + 8, nameRoom.length));
         }
     };
     highlight(null);
@@ -208,13 +210,18 @@ function drawAxis(
     });
 }
 
-function drawNames(documentHost: Document, lines: readonly (PriceLine | undefined)[], x: number): SVGElement[] {
+function drawNames(
+    documentHost: Document,
+    lines: readonly (PriceLine | undefined)[],
+    x: number,
+    length: number
+): SVGElement[] {
     const names = lines.flatMap((line) => line === undefined ? [] : [{ name: line.facility.name, y: line.end.y }])
         .sort((left, right) => left.y - right.y);
     let lowest = Number.NEGATIVE_INFINITY;
     return names.map(({ name, y }) => {
         lowest = Math.max(y, lowest + NAME_HEIGHT);
-        const text = name.length > NAME_LENGTH ? `${name.slice(0, NAME_LENGTH - 1)}…` : name;
+        const text = name.length > length ? `${name.slice(0, length - 1)}…` : name;
         const label = createSvgText(documentHost, text, x, lowest + 4, "start");
         label.setAttribute(NAME_ATTRIBUTE, "");
         return label;

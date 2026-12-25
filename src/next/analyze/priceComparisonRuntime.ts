@@ -26,7 +26,13 @@ import {
     removePriceComparisonArtifacts,
     renderPriceComparison
 } from "./priceComparisonView";
-import type { PriceConditionFilters } from "./priceConditionFilter";
+import {
+    formatPriceConditionMealType,
+    formatPriceConditionRoomType,
+    PRICE_CONDITION_MEAL_TYPES,
+    PRICE_CONDITION_PRIMARY_ROOM_TYPES,
+    type PriceConditionFilters
+} from "./priceConditionFilter";
 
 /** Between the block and the standard part next to it. */
 const GAP = 24;
@@ -133,6 +139,8 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     let previousAnchor: Element | null = null;
     let previousTimer: number | null = null;
     let built: { comparison: PriceComparison | null; inputs: readonly unknown[] } | null = null;
+    /** Names that were offered once stay, so no button moves when another stay date has fewer of them. */
+    let offered = createUsualNames();
     let showsValues = false;
     let root: HTMLElement | null = null;
     /** The tab is open, but there is a reason not to show the block. */
@@ -156,7 +164,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
 
     const { signal } = abortController;
     documentHost.addEventListener("click", handleClick, { capture: true, signal });
-    documentHost.addEventListener("change", handleChange, { capture: true, signal });
     documentHost.addEventListener("visibilitychange", scheduleReconcile, { signal });
     windowHost.addEventListener("load", scheduleReconcile, { signal });
     windowHost.addEventListener("pageshow", scheduleReconcile, { signal });
@@ -313,6 +320,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         if (context !== null && hints.length > 0 && !hasLiveFacilityContextLabel(hints, context.facilityLabel)) {
             // The page has moved to another facility, whose prices must not be mixed with these.
             resetContext(stayDate);
+            offered = createUsualNames();
             removeMountedArtifacts();
         }
         return true;
@@ -454,6 +462,10 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         const comparison = buildComparison();
         if (comparison !== null) {
             choices.rowCount = comparison.facilities.length;
+            offered = {
+                mealTypes: [...new Set([...offered.mealTypes, ...comparison.mealTypes])],
+                roomTypes: [...new Set([...offered.roomTypes, ...comparison.roomTypes])]
+            };
         }
 
         const today = getToday();
@@ -473,8 +485,10 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             choices,
             comparison,
             emptyText: pending || hasPrices ? null : describeMissingPrices(hasFailed, status),
+            mealTypes: offered.mealTypes,
             notice: hasFailed && hasPrices ? UNREAD_TODAY : null,
             pending,
+            roomTypes: offered.roomTypes,
             showsValues,
             today,
             width: renderedWidth
@@ -539,7 +553,15 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         const base = parsePriceBase(read(PRICE_BASE_ATTRIBUTE));
         const guestCount = PRICE_GUEST_COUNTS.find((count) => String(count) === read(PRICE_GUEST_ATTRIBUTE));
         const facilityId = read(PRICE_FACILITY_ATTRIBUTE);
-        if (base !== null) {
+        const mealType = read(PRICE_MEAL_ATTRIBUTE);
+        const roomType = read(PRICE_ROOM_ATTRIBUTE);
+        if (mealType !== null || roomType !== null) {
+            choices.mealType = mealType === null ? choices.mealType : mealType || null;
+            choices.roomType = roomType === null ? choices.roomType : roomType || null;
+            // Another room type may need a batch of its own.
+            wait.start();
+            captureMissing();
+        } else if (base !== null) {
             choices.base = base;
         } else if (guestCount !== undefined) {
             choices.guestCount = guestCount;
@@ -550,25 +572,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         } else {
             return;
         }
-        render();
-    }
-
-    function handleChange(event: Event): void {
-        const { target } = event;
-        if (stopped || root === null || !(target instanceof HTMLSelectElement) || !root.contains(target)) {
-            return;
-        }
-        const name = target.value === "" ? null : target.value;
-        if (target.hasAttribute(PRICE_ROOM_ATTRIBUTE)) {
-            choices.roomType = name;
-        } else if (target.hasAttribute(PRICE_MEAL_ATTRIBUTE)) {
-            choices.mealType = name;
-        } else {
-            return;
-        }
-        // Another room type may need a batch of its own.
-        wait.start();
-        captureMissing();
         render();
     }
 
@@ -623,6 +626,14 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         removeMountedArtifacts();
         setMarker(finalState);
     }
+}
+
+/** Both sources are asked for these, so they are offered before any price is there. */
+function createUsualNames(): { mealTypes: string[]; roomTypes: string[] } {
+    return {
+        mealTypes: PRICE_CONDITION_MEAL_TYPES.map(formatPriceConditionMealType),
+        roomTypes: PRICE_CONDITION_PRIMARY_ROOM_TYPES.map(formatPriceConditionRoomType)
+    };
 }
 
 function getToday(): string {

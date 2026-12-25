@@ -29,7 +29,12 @@ const UNREAD_TODAY = "今日の価格を取得できません。時間をおい�
 const WAIT_LIMIT_MS = 15_000;
 const FIXED_NOW = new Date("2026-07-23T03:00:00Z");
 /** High enough for the block below the standard table, so nothing scrolls while positions are read. */
-const WHOLE_TAB = { height: 1200, width: 1864 };
+const WHOLE_TAB = { height: 1540, width: 1864 };
+const ROOM = "data-ra-next-price-room";
+const MEAL = "data-ra-next-price-meal";
+const USUAL_ROOMS = ["すべて", "シングル", "ダブル", "ツイン", "トリプル", "フォース"];
+const USUAL_MEALS = ["すべて", "素泊まり", "朝食", "夕食", "朝夕食"];
+const NO_SUCH_PRICE = "この条件の価格はありません。";
 const SINCE_LAST_WEEK = [
     ["例示イン駅前南口", "6,500 -300", "9,700 -500", MISSING, MISSING],
     ["見本ビジネスホテル本館", "7,600", "11,400", "15,500", MISSING],
@@ -64,6 +69,7 @@ try {
         verifyArrivesWithStandardTab(origin),
         verifyDateChange(origin),
         verifySharedChoices(origin),
+        verifyFilterButtonsStayPut(origin),
         verifyPricesOfToday(origin),
         verifyMissingPrices(origin),
         verifyHighlight(origin),
@@ -190,19 +196,17 @@ async function verifyPlaceBelowTheStandardTable(origin) {
             };
             return { block: read(document.querySelector(block)), table: read(document.querySelector(standard)) };
         }, COMPETITOR);
-        const places = { block: [400, 882, width, 288], table: [400, 334, width, 524] };
+        const places = { block: [400, 882, width, 599], table: [400, 334, width, 524] };
         await page.locator(COMPETITOR.block).waitFor();
         assert.deepEqual(await readPlaces(), places);
         await release(page);
         await waitForPrices(page, COMPETITOR);
         assert.deepEqual(await readPlaces(), places, "prices must not move anything");
         assert.equal(await page.locator(COMPETITOR.standard).getAttribute("style"), null, "the standard table must stay untouched");
-        if (width > 1392) {
-            const cutNames = await page.locator(`${COMPETITOR.block} [data-part="name-text"]`).evaluateAll((names) => (
-                names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent)
-            ));
-            assert.deepEqual(cutNames, [], "a wide window has room for the whole names");
-        }
+        const cutNames = await page.locator(`${COMPETITOR.block} [data-part="name-text"]`).evaluateAll((names) => (
+            names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent)
+        ));
+        assert.deepEqual(cutNames, [], "the whole width has room for the whole names");
     }, { height: 893, width: windowWidth })));
     await withPage(origin, COMPETITOR, "late-table=1", async (page) => {
         await waitForPrices(page, COMPETITOR);
@@ -234,8 +238,9 @@ async function verifyStandardFiltersStayPut(origin) {
         await page.locator(TREND.block).waitFor();
         const top = await readTop();
         if (width > 390) {
-            assert.equal(top, 550, "288px for the block and 24px below it");
+            assert.equal(top, 861, "599px for the block and 24px below it");
         }
+        const buttons = await readFilterButtons(page, TREND);
         for (const [name, run] of [
             ["the prices", async () => {
                 await release(page);
@@ -245,13 +250,13 @@ async function verifyStandardFiltersStayPut(origin) {
             ["another base", () => chooseBase(page, TREND, "自社との差")],
             ["one hotel", () => page.locator(`${TREND.block} [data-ra-next-price-facility="a"]`).click()],
             ["one room type", async () => {
-                await page.locator(`${TREND.block} [data-ra-next-price-room]`).selectOption("ツイン");
+                await chooseFilter(page, TREND, ROOM, "ツイン");
                 await waitForPrices(page, TREND);
             }],
-            ["a filter without prices", () => page.locator(`${TREND.block} [data-ra-next-price-meal]`).selectOption("夕食")],
+            ["a filter without prices", () => chooseFilter(page, TREND, MEAL, "夕食")],
             ["no filter", async () => {
-                await page.locator(`${TREND.block} [data-ra-next-price-meal]`).selectOption("");
-                await page.locator(`${TREND.block} [data-ra-next-price-room]`).selectOption("");
+                await chooseFilter(page, TREND, MEAL, "");
+                await chooseFilter(page, TREND, ROOM, "");
                 await waitForPrices(page, TREND);
             }],
             ["the table", () => page.locator(`${TREND.block} [data-ra-next-price-values]`).click()],
@@ -260,6 +265,7 @@ async function verifyStandardFiltersStayPut(origin) {
         ]) {
             await run();
             assert.equal(await readTop(), top, `${name} must not move the standard filters at ${width}px`);
+            assert.deepEqual(await readFilterButtons(page, TREND), buttons, `${name} must not move the filter buttons at ${width}px`);
         }
         const isBefore = await page.evaluate(({ block, standard }) => (
             globalThis.document.querySelector(block).nextElementSibling === globalThis.document.querySelector(standard)
@@ -339,10 +345,10 @@ async function verifySharedChoices(origin) {
     await withPage(origin, COMPETITOR, "", async (page) => {
         await waitForPrices(page, COMPETITOR);
         const inCompetitor = (selector) => page.locator(`${COMPETITOR.block} ${selector}`);
-        assert.deepEqual(await inCompetitor("[data-ra-next-price-room] option").allTextContents(), ["すべての部屋タイプ", "シングル", "ツイン"]);
-        assert.deepEqual(await inCompetitor("[data-ra-next-price-meal] option").allTextContents(), ["すべての食事", "素泊まり", "朝食"]);
-        await inCompetitor("[data-ra-next-price-room]").selectOption("ツイン");
-        await inCompetitor("[data-ra-next-price-meal]").selectOption("朝食");
+        assert.deepEqual(await readFilter(page, COMPETITOR, ROOM), { chosen: ["すべて"], offered: USUAL_ROOMS });
+        assert.deepEqual(await readFilter(page, COMPETITOR, MEAL), { chosen: ["すべて"], offered: USUAL_MEALS });
+        await chooseFilter(page, COMPETITOR, ROOM, "ツイン");
+        await chooseFilter(page, COMPETITOR, MEAL, "朝食");
         await inCompetitor('[data-ra-next-price-guest="1"]').click();
         await inCompetitor('[data-ra-next-price-facility="a"] button').click();
         await chooseBase(page, COMPETITOR, "自社との差");
@@ -356,8 +362,8 @@ async function verifySharedChoices(origin) {
         const verifyChoices = async (tab) => {
             await waitForPrices(page, tab);
             const inTab = (selector) => page.locator(`${tab.block} ${selector}`);
-            assert.equal(await inTab("[data-ra-next-price-room]").inputValue(), "ツイン");
-            assert.equal(await inTab("[data-ra-next-price-meal]").inputValue(), "朝食");
+            assert.deepEqual((await readFilter(page, tab, ROOM)).chosen, ["ツイン"]);
+            assert.deepEqual((await readFilter(page, tab, MEAL)).chosen, ["朝食"]);
             assert.equal(await inTab('[data-ra-next-price-guest="1"]').getAttribute("aria-pressed"), "true");
             assert.equal(await inTab('[data-ra-next-price-facility="a"] button').getAttribute("aria-pressed"), "true");
             assert.equal((await readBases(page, tab)).at(-1), "*自社との差");
@@ -372,8 +378,32 @@ async function verifySharedChoices(origin) {
         assert.equal(await readCount(page, "capture-trend-TWIN"), 2, "each stay date asks for the chosen room type");
         assert.equal(await readCount(page, "capture-trend-every-room"), 0, "a batch that is not shown must not be asked for");
         assert.equal(new URL(page.url()).search, "", "the filters are not part of the address");
-        await page.locator(`${TREND.block} [data-ra-next-price-room]`).selectOption("");
+        await chooseFilter(page, TREND, ROOM, "");
         await waitForCount(page, "capture-trend-every-room", 1);
+    });
+}
+
+/** A press must not hit another button because the row has changed under the pointer. */
+async function verifyFilterButtonsStayPut(origin) {
+    await withPage(origin, COMPETITOR, "extra-room=1&hold=load", async (page) => {
+        await page.locator(COMPETITOR.block).waitFor();
+        assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, USUAL_ROOMS, "the usual names must be there before any price");
+        await release(page);
+        await waitForPrices(page, COMPETITOR);
+        const offered = ["すべて", "シングル", "セミダブル", "ダブル", "ツイン", "トリプル", "フォース"];
+        assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, offered);
+        const buttons = await readFilterButtons(page, COMPETITOR);
+        await page.locator("[data-mock-next-date]").click();
+        await waitForCount(page, "load-competitor", 2);
+        await page.waitForFunction(() => globalThis.document.querySelector("[data-mock-content]").childElementCount === 0);
+        await waitForPrices(page, COMPETITOR);
+        assert.deepEqual(await readFilterButtons(page, COMPETITOR), buttons, "a stay date with fewer room types must not move them");
+
+        await page.locator("[data-mock-facility]").click();
+        await waitForState(page, COMPETITOR, "suspended-facility-context-mismatch");
+        await page.locator("[data-mock-facility]").click();
+        await waitForPrices(page, COMPETITOR);
+        assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, USUAL_ROOMS, "names of another facility must not stay");
     });
 }
 
@@ -447,18 +477,23 @@ async function verifyMissingPrices(origin) {
             }),
             withPage(origin, tab, "", async (page) => {
                 await waitForPrices(page, tab);
-                const meal = page.locator(`${tab.block} [data-ra-next-price-meal]`);
-                await page.locator(`${tab.block} [data-ra-next-price-room]`).selectOption("ツイン");
+                const verifyDinner = async (shown) => {
+                    await page.waitForFunction(({ block, message }) => (
+                        globalThis.document.querySelector(`${block} [data-part="plot"]`)?.textContent === message
+                    ), { block: shown.block, message: NO_SUCH_PRICE });
+                    const list = await readList(page, shown);
+                    assert.deepEqual(list.map(([name]) => name).sort(), [...HOTELS].sort(), "the hotels must stay in the list");
+                    assert.deepEqual(list.map((row) => row.slice(1)), HOTELS.map(() => [MISSING, MISSING, MISSING, MISSING]));
+                    assert.deepEqual((await readFilter(page, shown, MEAL)).chosen, ["夕食"], "the choice must stay visible");
+                };
+                await chooseFilter(page, tab, ROOM, "ツイン");
                 await waitForPrices(page, tab);
-                if (tab === TREND) {
-                    await meal.selectOption("夕食");
-                    assert.equal(await readEmpty(page, tab), "この条件の価格はありません。");
-                    assert.equal(await meal.inputValue(), "夕食", "the choice must stay visible");
-                    // The other tab has no such price either and keeps the choice.
-                    await page.locator('[data-mock-tab="competitor"]').click();
-                    await page.locator(`${COMPETITOR.block} [data-part="empty"]`).waitFor();
-                    assert.equal(await page.locator(`${COMPETITOR.block} [data-ra-next-price-meal]`).inputValue(), "夕食");
-                }
+                await chooseFilter(page, tab, MEAL, "夕食");
+                await verifyDinner(tab);
+                // The other tab has no such price either and keeps the choice.
+                const other = tab === TREND ? COMPETITOR : TREND;
+                await page.locator(`[data-mock-tab="${tab === TREND ? "competitor" : "trend"}"]`).click();
+                await verifyDinner(other);
             })
         ]),
         withPage(origin, COMPETITOR, "state=empty&capture=no-competitors", async (page) => {
@@ -520,7 +555,7 @@ async function verifyHighlight(origin) {
         const before = await measure();
         assert.deepEqual(await readHighlight(), { lines: [], names: ["自社"], rows: [] });
         await row("a").locator("td").first().hover();
-        assert.deepEqual(await readHighlight(), { lines: ["a"], names: ["サンプルホテル中…", "自社"], rows: ["a"] });
+        assert.deepEqual(await readHighlight(), { lines: ["a"], names: ["サンプルホテル中央駅前 プレ…", "自社"], rows: ["a"] });
         await row("a").locator("td").first().click();
         await page.mouse.move(2, 2);
         assert.deepEqual((await readHighlight()).lines, ["a"], "a chosen hotel stays highlighted");
@@ -802,6 +837,26 @@ function contrastRatio(foreground, background) {
         return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
     }).sort((left, right) => right - left);
     return (light + 0.05) / (dark + 0.05);
+}
+
+/** One press is enough. Nothing has to be opened first. */
+async function chooseFilter(page, tab, attribute, name) {
+    await page.locator(`${tab.block} [${attribute}="${name}"]`).click();
+}
+
+async function readFilter(page, tab, attribute) {
+    const buttons = page.locator(`${tab.block} [${attribute}]`);
+    return {
+        chosen: await page.locator(`${tab.block} [${attribute}][aria-pressed="true"]`).allTextContents(),
+        offered: await buttons.allTextContents()
+    };
+}
+
+async function readFilterButtons(page, tab) {
+    return page.locator(`${tab.block} [data-part="filters"] button`).evaluateAll((buttons) => buttons.map((button) => {
+        const { left, top } = button.getBoundingClientRect();
+        return [button.textContent, Math.round(left), Math.round(top + globalThis.window.scrollY)].join(" ");
+    }));
 }
 
 async function chooseBase(page, tab, name) {

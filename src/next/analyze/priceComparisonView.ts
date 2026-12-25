@@ -30,6 +30,7 @@ import {
     type PriceAxis,
     type PriceChart
 } from "./priceComparisonChart";
+import { sortPriceConditionNames } from "./priceConditionFilter";
 import { describePriceChange, formatPrice } from "./priceFormat";
 
 export const PRICE_BASE_ATTRIBUTE = "data-ra-next-price-base";
@@ -40,15 +41,10 @@ export const PRICE_ROOM_ATTRIBUTE = "data-ra-next-price-room";
 export const PRICE_VALUES_ATTRIBUTE = "data-ra-next-price-values";
 const STYLE_ATTRIBUTE = "data-ra-next-price-comparison-style";
 
-/** Below this width the list and the chart stand one above the other. */
-const SIDE_WIDTH = 920;
-/** The narrowest list that shows prices of five digits and their changes on one line, in the widest font of the page. */
-const MINIMUM_LIST_WIDTH = 540;
-/** In line with the standard table of five competitors above it. Hotel names of 22 characters fit. */
-const MAXIMUM_LIST_WIDTH = 776;
-const COLUMN_GAP = 24;
 /** Below this width the change stands under its price. */
 const ONE_LINE_WIDTH = 520;
+/** The part of the width for each number of guests. The names take the rest. */
+const COLUMN_SHARE = 0.17;
 /** With less room for the names, only the chosen number of guests keeps its changes. */
 const MINIMUM_NAME_WIDTH = 110;
 const TABLE_HEAD_HEIGHT = 29;
@@ -56,33 +52,25 @@ const ROW_HEIGHT = 33;
 const TWO_LINE_ROW_HEIGHT = 45;
 const NOTICE_HEIGHT = 20;
 const TITLE_HEIGHT = 24;
+const CHART_HEIGHT = 220;
 const FOOT_HEIGHT = 28;
-const SIDE_CHART_HEIGHT = 220;
-const STACKED_CHART_HEIGHT = 200;
 
 export interface PriceComparisonRenderState {
     axis: PriceAxis;
     choices: Readonly<PriceComparisonChoices>;
     /** Null until something was read. */
     comparison: PriceComparison | null;
-    /** Stands in for the list and the chart when there is nothing to show. */
+    /** Says why there is no price. It takes the place of the chart, and that of the list too when no competitor is known. */
     emptyText: string | null;
+    mealTypes: readonly string[];
     notice: string | null;
     /** The prices of today are still on their way, so older ones must not look like them. */
     pending: boolean;
+    roomTypes: readonly string[];
     showsValues: boolean;
     /** As in 2026-08-12. */
     today: string;
     width: number;
-}
-
-interface PriceLayout {
-    bodyHeight: number;
-    chartHeight: number;
-    chartWidth: number;
-    isNarrow: boolean;
-    isSide: boolean;
-    listWidth: number;
 }
 
 interface PriceRow {
@@ -100,21 +88,16 @@ interface Frame {
     drawn: string;
     drawnComparison: PriceComparison | null;
     empty: HTMLElement;
-    filters: HTMLElement;
     guest: HTMLElement;
     guestButtons: HTMLButtonElement[];
-    headMain: HTMLElement;
-    heading: HTMLElement;
-    headSide: HTMLElement;
     hoveredId: string | null;
-    isSide: boolean | null;
     list: HTMLElement;
-    mealSelect: HTMLSelectElement;
+    meals: ChoiceButtons;
     notice: HTMLElement;
     order: HTMLElement;
     pickedId: string | null;
     plot: HTMLElement;
-    roomSelect: HTMLSelectElement;
+    rooms: ChoiceButtons;
     rowKeys: string;
     rows: Map<string, PriceRow>;
     tableBody: HTMLTableSectionElement;
@@ -152,23 +135,28 @@ export function renderPriceComparison(root: HTMLElement, state: PriceComparisonR
     const frame = frames.get(root) ?? createFrame(root);
     const { choices, comparison, emptyText } = state;
     const facilities = comparison === null ? null : sortByLatestPrice(comparison, choices.guestCount);
-    const layout = resolvePriceLayout(state.width, facilities?.length ?? choices.rowCount);
-    arrange(root, frame, layout);
+    const isNarrow = state.width < ONE_LINE_WIDTH;
+    const rowsHeight = (facilities?.length ?? choices.rowCount) * (isNarrow ? TWO_LINE_ROW_HEIGHT : ROW_HEIGHT);
+    root.toggleAttribute("data-narrow", isNarrow);
+    root.style.setProperty("--ra-next-price-column", `${Math.round(state.width * COLUMN_SHARE)}px`);
+    frame.body.style.height = `${
+        TABLE_HEAD_HEIGHT + rowsHeight + NOTICE_HEIGHT * (isNarrow ? 2 : 1) + TITLE_HEIGHT + CHART_HEIGHT + FOOT_HEIGHT
+    }px`;
     root.setAttribute("aria-busy", String(state.pending));
 
-    const isEmpty = emptyText !== null;
-    setText(frame.empty, emptyText ?? "");
-    frame.empty.hidden = !isEmpty;
-    frame.list.hidden = isEmpty;
-    frame.trend.hidden = isEmpty;
-    // Hidden controls keep their space, so the filters stay where they are.
-    frame.guest.style.visibility = isEmpty ? "hidden" : "";
-    frame.base.element.style.visibility = isEmpty || comparison === null ? "hidden" : "";
+    // The hotels stay in the list, so trying the filters one after another does not take it away.
+    const isBlank = emptyText !== null && (comparison === null || comparison.facilities.length < 2);
+    setText(frame.empty, isBlank ? emptyText : "");
+    frame.empty.hidden = !isBlank;
+    frame.list.hidden = isBlank;
+    frame.trend.hidden = isBlank;
+    // The hidden control keeps its space, so the filters stay where they are.
+    frame.base.element.style.visibility = emptyText !== null || comparison === null ? "hidden" : "";
     // Writing the same sentence again would make a screen reader repeat it.
     setText(frame.notice, state.notice ?? "");
 
-    fillSelect(frame.roomSelect, "すべての部屋タイプ", comparison?.roomTypes ?? [], choices.roomType);
-    fillSelect(frame.mealSelect, "すべての食事", comparison?.mealTypes ?? [], choices.mealType);
+    frame.rooms.show(listFilterChoices(state.roomTypes, choices.roomType), choices.roomType ?? "");
+    frame.meals.show(listFilterChoices(state.mealTypes, choices.mealType), choices.mealType ?? "");
     const latest = comparison?.days.at(-1) ?? null;
     const isFromToday = state.pending || latest === null || latest.date === state.today;
     setText(frame.order, isFromToday ? "安い順" : `${formatMonthDay(latest.date)}の価格が安い順`);
@@ -179,45 +167,16 @@ export function renderPriceComparison(root: HTMLElement, state: PriceComparisonR
         button.setAttribute("aria-pressed", String(isChosen));
         button.parentElement?.toggleAttribute("data-chosen", isChosen);
     }
-    setText(frame.guest, `${choices.guestCount}名`);
+    setText(frame.guest, `${choices.guestCount}名の推移`);
 
-    if (!isEmpty) {
+    if (!isBlank) {
         renderRows(frame, state, facilities);
         root.removeAttribute("data-tight");
         root.toggleAttribute("data-tight", frame.order.clientWidth < MINIMUM_NAME_WIDTH);
-        renderTrend(frame, state, layout, facilities ?? []);
+        renderTrend(frame, state, facilities ?? []);
     }
     frame.pickedId = choices.facilityId;
     showHighlight(frame);
-}
-
-function resolvePriceLayout(width: number, rowCount: number): PriceLayout {
-    const isSide = width >= SIDE_WIDTH;
-    const isNarrow = width < ONE_LINE_WIDTH;
-    const listHeight = TABLE_HEAD_HEIGHT + rowCount * (isNarrow ? TWO_LINE_ROW_HEIGHT : ROW_HEIGHT);
-    if (isSide) {
-        const listWidth = Math.min(
-            MAXIMUM_LIST_WIDTH,
-            Math.round(MINIMUM_LIST_WIDTH + (width - SIDE_WIDTH) / 2)
-        );
-        const bodyHeight = Math.max(SIDE_CHART_HEIGHT + FOOT_HEIGHT, listHeight + NOTICE_HEIGHT);
-        return {
-            bodyHeight,
-            chartHeight: bodyHeight - FOOT_HEIGHT,
-            chartWidth: width - listWidth - COLUMN_GAP,
-            isNarrow,
-            isSide,
-            listWidth
-        };
-    }
-    return {
-        bodyHeight: listHeight + NOTICE_HEIGHT * (isNarrow ? 2 : 1) + TITLE_HEIGHT + STACKED_CHART_HEIGHT + FOOT_HEIGHT,
-        chartHeight: STACKED_CHART_HEIGHT,
-        chartWidth: width,
-        isNarrow,
-        isSide,
-        listWidth: width
-    };
 }
 
 function createFrame(root: HTMLElement): Frame {
@@ -232,22 +191,18 @@ function createFrame(root: HTMLElement): Frame {
         element.append(...children);
         return element;
     };
-    const select = (attribute: string, name: string): HTMLSelectElement => {
-        const element = documentHost.createElement("select");
-        element.setAttribute(attribute, "");
-        element.setAttribute("aria-label", name);
-        return element;
+    const filter = (name: string, { element }: ChoiceButtons): HTMLElement => {
+        const label = part("span", "filter-name", name);
+        // The group of buttons already carries the name.
+        label.setAttribute("aria-hidden", "true");
+        return part("div", "filter", label, element);
     };
 
     const title = part("h3", "title", "最安値の比較");
     const heading = part("div", "heading", title, part("span", "unit", "円、税込"));
     const base = createChoiceButtons(documentHost, PRICE_BASE_ATTRIBUTE, "差の基準");
-    const roomSelect = select(PRICE_ROOM_ATTRIBUTE, "部屋タイプ");
-    const mealSelect = select(PRICE_MEAL_ATTRIBUTE, "食事");
-    const filters = part("div", "filters", roomSelect, mealSelect);
-    const guest = part("strong", "guest");
-    const headMain = part("div", "head-main");
-    const headSide = part("div", "head-side");
+    const rooms = createChoiceButtons(documentHost, PRICE_ROOM_ATTRIBUTE, "部屋タイプ");
+    const meals = createChoiceButtons(documentHost, PRICE_MEAL_ATTRIBUTE, "食事");
 
     const order = part("th", "order");
     order.scope = "col";
@@ -273,15 +228,20 @@ function createFrame(root: HTMLElement): Frame {
     notice.setAttribute("role", "status");
     const list = part("div", "list", table, notice);
 
+    const guest = part("strong", "guest");
     const plot = part("div", "plot");
     const caption = part("span", "caption");
     const values = part("button", "values");
     values.type = "button";
     values.setAttribute(PRICE_VALUES_ATTRIBUTE, "");
-    const trend = part("div", "trend", plot, part("div", "foot", caption, values));
+    const trend = part("div", "trend", guest, plot, part("div", "foot", caption, values));
     const empty = part("p", "empty");
     const body = part("div", "body", list, trend, empty);
-    root.replaceChildren(part("div", "head", headMain, headSide), body);
+    root.replaceChildren(
+        part("div", "head", heading, base.element),
+        part("div", "filters", filter("部屋タイプ", rooms), filter("食事", meals)),
+        body
+    );
     root.setAttribute("aria-label", title.textContent);
     explainCutNames(tableBody, "[data-part=\"name\"]", "[data-part=\"name-text\"]");
     explainCutNames(plot, "th");
@@ -295,21 +255,16 @@ function createFrame(root: HTMLElement): Frame {
         drawn: "",
         drawnComparison: null,
         empty,
-        filters,
         guest,
         guestButtons,
-        headMain,
-        heading,
-        headSide,
         hoveredId: null,
-        isSide: null,
         list,
-        mealSelect,
+        meals,
         notice,
         order,
         pickedId: null,
         plot,
-        roomSelect,
+        rooms,
         rowKeys: "",
         rows: new Map(),
         tableBody,
@@ -332,27 +287,6 @@ function createFrame(root: HTMLElement): Frame {
     tableBody.addEventListener("focusout", leave);
     frames.set(root, frame);
     return frame;
-}
-
-/** Each control stands next to what it changes, which depends on how the list and the chart are placed. */
-function arrange(root: HTMLElement, frame: Frame, layout: PriceLayout): void {
-    root.setAttribute("data-layout", layout.isSide ? "side" : "stacked");
-    root.toggleAttribute("data-narrow", layout.isNarrow);
-    root.style.setProperty("--ra-next-price-list", `${layout.listWidth}px`);
-    frame.body.style.height = `${layout.bodyHeight}px`;
-    frame.plot.style.height = `${layout.chartHeight}px`;
-    if (frame.isSide === layout.isSide) {
-        return;
-    }
-    frame.isSide = layout.isSide;
-    if (layout.isSide) {
-        frame.headMain.replaceChildren(frame.heading, frame.base.element);
-        frame.headSide.replaceChildren(frame.guest, frame.filters);
-    } else {
-        frame.headMain.replaceChildren(frame.heading, frame.filters);
-        frame.headSide.replaceChildren(frame.base.element);
-        frame.trend.prepend(frame.guest);
-    }
 }
 
 function listBases(
@@ -424,9 +358,9 @@ function renderRows(
                 continue;
             }
             cell.toggleAttribute("data-chosen", guestCount === choices.guestCount);
-            setPriceCell(cell, comparison === null || facility === null || latest === null || pending
+            setPriceCell(cell, comparison === null || facility === null || pending
                 ? null
-                : describeCell({ ...state, comparison }, facility, guestCount, latest));
+                : latest === null ? NO_PRICE : describeCell({ ...state, comparison }, facility, guestCount, latest));
         }
     }
 }
@@ -468,6 +402,8 @@ interface PriceCell {
     tip: string;
 }
 
+const NO_PRICE: PriceCell = { change: null, price: MISSING_VALUE, spoken: "価格なし", tip: "" };
+
 function describeCell(
     state: PriceComparisonRenderState & { comparison: PriceComparison },
     facility: PriceFacility,
@@ -477,7 +413,7 @@ function describeCell(
     const { axis, choices, comparison } = state;
     const entry = comparison.read(guestCount, facility.id, latest);
     if (entry === null) {
-        return { change: null, price: MISSING_VALUE, spoken: "価格なし", tip: "" };
+        return NO_PRICE;
     }
     const price = formatPrice(entry.price);
     const source = describeSource(entry, choices);
@@ -555,10 +491,9 @@ function setPriceCell(cell: HTMLElement, content: PriceCell | null): void {
 function renderTrend(
     frame: Frame,
     state: PriceComparisonRenderState,
-    layout: PriceLayout,
     facilities: readonly PriceFacility[]
 ): void {
-    const { axis, choices, comparison, today } = state;
+    const { axis, choices, comparison, today, width } = state;
     const documentHost = frame.plot.ownerDocument;
     const message = describeMissingTrend(state);
     const isDrawable = comparison !== null && message === null;
@@ -571,7 +506,7 @@ function renderTrend(
     setText(frame.values, showsValues ? "グラフで見る" : "表で見る");
 
     const inputs = JSON.stringify([
-        layout.chartWidth, layout.chartHeight, choices.guestCount, choices.mealType, choices.roomType, message, showsValues, today
+        width, choices.guestCount, choices.mealType, choices.roomType, message, showsValues, today
     ]);
     if (frame.drawn === inputs && frame.drawnComparison === comparison) {
         return;
@@ -598,9 +533,9 @@ function renderTrend(
         axis,
         comparison,
         guestCount: choices.guestCount,
-        height: layout.chartHeight,
+        height: CHART_HEIGHT,
         today,
-        width: layout.chartWidth
+        width
     });
     frame.plot.replaceChildren(frame.chart.element);
     if (hadFocus) {
@@ -609,7 +544,10 @@ function renderTrend(
 }
 
 /** Null when there is something to draw, empty while it is still on its way. */
-function describeMissingTrend({ choices, comparison, pending }: PriceComparisonRenderState): string | null {
+function describeMissingTrend({ choices, comparison, emptyText, pending }: PriceComparisonRenderState): string | null {
+    if (emptyText !== null) {
+        return emptyText;
+    }
     const days = comparison?.days ?? [];
     if (comparison !== null && days.length >= 2) {
         const hasPrices = days.some((day) => comparison.facilities.some((facility) => (
@@ -660,21 +598,12 @@ function showHighlight(frame: Frame): void {
     frame.chart?.highlight(highlightedId);
 }
 
-/** The chosen name stays in the list even when this stay date has no such price. */
-function fillSelect(select: HTMLSelectElement, all: string, names: readonly string[], selected: string | null): void {
-    const options = [
-        { text: all, value: "" },
-        ...[...names, ...(selected === null || names.includes(selected) ? [] : [selected])].map((name) => ({ text: name, value: name }))
+/** The chosen name stays even when this stay date has no such price. */
+function listFilterChoices(names: readonly string[], selected: string | null): Choice[] {
+    return [
+        { label: "すべて", value: "" },
+        ...sortPriceConditionNames(selected === null ? names : [...names, selected]).map((name) => ({ label: name, value: name }))
     ];
-    if (options.length !== select.options.length || options.some(({ value }, index) => select.options[index]?.value !== value)) {
-        select.replaceChildren(...options.map(({ text, value }) => {
-            const option = select.ownerDocument.createElement("option");
-            option.value = value;
-            option.textContent = text;
-            return option;
-        }));
-    }
-    select.value = selected ?? "";
 }
 
 function setText(element: HTMLElement, text: string): void {
@@ -697,26 +626,15 @@ ${root} button {
     margin: 0; padding: 0; border: 0; background: transparent; color: inherit;
     font: inherit; letter-spacing: inherit; cursor: pointer;
 }
-${root} :is(button, select):focus-visible { outline: 2px solid ${NEXT_UI.accent}; outline-offset: 1px; }
-${root} :is([data-part="head-main"], [data-part="head-side"]) {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; min-width: 0;
-    height: ${NEXT_UI.controlHeight}px; margin-bottom: 8px;
-}
-${root}[data-layout="side"] :is([data-part="head"], [data-part="body"]) {
-    display: grid; grid-template-columns: var(--ra-next-price-list) minmax(0, 1fr); column-gap: ${COLUMN_GAP}px;
-}
-${root}[data-layout="stacked"] [data-part="head-side"] { justify-content: flex-end; margin-bottom: 4px; }
-${root}[data-narrow] [data-part="head-main"] { flex-wrap: wrap; height: ${NEXT_UI.controlHeight * 2 + 8}px; }
+${root} button:focus-visible { position: relative; z-index: 1; outline: 2px solid ${NEXT_UI.accent}; outline-offset: 1px; }
+${part("head")} { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; height: ${NEXT_UI.controlHeight}px; }
+${root}[data-narrow] [data-part="head"] { flex-wrap: wrap; height: ${NEXT_UI.controlHeight * 2 + 8}px; }
 ${part("heading")} { display: flex; flex: none; align-items: baseline; gap: 8px; white-space: nowrap; }
 ${root} :is([data-part="title"], [data-part="guest"]) { font-size: 16px; font-weight: 600; }
-${root} :is([data-part="unit"], [data-part="caption"]) { color: ${NEXT_UI.sub}; font-size: 12px; }
-${part("filters")} { display: flex; flex: none; gap: 8px; }
-${root} select {
-    width: 128px; height: ${NEXT_UI.controlHeight}px; padding: 0 8px; border: 1px solid ${NEXT_UI.line};
-    border-radius: ${NEXT_UI.radius}px; background: #fff; color: inherit; font: inherit; appearance: auto;
-}
-${root} select[${PRICE_ROOM_ATTRIBUTE}] { width: 168px; }
-${root} :is([data-part="list"], [data-part="trend"]) { min-width: 0; }
+${root} :is([data-part="unit"], [data-part="caption"], [data-part="filter-name"]) { color: ${NEXT_UI.sub}; font-size: 12px; }
+${part("filters")} { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 8px 0; }
+${part("filter")} { display: flex; align-items: center; gap: 8px; min-width: 0; }
+${part("filter-name")} { flex: none; white-space: nowrap; }
 ${part("prices")} { width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; }
 ${part("prices")} :is(th, td) {
     height: ${ROW_HEIGHT}px; padding: 0; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft}; background: transparent;
@@ -741,7 +659,8 @@ ${root} tr[data-own] [data-part="name"] > svg { color: ${NEXT_UI.accent}; stroke
 ${root} tr[data-own] :is([data-part="name-text"], [data-part="price"]) { font-weight: 600; }
 ${part("name-text")} { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 ${part("amount")} {
-    display: flex; align-items: baseline; justify-content: flex-end; gap: 4px; padding: 0 8px 0 4px; font-variant-numeric: tabular-nums;
+    display: flex; align-items: baseline; justify-content: flex-end; gap: 4px; min-width: var(--ra-next-price-column); padding: 0 8px 0 4px;
+    font-variant-numeric: tabular-nums;
 }
 ${part("price")} { min-width: 48px; }
 ${part("change")} { min-width: 40px; font-size: 12px; }
@@ -755,7 +674,8 @@ ${part("notice")} {
     height: ${NOTICE_HEIGHT}px; overflow: hidden; color: ${NEXT_UI.notableText}; font-size: 12px; line-height: ${NOTICE_HEIGHT}px;
 }
 ${root}[data-narrow] [data-part="notice"] { height: ${NOTICE_HEIGHT * 2}px; }
-${root}[data-layout="stacked"] [data-part="guest"] { display: block; height: ${TITLE_HEIGHT}px; line-height: ${TITLE_HEIGHT}px; }
+${part("guest")} { display: block; height: ${TITLE_HEIGHT}px; line-height: ${TITLE_HEIGHT}px; }
+${part("plot")} { height: ${CHART_HEIGHT}px; }
 ${part("plot")}[data-view="message"] {
     display: grid; place-items: center; padding: 0 16px; border-radius: ${NEXT_UI.radius}px; background: #F5F7F9; text-align: center;
 }
@@ -771,10 +691,12 @@ ${part("foot")} { display: flex; align-items: center; justify-content: space-bet
 ${part("values")} { color: ${NEXT_UI.accentText}; white-space: nowrap; }
 ${part("values")}:hover { text-decoration: underline; }
 ${part("empty")} {
-    display: grid; grid-column: 1 / -1; place-items: center; height: 100%; padding: 0 16px;
+    display: grid; place-items: center; height: 100%; padding: 0 16px;
     border-radius: ${NEXT_UI.radius}px; background: #F5F7F9; text-align: center;
 }
 ${getChoiceButtonStyles(root, 88)}
+${part("filters")} [data-part="choices"] { flex: 0 1 auto; flex-wrap: wrap; row-gap: 4px; }
+${part("filters")} [data-part="choice"] { width: auto; padding: 0 12px; white-space: nowrap; }
 ${getTableCellStyles(root)}
 ${getPriceChartStyles(root)}
 ${getTextTooltipStyles(root)}
