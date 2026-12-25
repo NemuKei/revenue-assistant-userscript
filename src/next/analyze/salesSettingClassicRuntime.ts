@@ -1,4 +1,5 @@
 import type { CurveSegment } from "../../curveCore";
+import type { NextFacilityContext } from "../facilityContext";
 import { getJstTodayDate } from "../jstToday";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
@@ -75,6 +76,8 @@ export interface SalesSettingClassicRuntimeHandle {
 
 export interface StartSalesSettingClassicRuntimeOptions {
     dataSource?: BookingCurveReferenceDataSource;
+    /** Tells which facility was confirmed for a stay date, so no other part has to ask for it. */
+    onFacility?: (stayDate: string, facility: NextFacilityContext) => void;
     performanceRecorder?: NextPerformanceRecorder;
     rankStatusDataSource?: BookingCurveRankStatusDataSource;
     resolveAsOfDate?: (documentHost: Document) => string | null;
@@ -325,6 +328,10 @@ export function startSalesSettingClassicRuntime(
             blockMismatchedContext();
             return;
         }
+        options.onFacility?.(stayDate, {
+            facilityId: hotelResult.facilityId,
+            facilityLabel: hotelResult.facilityLabel
+        });
         activeScopes = hotelResult.scopes;
         updateAnalyzePerformanceCohort(hotelResult);
         storeScopeData(hotelResult);

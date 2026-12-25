@@ -23,6 +23,10 @@ const comparison = await importBundledTypeScript(
     "../src/next/analyze/priceComparison.ts",
     import.meta.url
 );
+const roomConditions = await importBundledTypeScript(
+    "../src/next/analyze/roomPriceConditions.ts",
+    import.meta.url
+);
 const [entrySource, storeSource] = await Promise.all([
     readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/next/analyze/competitorHistorySnapshotStore.ts", import.meta.url), "utf8")
@@ -154,7 +158,24 @@ const invalidFacilityDataSource = dataSourceModule.createCompetitorHistoryDataSo
 assert.equal((await invalidFacilityDataSource.load("20260812")).reason, "facility-response-invalid");
 invalidFacilityDataSource.stop();
 
-assert.match(entrySource, /startCompetitorHistoryRuntime\(document, window, \{ choices: priceChoices, performanceRecorder \}\)/u);
+const toldFacilityDataSource = dataSourceModule.createCompetitorHistoryDataSource({
+    readFacility: async (stayDate) => ({ facilityId: `yad:told-${stayDate}`, facilityLabel: "施設A（mock）" }),
+    seriesReader: async ({ key }) => ({ status: "ready", records: [{ snapshotKey: key.join("|") }] }),
+    transport: { async read() { throw new Error("a facility that is known already must not be asked for"); } },
+    windowHost: {}
+});
+const toldFacility = await toldFacilityDataSource.load("20260812");
+assert.equal(toldFacility.facilityId, "yad:told-20260812");
+assert.deepEqual(toldFacility.records, [{ snapshotKey: "yad:told-20260812|20260812" }]);
+toldFacilityDataSource.stop();
+
+assert.equal(entrySource.split("createCompetitorHistoryWriter({ windowHost: window })").length, 2);
+assert.equal(
+    entrySource.split("writer: competitorHistoryWriter").length,
+    3,
+    "the competitor tab and the room cards must share one writer, so a stay date is fetched once"
+);
+assert.match(entrySource, /readFacility: facilityRelay\.read/u, "the room cards must not ask for the facility themselves");
 assert.match(storeSource, /NEXT_COMPETITOR_HISTORY_RETENTION_LIMIT = 720/u);
 assert.match(storeSource, /store\.add\(record\)/u);
 assert.match(storeSource, /store\.delete\(snapshotKey\)/u);
@@ -395,9 +416,106 @@ assert.equal(corruptRecordResult.reason, "storage-failed");
 assert.equal(corruptRecordWriterRequests.length, 0);
 corruptRecordWriter.stop();
 
+const sharedRequests = [];
+const sharedByKey = new Map();
+const sharedWriter = writerModule.createCompetitorHistoryWriter({
+    lockRunner: async (_name, _signal, run) => run(),
+    now: () => fixedNow,
+    store: {
+        async addAndPrune(record) {
+            sharedByKey.set(record.snapshotKey, record);
+            return { status: "stored", deletedCount: 0 };
+        },
+        async readBySnapshotKey(snapshotKey) { return sharedByKey.get(snapshotKey) ?? null; }
+    },
+    transport: {
+        async read(request) {
+            sharedRequests.push(request.kind);
+            return request.kind === "competitors"
+                ? [{ yad_no: "competitor-a", name: "競合A（mock）" }]
+                : createWriterPricePayload();
+        }
+    },
+    windowHost: { indexedDB: {}, location: { origin: "https://ra.jalan.net" }, navigator: {} }
+});
+const sharedCaptures = await Promise.all([1, 2].map(() => sharedWriter.capture({
+    existingRecords: [],
+    facilityId: "yad:fixture",
+    stayDate: "20260812"
+})));
+assert.deepEqual(sharedCaptures.map(({ records: { length }, status }) => [status, length]), [["stored", 6], ["stored", 6]]);
+assert.equal(sharedRequests.length, 7, "a second place must join the batch that is under way");
+sharedWriter.stop();
+
+for (const [status, isRefused] of [[401, true], [403, true], [429, true], [500, undefined]]) {
+    let requestCount = 0;
+    const refusedWriter = writerModule.createCompetitorHistoryWriter({
+        lockRunner: async (_name, _signal, run) => run(),
+        now: () => fixedNow,
+        store: {
+            async addAndPrune() { throw new Error("a refused batch must not be stored"); },
+            async readBySnapshotKey() { return null; }
+        },
+        windowHost: {
+            fetch: async () => {
+                requestCount += 1;
+                return { ok: false, status };
+            },
+            indexedDB: {},
+            location: { origin: "https://ra.jalan.net" },
+            navigator: {}
+        }
+    });
+    const refused = await refusedWriter.capture({ existingRecords: [], facilityId: "yad:fixture", stayDate: "20260812" });
+    assert.deepEqual([refused.status, refused.reason, refused.isRefused], ["error", "request-failed", isRefused]);
+    assert.equal(requestCount, 1, "nothing more may be asked for after a failed request");
+    refusedWriter.stop();
+}
+
+checkRoomConditions();
 await checkClassicCompetitorHistoryBeyondSeriesLimit();
 
 console.log("Next Analyze competitor history checks passed");
+
+/** The name of a room says what it is compared with. Only another choice is kept in the browser. */
+function checkRoomConditions() {
+    const describe = (condition) => condition === null
+        ? null
+        : `${condition.roomType} ${condition.guestCount} ${condition.mealType}`;
+    assert.deepEqual([
+        "シングル", "禁煙シングルルーム", "セミダブル", "スタンダードダブル", "ツイン【喫煙】", "トリプル", "フォース", "4ベッドルーム", "和室10畳", "スイート", "コネクティング"
+    ].map((name) => describe(roomConditions.getDefaultRoomPriceCondition(name))), [
+        "シングル 1 素泊まり", "シングル 1 素泊まり", "セミダブル 1 素泊まり", "ダブル 2 素泊まり", "ツイン 2 素泊まり", "トリプル 3 素泊まり",
+        "フォース 4 素泊まり", "フォース 4 素泊まり", "和室 2 素泊まり", "スイート 2 素泊まり", null
+    ]);
+    const items = new Map();
+    const storage = {
+        getItem: (key) => items.get(key) ?? null,
+        removeItem: (key) => { items.delete(key); },
+        setItem: (key, value) => { items.set(key, value); }
+    };
+    const usual = roomConditions.getDefaultRoomPriceCondition("ツイン");
+    const chosen = { guestCount: 3, mealType: null, roomType: "トリプル" };
+    const conditions = roomConditions.createRoomPriceConditions(storage);
+    conditions.write("yad:1", "ツイン", chosen);
+    conditions.write("yad:1", "シングル", roomConditions.getDefaultRoomPriceCondition("シングル"));
+    assert.deepEqual([...items], [["revenue-assistant:next:room-prices:v1:yad%3A1", JSON.stringify({ ツイン: chosen })]]);
+    assert.deepEqual(roomConditions.createRoomPriceConditions(storage).read("yad:1", "ツイン"), chosen);
+    assert.deepEqual(conditions.read("yad:2", "ツイン"), usual, "every facility has conditions of its own");
+    conditions.write("yad:1", "ツイン", usual);
+    assert.equal(items.size, 0);
+    for (const broken of ["{", "[]", "null", JSON.stringify({ ツイン: { guestCount: 5, mealType: null, roomType: null } })]) {
+        items.set("revenue-assistant:next:room-prices:v1:yad%3A3", broken);
+        assert.deepEqual(roomConditions.createRoomPriceConditions(storage).read("yad:3", "ツイン"), usual);
+    }
+    const withoutStorage = roomConditions.createRoomPriceConditions({
+        getItem() { throw new Error("blocked"); },
+        removeItem() { throw new Error("blocked"); },
+        setItem() { throw new Error("blocked"); }
+    });
+    withoutStorage.write("yad:1", "ツイン", chosen);
+    assert.deepEqual(withoutStorage.read("yad:1", "ツイン"), chosen, "without storage a choice lasts as long as the page");
+}
 
 async function checkClassicCompetitorHistoryBeyondSeriesLimit() {
     const indexedDB = createFakeIndexedDb();

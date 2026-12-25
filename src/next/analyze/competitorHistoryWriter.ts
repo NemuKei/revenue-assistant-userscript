@@ -12,6 +12,7 @@ import {
 import {
     createBrowserNextReadTransport,
     buildNextReadUrl,
+    NextReadHttpError,
     type NextReadRequest,
     type NextReadTransport
 } from "../live/nextReadTransport";
@@ -62,6 +63,8 @@ export type CompetitorHistoryCaptureResult =
             | "invalid-context"
             | "request-failed"
             | "storage-failed";
+        /** The server does not want further requests: 401, 403 or 429. */
+        isRefused?: true;
     };
 
 export interface CompetitorHistoryWriter {
@@ -296,7 +299,8 @@ async function captureCompetitorHistorySnapshot(options: {
     } catch (error: unknown) {
         return {
             status: "error",
-            reason: options.signal.aborted || isAbortError(error) ? "aborted" : "request-failed"
+            reason: options.signal.aborted || isAbortError(error) ? "aborted" : "request-failed",
+            ...(isRefusal(error) ? { isRefused: true as const } : {})
         };
     }
     const competitorSet = parseCompetitorSet(competitorsPayload);
@@ -321,7 +325,8 @@ async function captureCompetitorHistorySnapshot(options: {
                 ? "aborted"
                 : error instanceof InvalidCompetitorPricesResponseError
                     ? "competitor-prices-response-invalid"
-                    : "request-failed"
+                    : "request-failed",
+            ...(isRefusal(error) ? { isRefused: true as const } : {})
         };
     }
 
@@ -419,6 +424,10 @@ async function buildCapturedRecord(
 }
 
 class InvalidCompetitorPricesResponseError extends Error {}
+
+function isRefusal(error: unknown): boolean {
+    return error instanceof NextReadHttpError && [401, 403, 429].includes(error.status);
+}
 
 async function mapWithConcurrency<TInput, TOutput>(
     values: readonly TInput[],

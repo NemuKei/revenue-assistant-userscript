@@ -44,17 +44,22 @@ const expectedSources = [
     "src/next/analyze/competitorHistoryRuntime.ts",
     "src/next/analyze/competitorHistorySnapshotStore.ts",
     "src/next/analyze/competitorHistoryWriter.ts",
+    "src/next/analyze/facilityRelay.ts",
     "src/next/analyze/priceConditionFilter.ts",
     "src/next/analyze/priceComparison.ts",
     "src/next/analyze/priceComparisonChart.ts",
     "src/next/analyze/priceComparisonRuntime.ts",
     "src/next/analyze/priceComparisonView.ts",
+    "src/next/analyze/priceFeed.ts",
     "src/next/analyze/priceFormat.ts",
     "src/next/analyze/priceTrendComparisonDataSource.ts",
     "src/next/analyze/priceTrendComparisonModel.ts",
     "src/next/analyze/priceTrendComparisonRuntime.ts",
     "src/next/analyze/priceTrendCaptureStore.ts",
     "src/next/analyze/priceTrendCaptureWriter.ts",
+    "src/next/analyze/roomPriceConditions.ts",
+    "src/next/analyze/roomPriceRuntime.ts",
+    "src/next/analyze/roomPriceView.ts",
     "src/next/analyze/viewportTooltipPosition.ts",
     "src/next/analyze/salesSettingClassicModel.ts",
     "src/next/analyze/salesSettingClassicRuntime.ts",
@@ -170,6 +175,7 @@ assert.match(artifactText, /data-ra-next-competitor-history-root/u);
 assert.match(artifactText, /data-ra-next-booking-curve-reference-root/u);
 assert.match(artifactText, /data-ra-next-booking-curve-rank-marker/u);
 assert.match(artifactText, /data-ra-next-sales-setting-classic-root/u);
+assert.match(artifactText, /data-ra-next-room-prices/u);
 assert.match(artifactText, /data-ra-next-price-trend-comparison-root/u);
 assert.match(artifactText, /最安値の比較/u);
 assert.doesNotMatch(artifactText, /最安値推移|data-ra-next-price-trend-(?:capture|panel)/u, "the retired price panels must stay absent");
@@ -237,10 +243,11 @@ assert.match(artifactText, /revenue-assistant-next-monthly-progress/u);
 assert.match(artifactText, /revenue-assistant-next-rank-learning/u);
 assert.equal(
     countMatches(artifactText, /\blocalStorage\b/gu),
-    3,
-    "monthly preferences and the read-only performance debug flag must be the only localStorage access"
+    4,
+    "monthly preferences, the conditions of the room prices and the read-only performance debug flag must be the only localStorage access"
 );
 assert.equal(countMatches(artifactText, /revenue-assistant:debug:fetch-performance/gu), 1);
+assert.equal(countMatches(artifactText, /revenue-assistant:next:room-prices:v1:/gu), 1);
 assert.doesNotMatch(artifactText, /\bsessionStorage\b/u, "Next must not keep session handoff state");
 assert.doesNotMatch(artifactText, /data-ra-next-adjustment-review-/u, "the retired Top review panel must stay absent");
 assert.match(artifactText, /GET/u);

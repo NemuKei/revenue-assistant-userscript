@@ -30,7 +30,7 @@ import {
     type PriceAxis,
     type PriceChart
 } from "./priceComparisonChart";
-import { sortPriceConditionNames } from "./priceConditionFilter";
+import { sortPriceConditionNames, type PriceConditionFilters } from "./priceConditionFilter";
 import { describePriceChange, formatPrice } from "./priceFormat";
 
 export const PRICE_BASE_ATTRIBUTE = "data-ra-next-price-base";
@@ -443,7 +443,7 @@ function describeCell(
 }
 
 /** What a filter already tells is not repeated. */
-function describeSource(entry: PriceEntry, choices: Readonly<PriceComparisonChoices>): string {
+export function describeSource(entry: PriceEntry, choices: Readonly<PriceConditionFilters>): string {
     return [
         choices.roomType === null ? entry.room : null,
         choices.mealType === null ? entry.meal : null
@@ -599,7 +599,7 @@ function showHighlight(frame: Frame): void {
 }
 
 /** The chosen name stays even when this stay date has no such price. */
-function listFilterChoices(names: readonly string[], selected: string | null): Choice[] {
+export function listFilterChoices(names: readonly string[], selected: string | null): Choice[] {
     return [
         { label: "すべて", value: "" },
         ...sortPriceConditionNames(selected === null ? names : [...names, selected]).map((name) => ({ label: name, value: name }))

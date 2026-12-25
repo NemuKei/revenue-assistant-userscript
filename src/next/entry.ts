@@ -4,10 +4,14 @@ import {
 } from "./runtimeLease";
 import { resolveNextRuntimeMarker } from "./runtimeMarker";
 import { startLiveCalendarCueRuntime } from "./live/liveCalendarCueRuntime";
+import { createCompetitorHistoryDataSource } from "./analyze/competitorHistoryDataSource";
 import { startCompetitorHistoryRuntime } from "./analyze/competitorHistoryRuntime";
+import { createCompetitorHistoryWriter } from "./analyze/competitorHistoryWriter";
+import { createFacilityRelay } from "./analyze/facilityRelay";
 import { startBookingCurveReferenceRuntime } from "./analyze/bookingCurveReferenceRuntime";
 import { createBookingCurveReferenceDataSource } from "./analyze/bookingCurveReferenceDataSource";
 import { startSalesSettingClassicRuntime } from "./analyze/salesSettingClassicRuntime";
+import { startRoomPriceRuntime } from "./analyze/roomPriceRuntime";
 import { createPriceComparisonChoices } from "./analyze/priceComparison";
 import { startPriceTrendComparisonRuntime } from "./analyze/priceTrendComparisonRuntime";
 import { createNextBookingCurveAcquisitionCoordinator } from "./bookingCurve/bookingCurveAcquisitionCoordinator";
@@ -76,7 +80,14 @@ function startNextCandidateRuntime(): void {
         performanceRecorder
     });
     const priceChoices = createPriceComparisonChoices();
-    startCompetitorHistoryRuntime(document, window, { choices: priceChoices, performanceRecorder });
+    // One writer for both places, so the prices of a stay date are fetched once.
+    const competitorHistoryWriter = createCompetitorHistoryWriter({ windowHost: window });
+    const facilityRelay = createFacilityRelay(document);
+    startCompetitorHistoryRuntime(document, window, {
+        choices: priceChoices,
+        performanceRecorder,
+        writer: competitorHistoryWriter
+    });
     startBookingCurveReferenceRuntime(document, window, {
         dataSource: createBookingCurveReferenceDataSource({
             acquisition: bookingCurveAcquisition,
@@ -91,8 +102,14 @@ function startNextCandidateRuntime(): void {
             documentHost: document,
             windowHost: window
         }),
+        onFacility: facilityRelay.announce,
         performanceRecorder,
         rankStatusDataSource: salesSettingRankReads.rankStatusDataSource
+    });
+    startRoomPriceRuntime(document, window, {
+        choices: priceChoices,
+        dataSource: createCompetitorHistoryDataSource({ readFacility: facilityRelay.read, windowHost: window }),
+        writer: competitorHistoryWriter
     });
     startPriceTrendComparisonRuntime(document, window, { choices: priceChoices });
     startBookingCurveAcquisitionRuntime(document, window, {

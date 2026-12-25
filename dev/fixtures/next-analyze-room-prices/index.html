@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:,">
+    <title>RAU Next room prices fixture</title>
+    <style>
+        /* Sizes measured on the standard page (2026-12-25). */
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #fff; color: #555; font: 14px/20px "Noto Sans", "Avenir Next", "Noto Sans JP", Meiryo, sans-serif; }
+        header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 50px; padding: 8px 18px; background: #2d7dc3; color: #fff; }
+        header strong { margin-right: auto; }
+        header button { min-height: 32px; border: 1px solid rgba(255,255,255,.7); border-radius: 4px; background: transparent; color: #fff; font: inherit; }
+        main { display: grid; grid-template-columns: 376px minmax(0, 1fr); }
+        aside { border-right: 1px solid #ccc; background: #f5f7f9; }
+        [data-mock-page] { padding: 38px 39px 0 24px; }
+        [data-mock-title] { height: 50px; font-size: 20px; }
+        [data-mock-tabs] { display: flex; gap: 6px; margin-top: 50px; border-bottom: 2px solid #2d7dc3; }
+        [data-mock-tabs] button { height: 32px; padding: 0 16px; border: 1px solid #ccc; border-bottom: 0; border-radius: 4px 4px 0 0; background: #fff; color: inherit; font: inherit; }
+        [data-mock-tabs] [aria-selected="true"] { background: #2d7dc3; color: #fff; }
+        [data-mock-content] { min-height: 900px; margin-top: 16px; }
+        [data-mock-cards] { position: relative; z-index: 0; padding-bottom: 140px; }
+        [data-mock-list] { height: 308px; background: #f5f7f9; }
+        [data-mock-card] { padding-top: 40px; }
+        [data-testid="suggestions-heading"] > div { display: flex; justify-content: space-between; height: 32px; }
+        [data-testid="suggestions-room-type-name"] { padding: 0 12px; border-left: 4px solid #2d7dc3; font: 600 20px/32px inherit; font-size: 20px; }
+        [data-testid="suggestions-latest-reflection-at"] { font-size: 12px; line-height: 32px; }
+        [data-testid="suggestions-detail-wrapper"] { display: inline-flex; flex-direction: column; width: 469px; height: 206px; margin-top: 14px; vertical-align: top; }
+        [data-mock-card][data-mock-size="tall"] [data-testid="suggestions-detail-wrapper"] { height: 246px; }
+        [data-mock-card][data-mock-size="low"] [data-testid="suggestions-detail-wrapper"] { height: 143px; }
+        [data-mock-card][data-mock-open] [data-testid="suggestions-detail-wrapper"] { height: 317px; }
+        [data-mock-current] { height: 95px; border: 1px solid #a9b9c9; border-radius: 4px; }
+        [data-testid="suggestions-custom-suggest-button"] { display: flex; align-items: center; justify-content: center; width: 190px; height: 32px; margin: 8px 0 0 140px; border: 1px solid #2d7dc3; border-radius: 4px; color: #2068b0; cursor: pointer; }
+        [data-testid="competitor-price-tax-included-text"] { height: 20px; }
+        [data-mock-table] { width: 777px; height: 524px; border: 1px solid #ccc; }
+        @media (max-width: 900px) {
+            main { display: block; }
+            aside { display: none; }
+            [data-mock-page] { padding: 16px; }
+            [data-mock-cards], [data-mock-content] { overflow: clip; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <strong>Revenue Assistant Analyze mock</strong>
+        <button type="button" data-mock-facility>施設A（mock）</button>
+        <button type="button" data-mock-next-date>翌日へ</button>
+        <button type="button" data-mock-route-away>別画面へ</button>
+        <button type="button" data-mock-route-back>Analyzeへ戻る</button>
+    </header>
+    <main>
+        <aside></aside>
+        <div data-mock-page>
+            <div data-mock-title>宿泊日</div>
+            <div data-mock-tabs role="tablist" aria-label="Analyze tabs">
+                <button type="button" role="tab" data-mock-tab="cards">販売設定</button>
+                <button type="button" role="tab" data-mock-tab="competitor">競合価格</button>
+                <button type="button" role="tab" data-mock-tab="none">別のタブ</button>
+            </div>
+            <div data-mock-content></div>
+        </div>
+    </main>
+    <script>
+        (() => {
+            const home = "/dev/fixtures/next-analyze-room-prices/";
+            const content = document.querySelector("[data-mock-content]");
+            const create = (markup) => {
+                const holder = document.createElement("template");
+                holder.innerHTML = markup.trim();
+                return holder.content.firstElementChild;
+            };
+            // The last room has a name that does not tell its type, and the lowest card.
+            const rooms = [["シングル", "tall"], ["ダブル", ""], ["ツイン", ""], ["禁煙ツイン（mock）", ""], ["フォース", ""], ["コネクティング", "low"]];
+            const contents = {
+                cards: () => create(`<div data-mock-cards>
+                    <div data-mock-list>一覧とブッキングカーブ</div>
+                    ${rooms.map(([name, size]) => `<div data-mock-card data-mock-size="${size}">
+                        <div data-testid="suggestions-heading"><div>
+                            <div><span data-testid="suggestions-room-type-name">${name}</span><span>販売室数 : 8 / 18</span></div>
+                            <div><span data-testid="suggestions-latest-reflection-at">最終変更履歴：9日前</span></div>
+                        </div></div>
+                        <div data-testid="suggestions-detail-wrapper">
+                            <div data-mock-current>標準の販売設定</div>
+                            <a data-testid="suggestions-custom-suggest-button">カスタム販売設定する</a>
+                        </div>
+                    </div>`).join("")}
+                </div>`),
+                competitor: () => create(`<div>
+                    <div data-testid="competitor-price-tax-included-text">標準の説明文</div>
+                    <div data-mock-table><span data-testid="competitor-filter-stay-num">人数</span></div>
+                </div>`),
+                none: () => create("<div>別のタブ</div>")
+            };
+            let tab = new URLSearchParams(location.search).get("tab") ?? "cards";
+            const show = (name) => {
+                tab = name;
+                for (const button of document.querySelectorAll("[data-mock-tab]")) {
+                    button.setAttribute("aria-selected", String(button.dataset.mockTab === name));
+                }
+                content.replaceChildren(contents[name]());
+                document.dispatchEvent(new Event("mock-shown"));
+            };
+            window.addEventListener("load", () => { document.dispatchEvent(new Event("mock-shown")); });
+            show(tab);
+            for (const button of document.querySelectorAll("[data-mock-tab]")) {
+                button.addEventListener("click", () => { show(button.dataset.mockTab); });
+            }
+            content.addEventListener("click", (event) => {
+                if (event.target.closest('[data-testid="suggestions-custom-suggest-button"]') !== null) {
+                    event.target.closest("[data-mock-card]").toggleAttribute("data-mock-open");
+                }
+            });
+            document.querySelector("[data-mock-facility]").addEventListener("click", (event) => {
+                event.currentTarget.textContent = event.currentTarget.textContent.includes("A") ? "施設B（mock）" : "施設A（mock）";
+                show(tab);
+            });
+            // The address changes first, then other parts of the page. The old cards go a moment later, and the new ones
+            // come later still.
+            document.querySelector("[data-mock-next-date]").addEventListener("click", () => {
+                const day = Number(/(\d{2})$/.exec(location.pathname)?.[1] ?? "12") + 1;
+                history.pushState({}, "", `${home}2026-08-${day}`);
+                setTimeout(() => { document.querySelector("[data-mock-title]").textContent = `${day}日`; }, 20);
+                setTimeout(() => { content.replaceChildren(); }, 170);
+                setTimeout(() => { show(tab); }, 500);
+            });
+            document.querySelector("[data-mock-route-away]").addEventListener("click", () => {
+                history.pushState({}, "", "/monthly-progress/2026-08");
+                content.replaceChildren();
+                dispatchEvent(new PopStateEvent("popstate"));
+            });
+            document.querySelector("[data-mock-route-back]").addEventListener("click", () => {
+                history.pushState({}, "", home);
+                show(tab);
+                dispatchEvent(new PopStateEvent("popstate"));
+            });
+        })();
+    </script>
+    <script type="module" src="/src/next/dev/analyzeRoomPriceFixtureEntry.ts"></script>
+</body>
+</html>

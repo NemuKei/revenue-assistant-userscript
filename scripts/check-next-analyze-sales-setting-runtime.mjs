@@ -82,6 +82,11 @@ async function verifyOverview(origin) {
                     selected: false
                 }
             ]);
+            assert.equal(
+                await page.locator("html").getAttribute("data-mock-sales-setting-facility"),
+                "20260812|yad:fixture",
+                "the confirmed facility must be handed on"
+            );
             const notable = page.locator(`${overviewSelector} [data-part="notable"]`);
             assert.deepEqual(await notable.allTextContents(), ["0 → +1"], "only a result against the change is marked");
             for (const locator of [

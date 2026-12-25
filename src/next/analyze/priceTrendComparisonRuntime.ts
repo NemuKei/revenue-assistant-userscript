@@ -1,13 +1,12 @@
 import { createPriceComparisonChoices, type PriceComparisonChoices } from "./priceComparison";
 import {
     startPriceComparisonRuntime,
-    type PriceCapture,
-    type PriceCaptureResult,
     type PriceComparisonRuntimeHandle,
     type PriceComparisonSurface,
     type PriceComparisonTab
 } from "./priceComparisonRuntime";
-import { formatPriceConditionRoomType } from "./priceConditionFilter";
+import { formatPriceConditionRoomType, PRICE_CONDITION_PRIMARY_ROOM_TYPES } from "./priceConditionFilter";
+import type { PriceCapture, PriceCaptureResult } from "./priceFeed";
 import {
     createPriceTrendCaptureWriter,
     PRICE_TREND_CAPTURE_ROOM_TYPES,
@@ -57,6 +56,7 @@ export function startPriceTrendComparisonRuntime(
         place: "above",
         recordKeyName: "recordKey",
         resolveSurface: resolvePriceTrendSurface,
+        roomTypes: PRICE_CONDITION_PRIMARY_ROOM_TYPES,
         rootAttribute: PRICE_TREND_ROOT_ATTRIBUTE
     };
     return startPriceComparisonRuntime(documentHost, windowHost, {

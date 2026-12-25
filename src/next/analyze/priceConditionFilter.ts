@@ -25,11 +25,7 @@ export interface PriceConditionFilters {
     roomType: string | null;
 }
 
-const FILTER_LABEL_ORDER = [
-    "素泊まり",
-    "朝食",
-    "夕食",
-    "朝夕食",
+const ROOM_TYPE_NAMES = [
     "シングル",
     "セミダブル",
     "ダブル",
@@ -40,10 +36,17 @@ const FILTER_LABEL_ORDER = [
     "和室",
     "和洋室"
 ] as const;
+const FILTER_LABEL_ORDER = [
+    "素泊まり",
+    "朝食",
+    "夕食",
+    "朝夕食",
+    ...ROOM_TYPE_NAMES
+] as const;
 
 export function formatPriceConditionRoomType(value: string): string {
     const normalized = value.trim().toLowerCase();
-    if (/four_beds|4_beds|quad|フォース/u.test(normalized)) {
+    if (/four_beds|4_beds|quad|フォース|[4４]\s*ベッド/u.test(normalized)) {
         return "フォース";
     }
     if (/single|シングル/u.test(normalized)) {
@@ -71,6 +74,12 @@ export function formatPriceConditionRoomType(value: string): string {
         return "和洋室";
     }
     return value.trim();
+}
+
+/** The room type a room of the hotel is named after, or null when its name does not tell. */
+export function findPriceConditionRoomType(roomLabel: string): string | null {
+    const name = formatPriceConditionRoomType(roomLabel);
+    return ROOM_TYPE_NAMES.find((known) => known === name) ?? null;
 }
 
 export function formatPriceConditionMealType(value: string): string {

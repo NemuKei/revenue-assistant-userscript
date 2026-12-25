@@ -16,12 +16,12 @@ import {
 import { createPriceComparisonChoices, type PriceComparisonChoices } from "./priceComparison";
 import {
     startPriceComparisonRuntime,
-    type PriceCapture,
-    type PriceCaptureResult,
     type PriceComparisonRuntimeHandle,
     type PriceComparisonSurface,
     type PriceComparisonTab
 } from "./priceComparisonRuntime";
+import { PRICE_CONDITION_PRIMARY_ROOM_TYPES } from "./priceConditionFilter";
+import type { PriceCapture, PriceCaptureResult } from "./priceFeed";
 import { isVisiblyRendered, parseAnalyzeStayDate } from "./standardAnalyzePage";
 
 const COMPETITOR_HISTORY_ROOT_ATTRIBUTE = "data-ra-next-competitor-history-root";
@@ -29,7 +29,7 @@ const COMPETITOR_HISTORY_ROOT_ATTRIBUTE = "data-ra-next-competitor-history-root"
 const STANDARD_TAX_TEXT_SELECTOR = '[data-testid="competitor-price-tax-included-text"]';
 const STANDARD_TABLE_CELL_SELECTOR = '[data-testid="competitor-filter-stay-num"]';
 /** One batch covers every room type and meal of a stay date. */
-const WHOLE_BATCH = "all";
+export const COMPETITOR_BATCH = "all";
 
 export interface StartCompetitorHistoryRuntimeOptions {
     /** Shared with the price trends, so both tabs show the same choice. */
@@ -51,7 +51,9 @@ export function startCompetitorHistoryRuntime(
         anchorSelector: STANDARD_TAX_TEXT_SELECTOR,
         axis: "date",
         buildComparison: buildCompetitorHistoryComparison,
-        capture: writer === null ? null : createCapture(writer, performance.markToday),
+        capture: writer === null ? null : createCompetitorCapture(writer, (result) => {
+            markResult(result, performance.markToday);
+        }),
         dataSource: options.dataSource ?? createCompetitorHistoryDataSource({ windowHost }),
         daysAhead: Number.POSITIVE_INFINITY,
         markers: {
@@ -64,6 +66,8 @@ export function startCompetitorHistoryRuntime(
         place: "below",
         recordKeyName: "snapshotKey",
         resolveSurface: resolveCompetitorHistorySurface,
+        // Found in the search over all room types, although no request asks for it alone.
+        roomTypes: [...PRICE_CONDITION_PRIMARY_ROOM_TYPES, "SEMI_DOUBLE"],
         rootAttribute: COMPETITOR_HISTORY_ROOT_ATTRIBUTE
     };
     return startPriceComparisonRuntime(documentHost, windowHost, {
@@ -86,17 +90,17 @@ function resolveCompetitorHistorySurface(documentHost: Document): PriceCompariso
         : { before: standardParts[position + 1] ?? null, parent };
 }
 
-function createCapture(
+export function createCompetitorCapture(
     writer: CompetitorHistoryWriter,
-    markToday: (outcome: NextPerformanceOutcome, source: NextPerformanceSource) => void
+    onResult: (result: CompetitorHistoryCaptureResult) => void
 ): PriceCapture {
     return {
         cancel: () => writer.cancel(),
-        keyOf: () => WHOLE_BATCH,
+        keyOf: () => COMPETITOR_BATCH,
         repeatsOnReturn: true,
         async run({ facilityId, records, stayDate }) {
             const result = await writer.capture({ existingRecords: records, facilityId, stayDate });
-            markResult(result, markToday);
+            onResult(result);
             return toCaptureResult(result);
         },
         stop: () => writer.stop()

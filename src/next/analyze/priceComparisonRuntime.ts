@@ -1,12 +1,6 @@
 import { getDaysBetweenDateKeys, normalizeDateKey } from "../../curveCore";
-import { getJstTodayDate } from "../jstToday";
-import {
-    hasLiveFacilityContextLabel,
-    readLiveFacilityContextHints
-} from "../live/liveCalendarDomAdapter";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
-import { createWaitTimer } from "../ui/waitTimer";
 import {
     parsePriceBase,
     PRICE_GUEST_COUNTS,
@@ -30,9 +24,15 @@ import {
     formatPriceConditionMealType,
     formatPriceConditionRoomType,
     PRICE_CONDITION_MEAL_TYPES,
-    PRICE_CONDITION_PRIMARY_ROOM_TYPES,
     type PriceConditionFilters
 } from "./priceConditionFilter";
+import {
+    createPriceFeed,
+    getPriceFeedToday,
+    type PriceCapture,
+    type PriceCaptureStatus,
+    type PriceSource
+} from "./priceFeed";
 
 /** Between the block and the standard part next to it. */
 const GAP = 24;
@@ -47,34 +47,6 @@ export interface PriceComparisonSurface {
     parent: HTMLElement;
 }
 
-export type PriceLoadResult =
-    | { status: "ready"; facilityId: string; facilityLabel: string; records: unknown[] }
-    | { status: "missing" | "unavailable"; facilityId: string; facilityLabel: string }
-    | { status: "error"; reason: string };
-
-export interface PriceCaptureContext {
-    facilityId: string;
-    facilityLabel: string;
-    records: readonly unknown[];
-    stayDate: string;
-}
-
-export interface PriceCaptureResult {
-    records: readonly unknown[];
-    status: "aborted" | "failed" | "no-competitors" | "settled";
-}
-
-/** Fetches the prices of today and stores them. */
-export interface PriceCapture {
-    cancel(): void;
-    /** Names the batch that belongs to the filters. Null when there is nothing to ask for. */
-    keyOf(filters: PriceConditionFilters): string | null;
-    /** An attempt that failed is repeated when the standard tab is opened again. */
-    repeatsOnReturn: boolean;
-    run(context: PriceCaptureContext, key: string): Promise<PriceCaptureResult>;
-    stop(): void;
-}
-
 /** What differs between the competitor prices and the price trends. */
 export interface PriceComparisonTab {
     /** Present as long as the standard tab is open. */
@@ -87,11 +59,7 @@ export interface PriceComparisonTab {
         stayDate: string;
     }): PriceComparison | null;
     capture: PriceCapture | null;
-    dataSource: {
-        cancel(): void;
-        load(stayDate: string): Promise<PriceLoadResult>;
-        stop(): void;
-    };
+    dataSource: PriceSource;
     /** The source has no prices for later stay dates. */
     daysAhead: number;
     markers: { mounted: string; stateAttribute: string; waiting: string };
@@ -103,6 +71,8 @@ export interface PriceComparisonTab {
     place: "above" | "below";
     recordKeyName: "recordKey" | "snapshotKey";
     resolveSurface(documentHost: Document): PriceComparisonSurface | null;
+    /** Codes of the room types that are offered before any price is there. */
+    roomTypes: readonly string[];
     rootAttribute: string;
     /** The block would push standard parts down, so a past stay date gets it only with prices. */
     needsPricesInThePast: boolean;
@@ -113,8 +83,6 @@ export interface PriceComparisonRuntimeHandle {
     stop(): void;
 }
 
-type CaptureStatus = "failed" | "interrupted" | "no-competitors" | "running" | "settled";
-
 export function startPriceComparisonRuntime(documentHost: Document, windowHost: Window, options: {
     choices: PriceComparisonChoices;
     resolveStayDate: (location: Location) => string | null;
@@ -122,32 +90,29 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
 }): PriceComparisonRuntimeHandle {
     const { choices, resolveStayDate, tab } = options;
     let stopped = false;
-    let activeStayDate: string | null = null;
-    /** The JST day of the shown prices. A page that stays open over midnight starts again. */
-    let activeDay = "";
-    /** The facility of our own requests is not the one the page shows. */
-    let blockedLabel: string | null = null;
-    let context: { facilityId: string; facilityLabel: string; records: unknown[] } | null = null;
-    let loadStatus: "failed" | "idle" | "reading" | "ready" = "idle";
-    let loadGeneration = 0;
-    const captures = new Map<string, { resumes: number; status: CaptureStatus }>();
-    let runningKey: string | null = null;
-    let captureGeneration = 0;
-    /** The browser tab is hidden or the standard tab is closed. The wait starts anew when both are back. */
-    let isPaused = true;
     /** The standard content still belongs to the previous stay date, and so does the block. */
     let previousAnchor: Element | null = null;
     let previousTimer: number | null = null;
     let built: { comparison: PriceComparison | null; inputs: readonly unknown[] } | null = null;
     /** Names that were offered once stay, so no button moves when another stay date has fewer of them. */
-    let offered = createUsualNames();
+    let offered = createUsualNames(tab);
     let showsValues = false;
     let root: HTMLElement | null = null;
     /** The tab is open, but there is a reason not to show the block. */
     let isWithheld = false;
     let renderedWidth = 0;
     let reconcileTimer: number | null = null;
-    const wait = createWaitTimer(windowHost, render);
+    const feed = createPriceFeed({
+        capture: tab.capture,
+        documentHost,
+        getBatch: () => previousAnchor === null && root?.isConnected === true ? tab.capture?.keyOf(choices) ?? null : null,
+        onChange: render,
+        onContext: reconcile,
+        onStored: (outcome) => tab.observer?.onStored(outcome),
+        recordKeyName: tab.recordKeyName,
+        source: tab.dataSource,
+        windowHost
+    });
     const abortController = new AbortController();
     // The callback only asks for the next frame, because redrawing changes the observed element.
     const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
@@ -193,20 +158,21 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             return;
         }
         const isHidden = documentHost.visibilityState === "hidden";
-        if (activeStayDate !== stayDate) {
-            const anchor = activeStayDate === null ? null : documentHost.querySelector(tab.anchorSelector);
+        if (feed.stayDate !== stayDate) {
+            const anchor = feed.stayDate === null ? null : documentHost.querySelector(tab.anchorSelector);
             const wasShown = root !== null;
             resetContext(stayDate);
             waitForNewContent(anchor);
             if (wasShown && !isHidden && isInRange(stayDate)) {
                 // The standard page takes a moment to bring the new content. What is stored is read meanwhile.
-                startLoad();
+                feed.load();
             }
-        } else if (!isHidden && activeDay !== getToday()) {
+        } else if (!isHidden && feed.day !== getPriceFeedToday()) {
             resetContext(stayDate);
         }
         if (isHidden) {
-            pauseReading();
+            // The block stays, so the page is the same when it is shown again.
+            feed.pause();
         }
         const hasPreviousContent = previousAnchor !== null;
         if (hasPreviousContent) {
@@ -218,20 +184,25 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         const surface = isInRange(stayDate) ? tab.resolveSurface(documentHost) : null;
         isWithheld = surface === null && !isInRange(stayDate);
         if (surface === null) {
-            pauseCapture();
-            isPaused = true;
+            feed.leave();
             removeMountedArtifacts();
             tab.observer?.onLeave();
             setMarker(tab.markers.waiting);
             return;
         }
-        if (!matchesShownFacility(stayDate)) {
+        const facility = feed.checkFacility();
+        if (facility === "blocked") {
             isWithheld = true;
             removeMountedArtifacts();
             setMarker("suspended-facility-context-mismatch");
             return;
         }
-        if (tab.needsPricesInThePast && isPast(stayDate) && (context?.records.length ?? 0) === 0) {
+        if (facility === "moved") {
+            resetContext(stayDate);
+            offered = createUsualNames(tab);
+            removeMountedArtifacts();
+        }
+        if (tab.needsPricesInThePast && isPast(stayDate) && (feed.context?.records.length ?? 0) === 0) {
             isWithheld = true;
             removeMountedArtifacts();
             setMarker(tab.markers.waiting);
@@ -243,15 +214,11 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             setMarker("suspended-hidden");
             return;
         }
-        if (isPaused) {
-            wait.start();
-        }
-        if (isPaused || hasPreviousContent) {
-            isPaused = false;
+        if (feed.resume() || hasPreviousContent) {
             render();
         }
         tab.observer?.onShown();
-        read();
+        feed.read();
     }
 
     /** The block comes and goes with the standard tab before the browser draws it, so nothing jumps. */
@@ -266,15 +233,9 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 
     function resetContext(stayDate: string | null): void {
-        pauseReading();
+        feed.open(stayDate);
         forgetPreviousContent();
-        activeStayDate = stayDate;
-        activeDay = getToday();
-        blockedLabel = null;
-        context = null;
         built = null;
-        loadStatus = "idle";
-        captures.clear();
         showsValues = false;
     }
 
@@ -300,154 +261,24 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 
     function isInRange(stayDate: string): boolean {
-        const daysAhead = getDaysBetweenDateKeys(normalizeDateKey(stayDate) ?? "", getToday());
+        const daysAhead = getDaysBetweenDateKeys(normalizeDateKey(stayDate) ?? "", getPriceFeedToday());
         return daysAhead !== null && daysAhead <= tab.daysAhead;
     }
 
     function isPast(stayDate: string): boolean {
-        return (normalizeDateKey(stayDate) ?? "") < getToday();
-    }
-
-    function matchesShownFacility(stayDate: string): boolean {
-        const hints = readLiveFacilityContextHints(documentHost);
-        if (blockedLabel !== null) {
-            if (!hasLiveFacilityContextLabel(hints, blockedLabel)) {
-                return false;
-            }
-            blockedLabel = null;
-        }
-        // Without any name the header is only being redrawn.
-        if (context !== null && hints.length > 0 && !hasLiveFacilityContextLabel(hints, context.facilityLabel)) {
-            // The page has moved to another facility, whose prices must not be mixed with these.
-            resetContext(stayDate);
-            offered = createUsualNames();
-            removeMountedArtifacts();
-        }
-        return true;
-    }
-
-    function read(): void {
-        if (loadStatus === "idle") {
-            startLoad();
-        } else if (loadStatus === "ready") {
-            captureMissing();
-        }
-    }
-
-    function startLoad(): void {
-        const stayDate = activeStayDate;
-        if (stayDate === null) {
-            return;
-        }
-        loadStatus = "reading";
-        const generation = ++loadGeneration;
-        void tab.dataSource.load(stayDate).then((result) => {
-            if (stopped || generation !== loadGeneration || (result.status === "error" && result.reason === "aborted")) {
-                return;
-            }
-            if (result.status === "error") {
-                loadStatus = "failed";
-                tab.observer?.onStored("error");
-                render();
-                return;
-            }
-            const { facilityId, facilityLabel } = result;
-            if (!hasLiveFacilityContextLabel(readLiveFacilityContextHints(documentHost), facilityLabel)) {
-                blockedLabel = facilityLabel;
-                loadStatus = "idle";
-                tab.observer?.onStored("error");
-                reconcile();
-                return;
-            }
-            loadStatus = "ready";
-            context = { facilityId, facilityLabel, records: result.status === "ready" ? [...result.records] : [] };
-            tab.observer?.onStored(result.status === "ready" ? "ready" : "partial");
-            reconcile();
-            render();
-        });
-    }
-
-    /** One batch at a time, and only the one the filters ask for. */
-    function captureMissing(): void {
-        const { capture } = tab;
-        const stayDate = activeStayDate;
-        const key = capture?.keyOf(choices) ?? null;
-        if (
-            capture === null
-            || context === null
-            || stayDate === null
-            || key === null
-            || runningKey !== null
-            || previousAnchor !== null
-            || root?.isConnected !== true
-        ) {
-            return;
-        }
-        const known = captures.get(key);
-        if (known !== undefined && known.status !== "interrupted") {
-            return;
-        }
-        const usedContext = context;
-        const resumes = known === undefined ? 0 : known.resumes + 1;
-        const generation = ++captureGeneration;
-        runningKey = key;
-        captures.set(key, { resumes, status: "running" });
-        void capture.run({ ...usedContext, stayDate }, key).then(({ records, status }) => {
-            if (stopped || generation !== captureGeneration) {
-                return;
-            }
-            runningKey = null;
-            captures.set(key, { resumes, status: status === "aborted" ? "failed" : status });
-            usedContext.records = mergeRecords(usedContext.records, records, tab.recordKeyName);
-            // The filters may ask for another batch by now.
-            captureMissing();
-            render();
-        });
-    }
-
-    /** An interrupted batch is not stored, so it is asked for once more, but not again and again. */
-    function pauseCapture(): void {
-        const { capture } = tab;
-        if (capture === null) {
-            return;
-        }
-        if (runningKey !== null) {
-            const resumes = captures.get(runningKey)?.resumes ?? 0;
-            captures.set(runningKey, { resumes, status: resumes === 0 ? "interrupted" : "failed" });
-            runningKey = null;
-            captureGeneration += 1;
-            capture.cancel();
-        }
-        if (capture.repeatsOnReturn) {
-            for (const [key, { status }] of captures) {
-                if (status !== "settled") {
-                    captures.delete(key);
-                }
-            }
-        }
-    }
-
-    /** The block stays when the browser tab is hidden, so the page is the same when it is shown again. */
-    function pauseReading(): void {
-        pauseCapture();
-        if (loadStatus !== "ready") {
-            loadGeneration += 1;
-            loadStatus = "idle";
-            tab.dataSource.cancel();
-        }
-        wait.clear();
-        isPaused = true;
+        return (normalizeDateKey(stayDate) ?? "") < getPriceFeedToday();
     }
 
     function buildComparison(): PriceComparison | null {
-        if (context === null || activeStayDate === null) {
+        const { context, stayDate } = feed;
+        if (context === null || stayDate === null) {
             return null;
         }
         const inputs = [context.records, choices.mealType, choices.roomType];
         if (built === null || built.inputs.some((input, index) => input !== inputs[index])) {
             const { facilityId, records } = context;
             built = {
-                comparison: tab.buildComparison({ facilityId, filters: choices, records, stayDate: activeStayDate }),
+                comparison: tab.buildComparison({ facilityId, filters: choices, records, stayDate }),
                 inputs
             };
         }
@@ -455,7 +286,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 
     function render(): void {
-        if (root === null || !root.isConnected || activeStayDate === null || previousAnchor !== null) {
+        if (root === null || !root.isConnected || feed.stayDate === null || previousAnchor !== null) {
             return;
         }
         renderedWidth = root.clientWidth;
@@ -468,17 +299,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             };
         }
 
-        const today = getToday();
-        const key = tab.capture?.keyOf(choices) ?? null;
-        const status = key === null ? "settled" : captures.get(key)?.status ?? null;
-        const isUnsettled = loadStatus === "idle"
-            || loadStatus === "reading"
-            || status === null
-            || status === "running"
-            || status === "interrupted";
-        const isRead = comparison?.readOn === today;
-        const pending = !isRead && loadStatus !== "failed" && isUnsettled && !wait.expired;
-        const hasFailed = !isRead && !pending && (loadStatus === "failed" || status === "failed" || isUnsettled);
+        const { hasFailed, pending, status } = feed.describe(tab.capture?.keyOf(choices) ?? null, comparison?.readOn ?? null);
         const hasPrices = comparison?.hasPrices === true;
         renderPriceComparison(root, {
             axis: tab.axis,
@@ -490,13 +311,13 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             pending,
             roomTypes: offered.roomTypes,
             showsValues,
-            today,
+            today: getPriceFeedToday(),
             width: renderedWidth
         });
         setMarker(documentHost.visibilityState === "hidden" ? "suspended-hidden" : tab.markers.mounted);
     }
 
-    function describeMissingPrices(hasFailed: boolean, status: CaptureStatus | null): string {
+    function describeMissingPrices(hasFailed: boolean, status: PriceCaptureStatus | null): string {
         if (status === "no-competitors") {
             return "競合施設が設定されていません。";
         }
@@ -559,8 +380,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             choices.mealType = mealType === null ? choices.mealType : mealType || null;
             choices.roomType = roomType === null ? choices.roomType : roomType || null;
             // Another room type may need a batch of its own.
-            wait.start();
-            captureMissing();
+            feed.askAgain();
         } else if (base !== null) {
             choices.base = base;
         } else if (guestCount !== undefined) {
@@ -586,7 +406,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 
     function suspendForInactiveRoute(): void {
-        if (activeStayDate !== null || root !== null) {
+        if (feed.stayDate !== null || root !== null) {
             resetContext(null);
             removeMountedArtifacts();
         }
@@ -611,12 +431,10 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         if (stopped) {
             return;
         }
-        pauseReading();
+        feed.stop();
         forgetPreviousContent();
         stopped = true;
         tab.observer?.onLeave();
-        tab.dataSource.stop();
-        tab.capture?.stop();
         abortController.abort();
         observer.disconnect();
         if (reconcileTimer !== null) {
@@ -628,40 +446,15 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 }
 
-/** Both sources are asked for these, so they are offered before any price is there. */
-function createUsualNames(): { mealTypes: string[]; roomTypes: string[] } {
+function createUsualNames({ roomTypes }: PriceComparisonTab): { mealTypes: string[]; roomTypes: string[] } {
     return {
         mealTypes: PRICE_CONDITION_MEAL_TYPES.map(formatPriceConditionMealType),
-        roomTypes: PRICE_CONDITION_PRIMARY_ROOM_TYPES.map(formatPriceConditionRoomType)
+        roomTypes: roomTypes.map(formatPriceConditionRoomType)
     };
-}
-
-function getToday(): string {
-    return normalizeDateKey(getJstTodayDate()) ?? "";
 }
 
 /** A standard grid already keeps its parts apart. */
 function readRowGap(parent: HTMLElement): number {
     const style = parent.ownerDocument.defaultView?.getComputedStyle(parent);
     return style !== undefined && /flex|grid/u.test(style.display) ? Number.parseFloat(style.rowGap) || 0 : 0;
-}
-
-/** Keeps the list as it is when nothing in it is new. */
-function mergeRecords(
-    current: unknown[],
-    incoming: readonly unknown[],
-    keyName: PriceComparisonTab["recordKeyName"]
-): unknown[] {
-    const keyOf = (record: unknown): string | null => {
-        const key = typeof record === "object" && record !== null ? (record as Record<string, unknown>)[keyName] : null;
-        return typeof key === "string" ? key : null;
-    };
-    if (incoming.every((record) => current.includes(record))) {
-        return current;
-    }
-    const incomingKeys = new Set(incoming.map(keyOf));
-    return [...current.filter((record) => {
-        const key = keyOf(record);
-        return key === null || !incomingKeys.has(key);
-    }), ...incoming];
 }

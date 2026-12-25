@@ -12,7 +12,7 @@ import {
     type ExistingIndexedDbSeriesKeySelection,
     type ExistingIndexedDbSeriesReadOptions
 } from "../../indexedDbReadOnly";
-import { parseNextFacilityContext } from "../facilityContext";
+import { parseNextFacilityContext, type NextFacilityContext } from "../facilityContext";
 import {
     createBrowserNextReadTransport,
     createNextReadSession,
@@ -60,6 +60,8 @@ export type ExistingIndexedDbSeriesReader = <T>(
 ) => Promise<ExistingIndexedDbReadResult<T>>;
 
 export interface CreateCompetitorHistoryDataSourceOptions {
+    /** Confirms the facility of the page. Null when the answer is not usable. */
+    readFacility?: (stayDate: string, signal: AbortSignal) => Promise<NextFacilityContext | null>;
     seriesReader?: ExistingIndexedDbSeriesReader;
     transport?: NextReadTransport;
     windowHost?: Window;
@@ -70,6 +72,9 @@ export function createCompetitorHistoryDataSource(
 ): CompetitorHistoryDataSource {
     const windowHost = options.windowHost ?? window;
     const transport = options.transport ?? createBrowserNextReadTransport(windowHost);
+    const readFacility = options.readFacility ?? (async (_stayDate: string, signal: AbortSignal) => (
+        parseNextFacilityContext(await createNextReadSession(transport, signal).read({ kind: "facility" }))
+    ));
     const seriesReader = options.seriesReader ?? readExistingIndexedDbRecordSeriesByIndexKey;
     let activeController: AbortController | null = null;
     let activeKey: string | null = null;
@@ -101,10 +106,10 @@ export function createCompetitorHistoryDataSource(
             activeController = controller;
             activeKey = normalizedStayDate;
             const load = loadCompetitorHistory({
+                readFacility: () => readFacility(normalizedStayDate, controller.signal),
                 seriesReader,
                 signal: controller.signal,
-                stayDate: normalizedStayDate,
-                transport
+                stayDate: normalizedStayDate
             });
             activeLoad = load;
             void load.finally(() => {
@@ -125,19 +130,17 @@ export function createCompetitorHistoryDataSource(
 }
 
 async function loadCompetitorHistory(options: {
+    readFacility: () => Promise<NextFacilityContext | null>;
     seriesReader: ExistingIndexedDbSeriesReader;
     signal: AbortSignal;
     stayDate: string;
-    transport: NextReadTransport;
 }): Promise<CompetitorHistoryDataLoadResult> {
     const contextKey = options.stayDate;
     try {
-        const session = createNextReadSession(options.transport, options.signal);
-        const facilityPayload = await session.read({ kind: "facility" });
-        if (session.usedRequestCount() !== 1) {
-            return { status: "error", contextKey, reason: "read-failed" };
+        const facility = await options.readFacility();
+        if (options.signal.aborted) {
+            return { status: "error", contextKey, reason: "aborted" };
         }
-        const facility = parseNextFacilityContext(facilityPayload);
         if (facility === null) {
             return { status: "error", contextKey, reason: "facility-response-invalid" };
         }

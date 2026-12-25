@@ -32,7 +32,7 @@ const FIXED_NOW = new Date("2026-07-23T03:00:00Z");
 const WHOLE_TAB = { height: 1540, width: 1864 };
 const ROOM = "data-ra-next-price-room";
 const MEAL = "data-ra-next-price-meal";
-const USUAL_ROOMS = ["すべて", "シングル", "ダブル", "ツイン", "トリプル", "フォース"];
+const USUAL_ROOMS = ["すべて", "シングル", "セミダブル", "ダブル", "ツイン", "トリプル", "フォース"];
 const USUAL_MEALS = ["すべて", "素泊まり", "朝食", "夕食", "朝夕食"];
 const NO_SUCH_PRICE = "この条件の価格はありません。";
 const SINCE_LAST_WEEK = [
@@ -390,8 +390,7 @@ async function verifyFilterButtonsStayPut(origin) {
         assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, USUAL_ROOMS, "the usual names must be there before any price");
         await release(page);
         await waitForPrices(page, COMPETITOR);
-        const offered = ["すべて", "シングル", "セミダブル", "ダブル", "ツイン", "トリプル", "フォース"];
-        assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, offered);
+        assert.deepEqual((await readFilter(page, COMPETITOR, ROOM)).offered, [...USUAL_ROOMS, "和室"]);
         const buttons = await readFilterButtons(page, COMPETITOR);
         await page.locator("[data-mock-next-date]").click();
         await waitForCount(page, "load-competitor", 2);

@@ -21,6 +21,7 @@ export default defineConfig({
             input: [
                 path.join(__dirname, "dev", "fixtures", "next-live-shell", "index.html"),
                 path.join(__dirname, "dev", "fixtures", "next-analyze-price", "index.html"),
+                path.join(__dirname, "dev", "fixtures", "next-analyze-room-prices", "index.html"),
                 path.join(__dirname, "dev", "fixtures", "next-analyze-booking-curve", "index.html"),
                 path.join(__dirname, "dev", "fixtures", "next-analyze-sales-setting", "index.html"),
                 path.join(__dirname, "dev", "fixtures", "next-monthly-progress", "index.html"),

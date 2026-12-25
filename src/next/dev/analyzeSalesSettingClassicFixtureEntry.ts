@@ -208,6 +208,9 @@ const performanceRecorder = createNextPerformanceRecorder({
 
 startSalesSettingClassicRuntime(document, window, {
     dataSource,
+    onFacility: (stayDate, { facilityId }) => {
+        document.documentElement.setAttribute("data-mock-sales-setting-facility", `${stayDate}|${facilityId}`);
+    },
     performanceRecorder,
     rankStatusDataSource,
     resolveAsOfDate: () => AS_OF_DATE,
