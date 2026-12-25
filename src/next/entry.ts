@@ -8,6 +8,7 @@ import { startCompetitorHistoryRuntime } from "./analyze/competitorHistoryRuntim
 import { startBookingCurveReferenceRuntime } from "./analyze/bookingCurveReferenceRuntime";
 import { createBookingCurveReferenceDataSource } from "./analyze/bookingCurveReferenceDataSource";
 import { startSalesSettingClassicRuntime } from "./analyze/salesSettingClassicRuntime";
+import { createPriceComparisonChoices } from "./analyze/priceComparison";
 import { startPriceTrendComparisonRuntime } from "./analyze/priceTrendComparisonRuntime";
 import { createNextBookingCurveAcquisitionCoordinator } from "./bookingCurve/bookingCurveAcquisitionCoordinator";
 import { startBookingCurveAcquisitionRuntime } from "./bookingCurve/bookingCurveAcquisitionRuntime";
@@ -74,7 +75,8 @@ function startNextCandidateRuntime(): void {
         calendarSummary: liveCalendarSummary,
         performanceRecorder
     });
-    startCompetitorHistoryRuntime(document, window, { performanceRecorder });
+    const priceChoices = createPriceComparisonChoices();
+    startCompetitorHistoryRuntime(document, window, { choices: priceChoices, performanceRecorder });
     startBookingCurveReferenceRuntime(document, window, {
         dataSource: createBookingCurveReferenceDataSource({
             acquisition: bookingCurveAcquisition,
@@ -92,7 +94,7 @@ function startNextCandidateRuntime(): void {
         performanceRecorder,
         rankStatusDataSource: salesSettingRankReads.rankStatusDataSource
     });
-    startPriceTrendComparisonRuntime(document, window);
+    startPriceTrendComparisonRuntime(document, window, { choices: priceChoices });
     startBookingCurveAcquisitionRuntime(document, window, {
         calendarSummary: liveCalendarSummary,
         coordinator: bookingCurveAcquisition

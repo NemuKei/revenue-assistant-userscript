@@ -4,9 +4,12 @@ import { NEXT_UI } from "./designTokens";
 /** Holds the explanation of an element. The same sentence must also be part of its accessible name. */
 export const TEXT_TOOLTIP_TRIGGER_ATTRIBUTE = "data-ra-next-tip";
 export const TEXT_TOOLTIP_ATTRIBUTE = "data-ra-next-text-tooltip";
+/** For triggers side by side, so moving the pointer over them does not cover what is read. */
+export const TEXT_TOOLTIP_DELAY_ATTRIBUTE = "data-ra-next-tip-delay";
 
 const VIEWPORT_OFFSET = 8;
 const TRIGGER_GAP = 6;
+const DELAY_MS = 400;
 
 /** Explains the hovered or focused trigger inside the host. The tooltip is removed together with the host. */
 export function attachTextTooltip(host: HTMLElement): void {
@@ -17,7 +20,12 @@ export function attachTextTooltip(host: HTMLElement): void {
     tooltip.hidden = true;
     host.append(tooltip);
 
+    /** The trigger that is explained now or after the delay. */
+    let active: Element | null = null;
+    let timer: number | undefined;
     const hide = (): void => {
+        host.ownerDocument.defaultView?.clearTimeout(timer);
+        active = null;
         tooltip.hidden = true;
     };
     const show = (event: Event): void => {
@@ -25,8 +33,25 @@ export function attachTextTooltip(host: HTMLElement): void {
             ? event.target.closest(`[${TEXT_TOOLTIP_TRIGGER_ATTRIBUTE}]`)
             : null;
         const text = trigger?.getAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE) ?? "";
+        if (trigger !== null && trigger === active && (tooltip.hidden || tooltip.textContent === text)) {
+            return;
+        }
+        hide();
         if (trigger === null || text === "") {
-            hide();
+            return;
+        }
+        active = trigger;
+        if (event.type === "pointerover" && trigger.hasAttribute(TEXT_TOOLTIP_DELAY_ATTRIBUTE)) {
+            timer = host.ownerDocument.defaultView?.setTimeout(() => {
+                showFor(trigger);
+            }, DELAY_MS);
+        } else {
+            showFor(trigger);
+        }
+    };
+    const showFor = (trigger: Element): void => {
+        const text = trigger.getAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE) ?? "";
+        if (text === "" || !trigger.isConnected) {
             return;
         }
         tooltip.textContent = text;
@@ -47,6 +72,24 @@ export function attachTextTooltip(host: HTMLElement): void {
             hide();
         }
     });
+}
+
+/** Only a name that is cut needs its full text. This depends on the page width, so it is decided on demand. */
+export function explainCutNames(host: HTMLElement, nameSelector: string, textSelector = ""): void {
+    const explain = (event: Event): void => {
+        const name = event.target instanceof Element ? event.target.closest<HTMLElement>(nameSelector) : null;
+        if (name === null) {
+            return;
+        }
+        const text = textSelector === "" ? name : name.querySelector<HTMLElement>(textSelector) ?? name;
+        if (text.scrollWidth > text.clientWidth) {
+            name.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, text.textContent);
+        } else {
+            name.removeAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE);
+        }
+    };
+    host.addEventListener("pointerover", explain);
+    host.addEventListener("focusin", explain);
 }
 
 export function getTextTooltipStyles(hostSelector: string): string {

@@ -34,6 +34,10 @@ const chart = await importBundledTypeScript(
     "../src/next/analyze/bookingCurveChart.ts",
     import.meta.url
 );
+const chartParts = await importBundledTypeScript(
+    "../src/next/charts/chartParts.ts",
+    import.meta.url
+);
 const comparisonModule = await importBundledTypeScript(
     "../src/next/analyze/bookingCurveComparison.ts",
     import.meta.url
@@ -1444,7 +1448,7 @@ const scale = chart.createBookingCurveScale([60, 30, 0, "ACT"].map((tick) => ({ 
 assert.deepEqual([60, 45, 30, 0, "ACT"].map(scale), [10, 60, 110, 210, 310], "a day between two drawn days lies between them");
 assert.deepEqual([90, -3].map(scale), [10, 310], "days outside the axis stand at its ends");
 assert.deepEqual(
-    chart.pickDays({ days: [30, 45, 60], taken: [{ from: 0, to: 12 }], widthOf: () => 80, xOf: scale }),
+    chartParts.pickSpaced({ items: [30, 45, 60], taken: [{ from: 0, to: 12 }], widthOf: () => 80, xOf: scale }),
     [30],
     "a day that would touch a more useful one must be left out"
 );

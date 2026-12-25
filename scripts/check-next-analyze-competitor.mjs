@@ -11,10 +11,6 @@ const dataSourceModule = await importBundledTypeScript(
     "../src/next/analyze/competitorHistoryDataSource.ts",
     import.meta.url
 );
-const runtime = await importBundledTypeScript(
-    "../src/next/analyze/competitorHistoryRuntime.ts",
-    import.meta.url
-);
 const writerModule = await importBundledTypeScript(
     "../src/next/analyze/competitorHistoryWriter.ts",
     import.meta.url
@@ -23,25 +19,15 @@ const snapshotStoreModule = await importBundledTypeScript(
     "../src/next/analyze/competitorHistorySnapshotStore.ts",
     import.meta.url
 );
-const view = await importBundledTypeScript(
-    "../src/next/analyze/competitorHistoryView.ts",
+const comparison = await importBundledTypeScript(
+    "../src/next/analyze/priceComparison.ts",
     import.meta.url
 );
-const priceComparisonDelta = await importBundledTypeScript(
-    "../src/next/analyze/priceComparisonDelta.ts",
-    import.meta.url
-);
-const [entrySource, fixture, fixtureEntry, storeSource, viewSource] = await Promise.all([
+const [entrySource, storeSource] = await Promise.all([
     readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../dev/fixtures/next-analyze-competitor/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/dev/analyzeCompetitorFixtureEntry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/competitorHistorySnapshotStore.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/competitorHistoryView.ts", import.meta.url), "utf8")
+    readFile(new URL("../src/next/analyze/competitorHistorySnapshotStore.ts", import.meta.url), "utf8")
 ]);
-
-assert.equal(runtime.parseCompetitorHistoryAnalyzeStayDate("/analyze/2026-08-12"), "20260812");
-assert.equal(runtime.parseCompetitorHistoryAnalyzeStayDate("/analyze/2026-02-29"), null);
-assert.equal(runtime.parseCompetitorHistoryAnalyzeStayDate("/"), null);
+const EVERYTHING = { mealType: null, roomType: null };
 
 const records = [
     createRecord({ fetchedAt: "2026-07-20T00:30:00.000Z", key: "a-early", priceOffset: 0 }),
@@ -63,49 +49,66 @@ const records = [
     { invalid: true }
 ];
 
-const unfiltered = model.buildCompetitorHistoryViewModel({
+const buildComparison = (filters, usedRecords = records) => model.buildCompetitorHistoryComparison({
     facilityId: "yad:fixture",
-    records,
+    filters: { ...EVERYTHING, ...filters },
+    records: usedRecords,
     stayDate: "20260812"
 });
-assert.equal(unfiltered.status, "ready");
-assert.equal(unfiltered.viewModel.selectedConditionRecordCount, 3);
-assert.equal(unfiltered.viewModel.excludedConditionRecordCount, 2);
-assert.deepEqual(unfiltered.viewModel.observationDates, ["2026-07-20", "2026-07-21"]);
-assert.equal(unfiltered.viewModel.panels.length, 4);
-assert.equal(unfiltered.viewModel.panels[1].guestCount, 2);
-assert.equal(unfiltered.viewModel.panels[1].latestValues[0].price, 12_600);
-assert.equal(unfiltered.viewModel.panels[1].latestValues[0].deltaFromPrevious, 300);
-assert.equal(unfiltered.viewModel.availableFilters.roomTypes.some((item) => item.value === "ツイン"), true);
-assert.equal(unfiltered.viewModel.availableFilters.mealTypes.some((item) => item.value === "BREAKFAST"), true);
+const readPrices = (prices, guestCount, facilityId) => prices.days.map((day) => (
+    prices.read(guestCount, facilityId, day)?.price ?? null
+));
 
-const twin = model.buildCompetitorHistoryViewModel({
-    facilityId: "yad:fixture",
-    filters: { roomType: "ツイン" },
-    records,
-    stayDate: "2026-08-12"
-});
-assert.equal(twin.status, "ready");
-assert.equal(twin.viewModel.selectedConditionRecordCount, 1);
-assert.equal(twin.viewModel.filters.roomType, "ツイン");
-assert.equal(twin.viewModel.panels[0].points.every((point) => point.roomTypeLabel === "ツイン"), true);
+const everything = buildComparison({});
+assert.deepEqual(everything.days, [
+    { date: "2026-07-20", daysBeforeStay: 23 },
+    { date: "2026-07-21", daysBeforeStay: 22 }
+], "one day of the newest search condition counts once");
+assert.deepEqual(everything.facilities, [
+    { id: "own", name: "自社" },
+    { id: "competitor-a", name: "競合A（mock）" }
+]);
+assert.deepEqual(readPrices(everything, 2, "own"), [12_300, 12_600], "the last record of a day is the one that counts");
+assert.deepEqual(readPrices(everything, 2, "competitor-a"), [12_800, 13_100]);
+assert.deepEqual(everything.read(2, "own", everything.days[1]), { meal: "素泊まり", price: 12_600, room: "シングル" });
+assert.deepEqual(everything.roomTypes, ["シングル", "ツイン"]);
+assert.deepEqual(everything.mealTypes, ["素泊まり", "朝食"]);
+assert.equal(everything.readOn, "2026-07-21");
 
-const breakfast = model.buildCompetitorHistoryViewModel({
-    facilityId: "yad:fixture",
-    filters: { mealType: "BREAKFAST" },
-    records,
-    stayDate: "20260812"
-});
-assert.equal(breakfast.status, "ready");
-assert.equal(breakfast.viewModel.filters.mealType, "BREAKFAST");
-assert.equal(
-    breakfast.viewModel.panels[0].latestValues[0].price,
-    unfiltered.viewModel.panels[0].latestValues[0].price + 1_000
-);
-assert.deepEqual(
-    model.buildCompetitorHistoryViewModel({ facilityId: "yad:fixture", records: [], stayDate: "20260812" }),
-    { status: "empty", reason: "no-records" }
-);
+const twin = buildComparison({ roomType: "ツイン" });
+assert.deepEqual(twin.days, [{ date: "2026-07-21", daysBeforeStay: 22 }], "a room type has searches of its own");
+assert.deepEqual(readPrices(twin, 2, "own"), [12_900]);
+assert.equal(twin.read(2, "own", twin.days[0]).room, "ツイン");
+
+assert.deepEqual(readPrices(buildComparison({ mealType: "朝食" }), 1, "own"), [11_050, 11_350]);
+const withoutPrices = buildComparison({ mealType: "夕食" });
+assert.equal(withoutPrices.hasPrices, false);
+assert.equal(withoutPrices.facilities.length, 2, "the hotels are known without a price");
+assert.equal(buildComparison({}, []), null);
+const onlyTwin = buildComparison({}, records.filter((record) => record.snapshotKey === "twin"));
+assert.equal(onlyTwin.hasPrices, false, "one room type must not pass for all of them");
+const renamed = structuredClone(records[2]);
+renamed.competitorSet[0].name = "新しい名前（mock）";
+assert.equal(buildComparison({}, [records[0], renamed]).facilities[1].name, "新しい名前（mock）", "the last recorded name counts");
+const soldOut = structuredClone(records[2]);
+soldOut.payload.own = null;
+assert.deepEqual(readPrices(buildComparison({}, [soldOut]), 2, "own"), [null], "the own hotel stays in the list without a price");
+assert.deepEqual(buildComparison({ mealType: "夕食" }).days, [], "days without any price are left out");
+const afterStay = createRecord({ fetchedAt: "2026-08-13T00:30:00.000Z", key: "after-stay", priceOffset: 0 });
+assert.deepEqual(buildComparison({}, [afterStay]).days, [], "a price recorded after the stay date says nothing");
+
+const createDays = (...leads) => leads.map((daysBeforeStay) => ({ date: `day-${daysBeforeStay}`, daysBeforeStay }));
+const listBases = (...leads) => comparison.listBaseDays(createDays(...leads)).map(({ base, day }) => [base, day.daysBeforeStay]);
+assert.deepEqual(listBases(...Array.from({ length: 70 }, (_, index) => 89 - index)), [[1, 21], [7, 27], [30, 50]]);
+assert.deepEqual(listBases(27, 22, 20), [[1, 22], [7, 27]], "without a day that far back the oldest one is used, once");
+assert.deepEqual(listBases(24, 22, 20), [[1, 22], [7, 24]]);
+assert.deepEqual(listBases(20), [], "one day cannot be compared");
+assert.equal(comparison.findBaseDay(createDays(27, 22, 20), "own"), null);
+assert.equal(comparison.findBaseDay(createDays(27, 22, 20), 30).daysBeforeStay, 27);
+assert.equal(comparison.parsePriceBase("30"), 30);
+assert.equal(comparison.parsePriceBase("own"), "own");
+assert.equal(comparison.parsePriceBase("2"), null);
+assert.equal(comparison.parsePriceBase(null), null);
 
 const transportRequests = [];
 const seriesReads = [];
@@ -151,97 +154,7 @@ const invalidFacilityDataSource = dataSourceModule.createCompetitorHistoryDataSo
 assert.equal((await invalidFacilityDataSource.load("20260812")).reason, "facility-response-invalid");
 invalidFacilityDataSource.stop();
 
-const styles = view.getCompetitorHistoryStyles();
-assert.equal(priceComparisonDelta.getPriceComparisonDeltaTone(500), "positive");
-assert.equal(priceComparisonDelta.getPriceComparisonDeltaTone(-500), "negative");
-assert.equal(priceComparisonDelta.getPriceComparisonDeltaTone(0), "neutral");
-assert.equal(priceComparisonDelta.getPriceComparisonDeltaTone(null), "neutral");
-assert.equal(priceComparisonDelta.formatPriceComparisonSignedPrice(500), "+500円");
-assert.equal(priceComparisonDelta.formatPriceComparisonSignedPrice(-500), "-500円");
-assert.equal(priceComparisonDelta.formatPriceComparisonSignedPrice(0), "0円");
-assert.deepEqual(priceComparisonDelta.PRICE_COMPARISON_DELTA_COLORS, {
-    negative: "#9b3d1c",
-    positive: "#176b63"
-});
-assert.ok(
-    contrastRatioAgainstWhite(priceComparisonDelta.PRICE_COMPARISON_DELTA_COLORS.positive) >= 4.5
-);
-assert.ok(
-    contrastRatioAgainstWhite(priceComparisonDelta.PRICE_COMPARISON_DELTA_COLORS.negative) >= 4.5
-);
-assert.match(styles, /grid-template-columns: minmax\(320px, 1fr\)/u);
-assert.match(styles, /max-width: 980px/u);
-assert.match(styles, /@media \(max-width: 680px\)/u);
-assert.match(styles, /max-width: calc\(100vw - 16px\)/u);
-assert.match(styles, /min-height: 44px/u);
-assert.doesNotMatch(styles, /data-mobile-active="false"/u);
-assert.doesNotMatch(styles, /data-ra-next-competitor-history-guest-selector/u);
-assert.match(styles, /max-width: 760px/u);
-assert.match(styles, /border-radius: 2px/u);
-assert.match(styles, /rgba\(47, 111, 187, 0\.08\)/u);
-assert.match(styles, /data-ra-next-competitor-history-guide-line/u);
-assert.match(styles, /data-ra-next-competitor-history-accessible-table/u);
-assert.match(
-    styles,
-    /data-ra-next-competitor-history-delta="positive"\] \{ color: #176b63; \}/u
-);
-assert.match(
-    styles,
-    /data-ra-next-competitor-history-delta="negative"\] \{ color: #9b3d1c; \}/u
-);
-assert.doesNotMatch(styles, /data-ra-next-competitor-history-delta="up"/u);
-assert.doesNotMatch(styles, /data-ra-next-competitor-history-delta="down"/u);
-assert.match(styles, /focus:not\(:focus-visible\)[^{]*\{\s*outline: none;/u);
-assert.match(viewSource, /title\.textContent = "競合価格 最安値推移"/u);
-assert.match(viewSource, /createPriceConditionFilters/u);
-assert.match(viewSource, /getPriceConditionFilterStyles/u);
-assert.match(viewSource, /getPriceComparisonDeltaStyles/u);
-assert.match(viewSource, /getPriceComparisonDeltaTone/u);
-assert.match(viewSource, /formatPriceComparisonSignedPrice/u);
-assert.match(
-    viewSource,
-    /root\.replaceChildren\(header, meta, filters, legend, grid\)/u
-);
-assert.doesNotMatch(viewSource, /createGuestSelector|competitor-history-badge/u);
-assert.doesNotMatch(viewSource, /データの見方|日別の値を表で確認/u);
-assert.match(viewSource, /table\.setAttribute\("data-ra-next-competitor-history-accessible-table"/u);
-assert.match(viewSource, /\["施設", "部屋タイプ", "価格", "前回差分", "自社との差"\]/u);
-assert.match(viewSource, /const width = 760/u);
-assert.match(viewSource, /const height = 220/u);
-assert.match(viewSource, /const padding = \{ top: 18, right: 24, bottom: 34, left: 54 \}/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-label", `\$\{panel\.guestCount\}名の競合価格保存履歴`\)/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-describedby", description\.id\)/u);
-assert.doesNotMatch(viewSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "title"\)/u);
-assert.match(viewSource, /resolvePanelPriceDomain\(panel\)/u);
-assert.match(viewSource, /Math\.max\(160, \(Math\.max\(2, count\) - 1\) \* 140\)/u);
-assert.match(viewSource, /for \(const index of observationDates\.keys\(\)\)/u);
-assert.match(viewSource, /path\.setAttribute\("stroke-width", "2"\)/u);
-assert.match(viewSource, /circle\.setAttribute\("r", "3"\)/u);
-assert.match(viewSource, /positionTooltip\(tooltip, center, width, event\.clientX\)/u);
-assert.match(viewSource, /setActiveHitbox\(hitboxes, hitbox\)/u);
-assert.match(viewSource, /showGuide\(guide, center\)/u);
-assert.match(viewSource, /positionTooltip\(tooltip, center, width, null\)/u);
-assert.match(viewSource, /positionViewportTooltip\(tooltip, \{/u);
-assert.match(viewSource, /anchorClientX: cursorClientX \?\? chartViewportLeft \+ x \* scale/u);
-assert.match(viewSource, /preferredClientTop: \(chartRect\?\.top \?\? panelRect\?\.top \?\? 0\) \+ 28/u);
-assert.doesNotMatch(viewSource, /panelConstrainedLeft|const xInPanel/u);
-assert.match(viewSource, /max-width: min\(560px, calc\(100vw - 16px\)\)/u);
-assert.match(viewSource, /position: fixed/u);
-assert.match(fixture, /data-transformed-host/u);
-assert.equal(model.formatCompetitorHistoryRoomType("FOUR_BEDS"), "フォース");
-assert.equal(model.formatCompetitorHistoryRoomType("SEMI_DOUBLE"), "セミダブル");
-assert.equal(model.formatCompetitorHistoryMealType("NONE"), "素泊まり");
-assert.equal(model.formatCompetitorHistoryMealType("BREAKFAST_DINNER"), "朝夕食");
-assert.equal(view.formatCompetitorHistoryCaptureStatus("checking"), "本日分を確認中");
-assert.equal(view.formatCompetitorHistoryCaptureStatus("stored"), "本日分を保存");
-assert.equal(view.formatCompetitorHistoryCaptureStatus("already-stored"), "本日分は保存済み");
-assert.match(entrySource, /startCompetitorHistoryRuntime\(document, window, \{ performanceRecorder \}\)/u);
-assert.match(fixture, /competitor-price-tax-included-text/u);
-assert.match(fixture, /data-mock-route-away/u);
-assert.match(fixtureEntry, /resolveStayDate/u);
-assert.match(fixtureEntry, /state=|fixtureMode/u);
-assert.match(fixtureEntry, /performanceRecorder/u);
-assert.match(fixtureEntry, /writer/u);
+assert.match(entrySource, /startCompetitorHistoryRuntime\(document, window, \{ choices: priceChoices, performanceRecorder \}\)/u);
 assert.match(storeSource, /NEXT_COMPETITOR_HISTORY_RETENTION_LIMIT = 720/u);
 assert.match(storeSource, /store\.add\(record\)/u);
 assert.match(storeSource, /store\.delete\(snapshotKey\)/u);
@@ -544,14 +457,9 @@ async function checkClassicCompetitorHistoryBeyondSeriesLimit() {
             true,
             "Classic competitor snapshots must only be read"
         );
-        const historyViewModel = model.buildCompetitorHistoryViewModel({
-            facilityId: "yad:fixture",
-            records: historyLoad.records,
-            stayDate: "20260812"
-        });
-        assert.equal(historyViewModel.status, "ready");
-        assert.equal(historyViewModel.viewModel.observationDates.length, 100);
-        assert.equal(historyViewModel.viewModel.latestFetchedAt, newestPerDay.at(-1).fetchedAt);
+        const history = buildComparison({}, historyLoad.records);
+        assert.equal(history.days.length, 100);
+        assert.equal(history.readOn, "2026-08-08", "the newest record decides how fresh the prices are");
     } finally {
         delete globalThis.window;
         delete globalThis.IDBKeyRange;
@@ -661,14 +569,4 @@ function buildPlans(yadNo, priceOffset, requestRoomTypes) {
             priceDiff: null
         }
     ])));
-}
-
-function contrastRatioAgainstWhite(hexColor) {
-    const channels = hexColor
-        .slice(1)
-        .match(/.{2}/gu)
-        .map((value) => Number.parseInt(value, 16) / 255)
-        .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
-    const luminance = (0.2126 * channels[0]) + (0.7152 * channels[1]) + (0.0722 * channels[2]);
-    return 1.05 / (luminance + 0.05);
 }

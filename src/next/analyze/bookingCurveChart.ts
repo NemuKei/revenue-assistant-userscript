@@ -1,5 +1,16 @@
 import { normalizeDateKey, shiftDate, type CurveSegment, type CurveTick } from "../../curveCore";
 import { LEAD_TIME_BUCKET_TICKS } from "../../leadTimeBuckets";
+import {
+    createChartCursor,
+    createLinePath,
+    createSvg,
+    createSvgText,
+    findNearestStop,
+    getChartStyles,
+    pickSpaced,
+    type ChartArea,
+    type ChartStop
+} from "../charts/chartParts";
 import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
 import { NEXT_UI } from "../ui/designTokens";
 import { getSegmentLabel } from "../ui/segmentButtons";
@@ -18,7 +29,6 @@ import type {
     BookingCurveReferenceVisibility
 } from "./bookingCurveReferenceModel";
 import { formatMonthDay, formatRankChange } from "./bookingCurveTables";
-import { positionViewportTooltip } from "./viewportTooltipPosition";
 
 export const BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE = "data-ra-next-booking-curve-reference-visibility";
 const CHART_ATTRIBUTE = "data-ra-next-booking-curve-chart";
@@ -27,8 +37,6 @@ const SERIES_ATTRIBUTE = "data-ra-next-booking-curve-reference-series";
 const ISOLATED_POINT_ATTRIBUTE = "data-ra-next-booking-curve-reference-isolated-point";
 const AXIS_LABEL_ATTRIBUTE = "data-ra-next-booking-curve-reference-x-axis-label";
 const RANK_MARKER_ATTRIBUTE = "data-ra-next-booking-curve-rank-marker";
-const CURSOR_ATTRIBUTE = "data-ra-next-booking-curve-cursor";
-const TOOLTIP_ATTRIBUTE = "data-ra-next-booking-curve-reference-tooltip";
 
 export const BOOKING_CURVE_REFERENCES: readonly { help: string; id: BookingCurveReferenceId; label: string }[] = [
     { help: "直近90日の同じ曜日の平均です。新しい日ほど重く数えます。", id: "recent", label: "直近型" },
@@ -53,15 +61,9 @@ const AXIS_DAYS: readonly CurveTick[] = ["ACT", 30, 90, 7, 60, 14, 180, 45, 3, 1
 const LINE_LABEL_HEIGHT = 16;
 const MARK_SIZE = 9;
 
-export interface BookingCurveChartArea {
-    left: number;
-    right: number;
-    width: number;
-}
-
 export interface BookingCurveChartOptions {
     /** Room for names on the left and at the line ends on the right. Both ends stay narrow without it. */
-    area?: BookingCurveChartArea;
+    area?: ChartArea;
     /** Days with numbers under the chart. The axis then names no other day before today. */
     columns?: readonly number[];
     curve: BookingCurveReferenceViewModel;
@@ -78,24 +80,15 @@ interface PositionedValue {
     x: number;
 }
 
-interface ChartStop {
-    changes: BookingCurveReferenceRankMarker[];
+interface DayStop extends ChartStop {
     day: CurveTick;
-    rows: { gap: number | null; label: string; text: string }[];
-    title: string;
-    x: number;
-    y: number | null;
-}
-
-export interface TakenSpan {
-    from: number;
-    to: number;
+    notes: string[];
 }
 
 /** Positions of days on the axis, also between two drawn days. Earlier days than the axis stand at its start. */
 export function createBookingCurveScale(
     points: readonly Pick<BookingCurveReferenceSeriesPoint, "tick">[],
-    area: BookingCurveChartArea
+    area: ChartArea
 ): (day: CurveTick) => number {
     const position = (index: number): number => (
         area.left + (index / Math.max(1, points.length - 1)) * (area.width - area.left - area.right)
@@ -121,26 +114,6 @@ export function createBookingCurveScale(
         }
         return position(points.length - 1);
     };
-}
-
-/** Takes days in the given order and leaves out each one that would touch something already placed. */
-export function pickDays<T extends CurveTick>(options: {
-    days: readonly T[];
-    taken: readonly TakenSpan[];
-    widthOf(day: T): number;
-    xOf(day: T): number;
-}): T[] {
-    const taken = [...options.taken];
-    return options.days.filter((day) => {
-        const half = options.widthOf(day) / 2;
-        const center = options.xOf(day);
-        const span = { from: center - half, to: center + half };
-        if (taken.some((other) => span.from < other.to && span.to > other.from)) {
-            return false;
-        }
-        taken.push(span);
-        return true;
-    });
 }
 
 export function createBookingCurveChart(documentHost: Document, options: BookingCurveChartOptions): HTMLElement {
@@ -182,7 +155,7 @@ export function createBookingCurveChart(documentHost: Document, options: Booking
         y2: y.toFixed(1)
     });
     for (const value of listWholeSteps(maximum)) {
-        svg.append(line(yOf(value), "data-grid"), createText(documentHost, String(value), area.left - 8, yOf(value) + 4, "end"));
+        svg.append(line(yOf(value), "data-grid"), createSvgText(documentHost, String(value), area.left - 8, yOf(value) + 4, "end"));
     }
     if (curve.capacityRooms !== null) {
         svg.append(line(yOf(curve.capacityRooms), "data-capacity"));
@@ -226,13 +199,20 @@ export function createBookingCurveChart(documentHost: Document, options: Booking
     }
 
     const stops = listStops(curve, panel, usualSeries, comparison, xOf, yOf);
-    chart.append(svg, ...createCursor(documentHost, { area, height, stops, svg, today, width }));
+    chart.append(svg, ...createChartCursor(documentHost, {
+        area,
+        label: AXIS_CAPTION,
+        plot: { bottom: height - PLOT_BOTTOM, top: PLOT_TOP },
+        start: stops.findIndex((stop) => stop.day === today || (stop.day === "ACT" && (today ?? 0) < 0)),
+        stops,
+        svg
+    }));
     return chart;
 }
 
 /** Stands where the chart will be. The days are known before the rooms, so they do not have to wait. */
 export function createBookingCurvePlaceholder(documentHost: Document, options: {
-    area: BookingCurveChartArea;
+    area: ChartArea;
     columns: readonly number[];
     height: number;
     leadDays: number;
@@ -314,19 +294,9 @@ function drawLine(
     yOf: (value: number) => number
 ): SVGElement[] {
     const style = SERIES_STYLE[id];
-    let isOpen = false;
-    const steps = points.map(({ value, x }) => {
-        if (value === null) {
-            isOpen = false;
-            return "";
-        }
-        const step = `${isOpen ? "L" : "M"}${x.toFixed(1)} ${yOf(value).toFixed(1)}`;
-        isOpen = true;
-        return step;
-    });
     const path = createSvg(documentHost, "path", {
         [SERIES_ATTRIBUTE]: id,
-        d: steps.filter((step) => step !== "").join(" "),
+        d: createLinePath(points.map(({ value, x }) => ({ x, y: value === null ? null : yOf(value) }))),
         fill: "none",
         stroke: style.color,
         "stroke-dasharray": style.dash,
@@ -346,7 +316,7 @@ function drawLine(
 }
 
 function drawAxis(documentHost: Document, options: {
-    area: BookingCurveChartArea;
+    area: ChartArea;
     columns: readonly number[] | null;
     height: number;
     today: number | null;
@@ -356,8 +326,8 @@ function drawAxis(documentHost: Document, options: {
     const y = height - 8;
     const isAhead = today !== null && today >= 0;
     const centerOf = (day: CurveTick): number => Math.min(xOf(day), area.width - 12);
-    const days = pickDays({
-        days: [
+    const days = pickSpaced<CurveTick>({
+        items: [
             ...columns ?? [],
             ...AXIS_DAYS.filter((day) => day !== today && (columns === null || day === "ACT" || day < (today ?? 0)))
         ],
@@ -369,16 +339,16 @@ function drawAxis(documentHost: Document, options: {
         xOf: centerOf
     });
     const labels = days.map((day) => {
-        const label = createText(documentHost, day === "ACT" ? "着地" : String(day), centerOf(day), y, "middle");
+        const label = createSvgText(documentHost, day === "ACT" ? "着地" : String(day), centerOf(day), y, "middle");
         label.setAttribute(AXIS_LABEL_ATTRIBUTE, String(day));
         return label;
     });
     if (isAhead) {
-        const label = createText(documentHost, "今日", centerOf(today), y, "middle");
+        const label = createSvgText(documentHost, "今日", centerOf(today), y, "middle");
         label.setAttribute(AXIS_LABEL_ATTRIBUTE, "today");
         labels.push(label);
     }
-    return [createText(documentHost, AXIS_CAPTION, 0, y, "start"), ...labels];
+    return [createSvgText(documentHost, AXIS_CAPTION, 0, y, "start"), ...labels];
 }
 
 /** The latest change is named first. An older name that would cover it is left to the tooltip. */
@@ -387,7 +357,7 @@ function drawRankChanges(
     markers: readonly BookingCurveReferenceRankMarker[],
     xOf: (day: CurveTick) => number,
     yOf: (value: number) => number,
-    area: BookingCurveChartArea
+    area: ChartArea
 ): SVGElement[] {
     const placed: { bottom: number; left: number; right: number; top: number }[] = [];
     return [...markers].sort((left, right) => left.daysBeforeStay - right.daysBeforeStay).flatMap((marker) => {
@@ -402,7 +372,7 @@ function drawRankChanges(
             return [];
         }
         placed.push(box);
-        const label = createText(documentHost, text, right, bottom, "end");
+        const label = createSvgText(documentHost, text, right, bottom, "end");
         label.setAttribute("data-rank-change", "");
         return [label];
     });
@@ -425,7 +395,7 @@ function drawLineNames(
     let lowest = Number.NEGATIVE_INFINITY;
     return names.map((name) => {
         lowest = Math.max(name.y, lowest + LINE_LABEL_HEIGHT);
-        return createText(documentHost, name.text, x, lowest + 4, "start");
+        return createSvgText(documentHost, name.text, x, lowest + 4, "start");
     });
 }
 
@@ -436,17 +406,17 @@ function listStops(
     comparison: BookingCurveComparison,
     xOf: (day: CurveTick) => number,
     yOf: (value: number) => number
-): ChartStop[] {
+): DayStop[] {
     const { current: roomsToday, leadDays } = comparison;
     const createStop = (
         day: CurveTick,
         current: number | null,
         usual: readonly { interpolated: boolean; label: string; value: number | null }[]
-    ): ChartStop[] => {
+    ): DayStop[] => {
         const rows = [
             ...(current === null ? [] : [{ gap: null, label: "現在", text: `${formatRooms(current)}室` }]),
             ...usual.flatMap(({ interpolated, label, value }) => value === null ? [] : [{
-                gap: current === null ? null : current - value,
+                gap: current === null ? null : describeChange(current - value, 1),
                 label,
                 text: `${formatRooms(value)}室${interpolated ? "（補間）" : ""}`
             }]),
@@ -455,8 +425,8 @@ function listStops(
                 : [{ gap: null, label: "稼働率", text: `${Math.round((current / curve.capacityRooms) * 100)}%` }])
         ];
         return rows.length === 0 ? [] : [{
-            changes: [],
             day,
+            notes: [],
             rows,
             title: describeDay(day, curve.stayDate, day === leadDays),
             x: xOf(day),
@@ -480,166 +450,10 @@ function listStops(
         stops.sort((left, right) => left.x - right.x);
     }
     for (const marker of panel.rankMarkers) {
-        findNearestStop(stops, xOf(marker.daysBeforeStay))?.changes.push(marker);
+        const stop = findNearestStop(stops, xOf(marker.daysBeforeStay));
+        stop?.notes.push(describeRankChange(marker, stop.day));
     }
     return stops;
-}
-
-function findNearestStop(stops: readonly ChartStop[], x: number): ChartStop | undefined {
-    return stops.reduce<ChartStop | undefined>((nearest, stop) => (
-        nearest === undefined || Math.abs(stop.x - x) < Math.abs(nearest.x - x) ? stop : nearest
-    ), undefined);
-}
-
-/** One control over the whole plot: the pointer picks the nearest day, the arrow keys move by one day. */
-function createCursor(documentHost: Document, options: {
-    area: BookingCurveChartArea;
-    height: number;
-    stops: readonly ChartStop[];
-    svg: SVGSVGElement;
-    today: number | null;
-    width: number;
-}): HTMLElement[] {
-    const { area, height, stops, svg, today, width } = options;
-    if (stops.length === 0) {
-        return [];
-    }
-    const guide = createSvg(documentHost, "line", { "data-guide": "", y1: PLOT_TOP, y2: height - PLOT_BOTTOM });
-    const active = createSvg(documentHost, "rect", { "data-active": "", height: MARK_SIZE, width: MARK_SIZE });
-    svg.append(guide, active);
-    const tooltip = documentHost.createElement("div");
-    tooltip.setAttribute(TOOLTIP_ATTRIBUTE, "");
-    tooltip.setAttribute("aria-hidden", "true");
-
-    const cursor = documentHost.createElement("div");
-    cursor.setAttribute(CURSOR_ATTRIBUTE, "");
-    cursor.setAttribute("role", "slider");
-    cursor.setAttribute("aria-label", AXIS_CAPTION);
-    cursor.setAttribute("aria-valuemin", "0");
-    cursor.setAttribute("aria-valuemax", String(stops.length - 1));
-    cursor.tabIndex = 0;
-    cursor.style.left = `${(area.left / width) * 100}%`;
-    cursor.style.right = `${(area.right / width) * 100}%`;
-    cursor.style.top = `${PLOT_TOP}px`;
-    cursor.style.height = `${height - PLOT_TOP - PLOT_BOTTOM}px`;
-
-    let selected = Math.max(0, stops.findIndex((stop) => stop.day === today || (stop.day === "ACT" && (today ?? 0) < 0)));
-    const select = (index: number): ChartStop | undefined => {
-        selected = Math.min(stops.length - 1, Math.max(0, index));
-        const stop = stops[selected];
-        cursor.setAttribute("aria-valuenow", String(selected));
-        cursor.setAttribute("aria-valuetext", stop === undefined ? "" : describeStop(stop));
-        return stop;
-    };
-    const hide = (): void => {
-        tooltip.hidden = true;
-        guide.setAttribute("visibility", "hidden");
-        active.setAttribute("visibility", "hidden");
-    };
-    const show = (index: number, pointerX: number | null): void => {
-        const stop = select(index);
-        if (stop === undefined) {
-            return;
-        }
-        guide.setAttribute("visibility", "visible");
-        guide.setAttribute("x1", stop.x.toFixed(1));
-        guide.setAttribute("x2", stop.x.toFixed(1));
-        active.setAttribute("visibility", stop.y === null ? "hidden" : "visible");
-        if (stop.y !== null) {
-            active.setAttribute("x", (stop.x - MARK_SIZE / 2).toFixed(1));
-            active.setAttribute("y", (stop.y - MARK_SIZE / 2).toFixed(1));
-        }
-        fillTooltip(tooltip, stop);
-        tooltip.hidden = false;
-        const box = svg.getBoundingClientRect();
-        positionViewportTooltip(tooltip, {
-            anchorClientX: pointerX ?? box.left + stop.x * (box.width / width),
-            preferredClientTop: box.top + PLOT_TOP
-        });
-    };
-    const showAtPointer = (event: PointerEvent): void => {
-        const box = svg.getBoundingClientRect();
-        const nearest = findNearestStop(stops, (event.clientX - box.left) * (width / Math.max(1, box.width)));
-        if (nearest !== undefined) {
-            show(stops.indexOf(nearest), event.clientX);
-        }
-    };
-    cursor.addEventListener("pointermove", showAtPointer);
-    cursor.addEventListener("pointerdown", showAtPointer);
-    cursor.addEventListener("pointerleave", hide);
-    cursor.addEventListener("focus", () => {
-        // A press already shows the pressed day. Only the keyboard starts from the day selected before.
-        if (tooltip.hidden) {
-            show(selected, null);
-        }
-    });
-    cursor.addEventListener("blur", hide);
-    cursor.addEventListener("keydown", (event) => {
-        const target = resolveKeyTarget(event.key, selected, stops.length - 1);
-        if (target !== null) {
-            event.preventDefault();
-            show(target, null);
-        } else if (event.key === "Escape") {
-            hide();
-        }
-    });
-    select(selected);
-    hide();
-    return [cursor, tooltip];
-}
-
-function resolveKeyTarget(key: string, selected: number, last: number): number | null {
-    switch (key) {
-        case "ArrowRight":
-        case "ArrowUp":
-            return selected + 1;
-        case "ArrowLeft":
-        case "ArrowDown":
-            return selected - 1;
-        case "Home":
-            return 0;
-        case "End":
-            return last;
-        default:
-            return null;
-    }
-}
-
-function fillTooltip(tooltip: HTMLElement, stop: ChartStop): void {
-    const documentHost = tooltip.ownerDocument;
-    const title = documentHost.createElement("strong");
-    title.textContent = stop.title;
-    const values = documentHost.createElement("div");
-    for (const row of stop.rows) {
-        const label = documentHost.createElement("span");
-        label.textContent = row.label;
-        const value = documentHost.createElement("span");
-        value.textContent = row.text;
-        const gap = documentHost.createElement("span");
-        if (row.gap !== null) {
-            const { text, tone } = describeChange(row.gap, 1);
-            gap.textContent = text;
-            if (tone !== undefined) {
-                gap.setAttribute("data-tone", tone);
-            }
-        }
-        values.append(label, value, gap);
-    }
-    tooltip.replaceChildren(title, values, ...stop.changes.map((marker) => {
-        const change = documentHost.createElement("p");
-        change.textContent = describeRankChange(marker, stop.day);
-        return change;
-    }));
-}
-
-function describeStop(stop: ChartStop): string {
-    return [
-        stop.title,
-        ...stop.rows.map((row) => (
-            `${row.label}${row.text}${row.gap === null ? "" : `、差は${describeChange(row.gap, 1).text}`}`
-        )),
-        ...stop.changes.map((marker) => describeRankChange(marker, stop.day))
-    ].join("、");
 }
 
 function describeRankChange(marker: BookingCurveReferenceRankMarker, day: CurveTick): string {
@@ -684,61 +498,13 @@ function listWholeSteps(maximum: number): number[] {
     return Array.from({ length: Math.floor(maximum / step) + 1 }, (_, index) => index * step);
 }
 
-function createText(
-    documentHost: Document,
-    content: string,
-    x: number,
-    y: number,
-    anchor: "end" | "middle" | "start"
-): SVGTextElement {
-    const text = createSvg(documentHost, "text", { "text-anchor": anchor, x: x.toFixed(1), y: y.toFixed(1) });
-    text.textContent = content;
-    return text;
-}
-
-function createSvg<K extends keyof SVGElementTagNameMap>(
-    documentHost: Document,
-    name: K,
-    attributes: Readonly<Record<string, number | string>>
-): SVGElementTagNameMap[K] {
-    const element = documentHost.createElementNS("http://www.w3.org/2000/svg", name);
-    for (const [attribute, value] of Object.entries(attributes)) {
-        if (value !== "" || attribute.startsWith("data-")) {
-            element.setAttribute(attribute, String(value));
-        }
-    }
-    return element;
-}
-
 export function getBookingCurveChartStyles(hostSelector: string): string {
     const chart = `${hostSelector} [${CHART_ATTRIBUTE}]`;
-    return `
-${chart} { position: relative; min-width: 0; }
-${chart} > svg { display: block; overflow: visible; }
-${chart} text { fill: ${NEXT_UI.sub}; font-family: inherit; font-size: 12px; }
+    return `${getChartStyles(chart)}
 ${chart} text:is([${AXIS_LABEL_ATTRIBUTE}="today"], [data-rank-change]) { fill: ${NEXT_UI.ink}; }
 ${chart} text[${AXIS_LABEL_ATTRIBUTE}="today"] { font-weight: 600; }
 ${chart} text[data-rank-change] { paint-order: stroke; stroke: #fff; stroke-width: 3px; }
-${chart} [data-grid] { stroke: ${NEXT_UI.lineSoft}; }
 ${chart} [data-capacity] { stroke: ${SERIES_STYLE.seasonal.color}; stroke-dasharray: 2 4; }
 ${chart} :is([${RANK_MARKER_ATTRIBUTE}], [data-today]) { stroke: #fff; stroke-width: 1.5; }
-${chart} [data-guide] { stroke: ${SERIES_STYLE.seasonal.color}; }
-${chart} [data-active] { fill: #fff; stroke: ${SERIES_STYLE.current.color}; stroke-width: 2; }
-${chart} [${CURSOR_ATTRIBUTE}] { position: absolute; cursor: crosshair; touch-action: pan-y; }
-${chart} [${CURSOR_ATTRIBUTE}]:focus { outline: none; }
-${chart} [${CURSOR_ATTRIBUTE}]:focus-visible { outline: 2px solid ${NEXT_UI.accent}; outline-offset: 2px; }
-${chart} [${TOOLTIP_ATTRIBUTE}] {
-    position: fixed; z-index: 11; box-sizing: border-box; width: max-content; max-width: 280px;
-    padding: 6px 10px; border: 1px solid ${NEXT_UI.line}; border-radius: ${NEXT_UI.radius}px; background: #fff;
-    box-shadow: 0 4px 8px rgba(204, 204, 204, .5); color: ${NEXT_UI.ink}; font-size: 12px; line-height: 18px;
-    pointer-events: none;
-}
-${chart} [${TOOLTIP_ATTRIBUTE}][hidden] { display: none; }
-${chart} [${TOOLTIP_ATTRIBUTE}] strong { font-weight: 600; }
-${chart} [${TOOLTIP_ATTRIBUTE}] p { margin: 0; }
-${chart} [${TOOLTIP_ATTRIBUTE}] > div {
-    display: grid; grid-template-columns: repeat(3, max-content); column-gap: 12px; font-variant-numeric: tabular-nums;
-}
-${chart} [${TOOLTIP_ATTRIBUTE}] > div > :not(:nth-child(3n + 1)) { text-align: right; }
 `;
 }

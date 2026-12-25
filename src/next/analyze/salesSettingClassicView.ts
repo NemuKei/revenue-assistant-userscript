@@ -15,6 +15,7 @@ import {
 } from "../ui/tableCell";
 import {
     attachTextTooltip,
+    explainCutNames,
     getTextTooltipStyles,
     TEXT_TOOLTIP_TRIGGER_ATTRIBUTE
 } from "../ui/textTooltip";
@@ -221,8 +222,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
     const tableHead = documentHost.createElement("thead");
     tableHead.append(headerRow);
     const tableBody = documentHost.createElement("tbody");
-    tableBody.addEventListener("pointerover", explainCutName);
-    tableBody.addEventListener("focusin", explainCutName);
+    explainCutNames(tableBody, "button");
     const table = part("table", "rooms", tableHead, tableBody);
     table.setAttribute("aria-label", "部屋タイプ別の予約と調整");
 
@@ -315,19 +315,6 @@ function renderRows(frame: OverviewFrame, state: SalesSettingClassicRenderState)
                 setCell(cell, content);
             }
         }
-    }
-}
-
-/** Only a name that is cut needs its full text. This depends on the page width, so it is decided on demand. */
-function explainCutName(event: Event): void {
-    const name = event.target instanceof Element ? event.target.closest("button") : null;
-    if (name === null) {
-        return;
-    }
-    if (name.scrollWidth > name.clientWidth) {
-        name.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, name.textContent);
-    } else {
-        name.removeAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE);
     }
 }
 

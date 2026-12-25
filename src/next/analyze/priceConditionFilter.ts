@@ -19,14 +19,10 @@ export const PRICE_CONDITION_ROOM_TYPES = [
     "WAYOUSHITSU"
 ] as const;
 
+/** Holds the names shown to the user, because the two price sources use different codes. */
 export interface PriceConditionFilters {
     mealType: string | null;
     roomType: string | null;
-}
-
-export interface PriceConditionFilterOption {
-    label: string;
-    value: string;
 }
 
 const FILTER_LABEL_ORDER = [
@@ -88,19 +84,13 @@ export function formatPriceConditionMealType(value: string): string {
     return labels[normalized] ?? normalized;
 }
 
-export function comparePriceConditionFilterOptions(
-    left: PriceConditionFilterOption,
-    right: PriceConditionFilterOption
-): number {
-    const leftIndex = FILTER_LABEL_ORDER.indexOf(
-        left.label as typeof FILTER_LABEL_ORDER[number]
-    );
-    const rightIndex = FILTER_LABEL_ORDER.indexOf(
-        right.label as typeof FILTER_LABEL_ORDER[number]
-    );
-    if (leftIndex !== -1 || rightIndex !== -1) {
-        return (leftIndex === -1 ? FILTER_LABEL_ORDER.length : leftIndex)
-            - (rightIndex === -1 ? FILTER_LABEL_ORDER.length : rightIndex);
-    }
-    return left.label.localeCompare(right.label, "ja") || left.value.localeCompare(right.value);
+/** Each name once, in the usual order. Unknown names follow in the order of the language. */
+export function sortPriceConditionNames(names: Iterable<string>): string[] {
+    const positionOf = (name: string): number => {
+        const position = FILTER_LABEL_ORDER.indexOf(name as typeof FILTER_LABEL_ORDER[number]);
+        return position === -1 ? FILTER_LABEL_ORDER.length : position;
+    };
+    return Array.from(new Set(names)).sort((left, right) => (
+        positionOf(left) - positionOf(right) || left.localeCompare(right, "ja")
+    ));
 }

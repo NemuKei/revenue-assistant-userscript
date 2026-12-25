@@ -1,9 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { chromium } from "playwright-core";
 import { FakeIDBKeyRange, createFakeIndexedDb } from "./fake-indexed-db.mjs";
 import { importBundledTypeScript } from "./import-typescript-module.mjs";
 
@@ -13,14 +9,6 @@ const model = await importBundledTypeScript(
 );
 const dataSourceModule = await importBundledTypeScript(
     "../src/next/analyze/priceTrendComparisonDataSource.ts",
-    import.meta.url
-);
-const runtime = await importBundledTypeScript(
-    "../src/next/analyze/priceTrendComparisonRuntime.ts",
-    import.meta.url
-);
-const view = await importBundledTypeScript(
-    "../src/next/analyze/priceTrendComparisonView.ts",
     import.meta.url
 );
 const writerModule = await importBundledTypeScript(
@@ -37,32 +25,20 @@ const transportModule = await importBundledTypeScript(
 );
 const [
     entrySource,
-    fixture,
-    fixtureEntry,
     dataSourceSource,
     modelSource,
     runtimeSource,
     storeSource,
-    viewSource,
     writerSource
 ] = await Promise.all([
-    readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../dev/fixtures/next-analyze-price-trend/index.html", import.meta.url), "utf8"),
-    readFile(
-        new URL("../src/next/dev/analyzePriceTrendComparisonFixtureEntry.ts", import.meta.url),
-        "utf8"
-    ),
-    readFile(new URL("../src/next/analyze/priceTrendComparisonDataSource.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/priceTrendComparisonModel.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/priceTrendComparisonRuntime.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/priceTrendCaptureStore.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/priceTrendComparisonView.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/analyze/priceTrendCaptureWriter.ts", import.meta.url), "utf8")
-]);
-
-assert.equal(runtime.parsePriceTrendComparisonAnalyzeStayDate("/analyze/2026-08-12"), "20260812");
-assert.equal(runtime.parsePriceTrendComparisonAnalyzeStayDate("/analyze/2026-02-29"), null);
-assert.equal(runtime.parsePriceTrendComparisonAnalyzeStayDate("/"), null);
+    "entry.ts",
+    "analyze/priceTrendComparisonDataSource.ts",
+    "analyze/priceTrendComparisonModel.ts",
+    "analyze/priceTrendComparisonRuntime.ts",
+    "analyze/priceTrendCaptureStore.ts",
+    "analyze/priceTrendCaptureWriter.ts"
+].map((file) => readFile(new URL(`../src/next/${file}`, import.meta.url), "utf8")));
+const EVERYTHING = { mealType: null, roomType: null };
 
 const records = [
     ...[1, 2, 3, 4].flatMap((guestCount) => [
@@ -91,74 +67,82 @@ const records = [
     { invalid: true }
 ];
 
-const defaultResult = model.buildPriceTrendComparisonViewModel({
+const buildComparison = (filters, usedRecords = records) => model.buildPriceTrendComparison({
     facilityId: "yad:fixture",
-    records,
-    stayDate: "20260812"
+    filters: { ...EVERYTHING, ...filters },
+    records: usedRecords,
+    stayDate: "2026-08-12"
 });
-assert.equal(defaultResult.status, "ready");
-assert.equal(defaultResult.viewModel.comparisons.length, 4);
-assert.equal(defaultResult.viewModel.usesSpecificRoomTypeAggregation, false);
-assert.equal(defaultResult.viewModel.selectedRecordCount, 8);
-assert.equal(defaultResult.viewModel.comparisons[1].latestLeadTimeDays, 1);
-assert.equal(defaultResult.viewModel.comparisons[1].ownPrice, 15_400);
-assert.equal(defaultResult.viewModel.comparisons[1].competitorMinPrice, 14_900);
-assert.equal(defaultResult.viewModel.comparisons[1].gapFromCompetitor, 500);
-assert.deepEqual(
-    defaultResult.viewModel.availableFilters.roomTypes.slice(0, 5).map((option) => option.label),
-    ["シングル", "ダブル", "ツイン", "トリプル", "フォース"]
-);
-assert.deepEqual(
-    defaultResult.viewModel.availableFilters.mealTypes.map((option) => option.label),
-    ["素泊まり", "朝食", "夕食", "朝夕食"]
-);
+const readPrices = (prices, guestCount, facilityId) => prices.days.map((day) => (
+    prices.read(guestCount, facilityId, day)?.price ?? null
+));
 
-const twinResult = model.buildPriceTrendComparisonViewModel({
-    facilityId: "yad:fixture",
-    filters: { roomType: "TWIN" },
-    records,
-    stayDate: "2026-08-12"
-});
-assert.equal(twinResult.status, "ready");
-assert.equal(twinResult.viewModel.filters.roomType, "TWIN");
-assert.equal(twinResult.viewModel.selectedRecordCount, 4);
-assert.equal(twinResult.viewModel.comparisons[1].ownPrice, 16_100);
-assert.equal(
-    twinResult.viewModel.comparisons[1].points.every((point) => point.roomTypeLabel === "ツイン"),
-    true
-);
-const doubleResult = model.buildPriceTrendComparisonViewModel({
-    facilityId: "yad:fixture",
-    filters: { roomType: "DOUBLE" },
-    records,
-    stayDate: "2026-08-12"
-});
-assert.equal(doubleResult.status, "ready");
-assert.equal(doubleResult.viewModel.filters.roomType, "DOUBLE");
-assert.equal(doubleResult.viewModel.selectedRecordCount, 0);
-assert.equal(doubleResult.viewModel.hasAnyPoints, false);
-const emptySeriesRecord = createRecord({
-    guestCount: 1,
-    key: "valid-empty-series",
-    mealType: "NONE"
-});
-emptySeriesRecord.payload.yads = [];
-const emptySeriesResult = model.buildPriceTrendComparisonViewModel({
-    facilityId: "yad:fixture",
-    records: [emptySeriesRecord],
-    stayDate: "20260812"
-});
-assert.equal(emptySeriesResult.status, "ready");
-assert.equal(emptySeriesResult.viewModel.hasAnyPoints, false);
-assert.equal(emptySeriesResult.viewModel.availableFilters.roomTypes.length >= 5, true);
+const everything = buildComparison({});
+assert.deepEqual(everything.days, [
+    { date: "2026-05-14", daysBeforeStay: 90 },
+    { date: "2026-08-11", daysBeforeStay: 1 }
+]);
+assert.deepEqual(everything.facilities, [
+    { id: "own", name: "自社" },
+    { id: "competitor-a", name: "競合A（mock）" }
+]);
+assert.deepEqual(readPrices(everything, 2, "own"), [14_000, 15_400], "the newest record and its cheapest meal count");
+assert.deepEqual(readPrices(everything, 2, "competitor-a"), [13_700, 14_900]);
 assert.deepEqual(
-    model.buildPriceTrendComparisonViewModel({
-        facilityId: "yad:fixture",
-        records: [],
-        stayDate: "20260812"
-    }),
-    { status: "empty", reason: "no-records" }
+    everything.read(2, "own", everything.days[1]),
+    { meal: "素泊まり", price: 15_400, room: null },
+    "a request for all room types does not tell the room type"
 );
+assert.deepEqual(everything.roomTypes, ["シングル", "ダブル", "ツイン", "トリプル", "フォース"]);
+assert.deepEqual(everything.mealTypes, ["素泊まり", "朝食", "夕食", "朝夕食"]);
+assert.equal(everything.readOn, "2026-07-23");
+assert.deepEqual(readPrices(buildComparison({ mealType: "朝食" }), 2, "own"), [15_000, 16_400]);
+
+const twin = buildComparison({ roomType: "ツイン" });
+assert.deepEqual(readPrices(twin, 2, "own"), [14_700, 16_100]);
+assert.equal(twin.read(2, "own", twin.days[0]).room, "ツイン");
+const double = buildComparison({ roomType: "ダブル" });
+assert.equal(double.hasPrices, false);
+assert.equal(double.readOn, null, "a room type that was never asked for is not up to date");
+assert.equal(double.facilities.length, 2, "the hotels are known without a price");
+const onlyTwin = buildComparison({}, records.filter((record) => record.roomType === "TWIN"));
+assert.equal(onlyTwin.hasPrices, false, "one room type must not pass for all of them");
+
+const everyRoomType = ["SINGLE", "DOUBLE", "TWIN", "TRIPLE", "FOUR_BEDS", "WASHITSU", "WAYOUSHITSU"].flatMap((roomType, index) => (
+    [1, 2, 3, 4].flatMap((guestCount) => ["NONE", "BREAKFAST", "DINNER", "BREAKFAST_DINNER"].map((mealType) => createRecord({
+        guestCount,
+        key: `${roomType}-${guestCount}-${mealType}`,
+        mealType,
+        priceOffset: 500 - index * 100,
+        roomType
+    })))
+));
+const perRoomType = buildComparison({}, [...records, ...everyRoomType]);
+assert.deepEqual(readPrices(perRoomType, 2, "own"), [13_900, 15_300], "all room types together replace the request without one");
+assert.equal(perRoomType.read(2, "own", perRoomType.days[1]).room, "和洋室");
+
+const mixed = buildComparison({}, [
+    createRecord({ fetchedAt: "2026-07-21T01:00:00.000Z", guestCount: 1, key: "old", mealType: "NONE" }),
+    createRecord({ guestCount: 2, key: "new", mealType: "NONE" })
+]);
+assert.equal(mixed.readOn, "2026-07-21", "the oldest of the shown records decides how fresh the prices are");
+const emptySeriesRecord = createRecord({ guestCount: 1, key: "valid-empty-series", mealType: "NONE" });
+emptySeriesRecord.payload.yads = [];
+assert.equal(buildComparison({}, [emptySeriesRecord]).hasPrices, false);
+const soldOut = createRecord({ guestCount: 1, key: "sold-out", mealType: "NONE" });
+soldOut.payload.yads[0].points[1].priceIncludingTax = null;
+assert.deepEqual(
+    readPrices(buildComparison({}, [soldOut]), 1, "own"),
+    [10_000, null],
+    "an own hotel without a price today must not look as if it still had one"
+);
+soldOut.payload.yads[1].points[1].priceIncludingTax = null;
+assert.deepEqual(
+    buildComparison({}, [soldOut]).days.map((day) => day.daysBeforeStay),
+    [90],
+    "a day on which the source has no price at all is not the latest day yet"
+);
+assert.equal(buildComparison({}, []), null);
 
 const transportRequests = [];
 const seriesReads = [];
@@ -720,68 +704,8 @@ await checkClassicPriceTrendHistoryBeyondSeriesLimit();
 await checkSmallPriceTrendSeriesReadsEveryRecord();
 await checkKeyBasedPruneMatchesRecordBasedPrune();
 await checkCaptureStorePrunesFromKeys();
-await checkRuntimeResumesInterruptedCapturesOnce();
 
-const styles = view.getPriceTrendComparisonStyles();
-assert.match(styles, /data-ra-next-price-trend-panels/u);
-assert.match(styles, /grid-template-columns: minmax\(0, 1fr\)/u);
-assert.match(styles, /@media \(max-width: 680px\)/u);
-assert.match(styles, /max-width: calc\(100vw - 16px\)/u);
-assert.match(styles, /min-height: 44px/u);
-assert.match(styles, /max-width: 760px/u);
-assert.match(styles, /background: transparent/u);
-assert.match(styles, /data-ra-next-price-trend-guide/u);
-assert.match(styles, /data-ra-next-price-trend-hitbox-active/u);
-assert.match(styles, /data-ra-next-price-trend-delta="positive"\] \{ color: #176b63; \}/u);
-assert.match(styles, /data-ra-next-price-trend-delta="negative"\] \{ color: #9b3d1c; \}/u);
-assert.match(styles, /cursor: crosshair/u);
-assert.match(viewSource, /PRICE_TREND_COMPARISON_GUEST_COUNTS/u);
-assert.match(viewSource, /createPriceConditionFilters/u);
-assert.match(viewSource, /getPriceConditionFilterStyles/u);
-assert.match(viewSource, /getPriceComparisonDeltaStyles/u);
-assert.match(viewSource, /getPriceComparisonDeltaTone/u);
-assert.match(viewSource, /formatPriceComparisonSignedPrice/u);
-assert.match(modelSource, /formatPriceConditionRoomType/u);
-assert.match(modelSource, /formatPriceConditionMealType/u);
-assert.match(viewSource, /data-ra-next-price-trend-panel/u);
-assert.match(viewSource, /\$\{guestCount\}名 最安値/u);
-assert.match(viewSource, /保存状態 \$\{formatCaptureStatus\(captureStatus\)\}/u);
-assert.match(viewSource, /\["施設", "部屋タイプ", "価格", "前回差分", "自社との差"\]/u);
-assert.match(viewSource, /guide\.setAttribute\(PRICE_TREND_COMPARISON_GUIDE_ATTRIBUTE/u);
-assert.match(viewSource, /setActiveHitbox\(hitboxes, hitbox\)/u);
-assert.match(viewSource, /positionTooltip\(tooltip, x, width, event\.clientX\)/u);
-assert.doesNotMatch(viewSource, /createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "title"\)/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-label", `\$\{comparison\.guestCount\}名の施設別90日価格推移`\)/u);
-assert.match(viewSource, /description\.id = `ra-next-price-trend-chart-description-\$\{comparison\.guestCount\}`/u);
-assert.match(viewSource, /svg\.setAttribute\("aria-describedby", description\.id\)/u);
-assert.match(viewSource, /showGuide\(guide, x\)/u);
-assert.match(viewSource, /positionViewportTooltip\(tooltip, \{/u);
-assert.match(viewSource, /anchorClientX: cursorClientX \?\? chartViewportLeft \+ x \* scale/u);
-assert.match(viewSource, /preferredClientTop: \(chartRect\?\.top \?\? panelRect\?\.top \?\? 0\) \+ 28/u);
-assert.doesNotMatch(viewSource, /panelConstrainedLeft|const xInPanel/u);
-assert.match(styles, /max-width: min\(560px, calc\(100vw - 16px\)\)/u);
-assert.match(styles, /position: fixed/u);
-assert.match(fixture, /data-transformed-host/u);
-assert.doesNotMatch(viewSource, /circle\.setAttribute\("r", facility\.isOwn/u);
-assert.doesNotMatch(viewSource, /createGuestSummaries|data-ra-next-price-trend-summaries/u);
-assert.doesNotMatch(viewSource, /price-trend-eyebrow|price-trend-capture|左が90日前側/u);
-assert.doesNotMatch(runtimeSource, /selectedGuestCount|PRICE_TREND_COMPARISON_GUEST_ATTRIBUTE/u);
-assert.match(entrySource, /startPriceTrendComparisonRuntime\(document, window\)/u);
-assert.match(runtimeSource, /price-trends-content/u);
-assert.match(runtimeSource, /hasLiveFacilityContextLabel/u);
-assert.match(runtimeSource, /createPriceTrendCaptureWriter/u);
-assert.match(runtimeSource, /writer\?\.cancel/u);
-assert.match(runtimeSource, /if \(kind === "roomType"\)/u);
-assert.match(runtimeSource, /startCapture\(filters\.roomType\)/u);
-assert.match(runtimeSource, /roomType,/u);
-assert.match(fixture, /data-testid="price-trends-content"/u);
-assert.match(fixture, /data-mock-native-chart/u);
-assert.match(fixture, /data-mock-route-away/u);
-assert.match(fixtureEntry, /createFixtureDataSource/u);
-assert.match(fixtureEntry, /state === "empty"/u);
-assert.match(fixtureEntry, /state === "error"/u);
-assert.match(fixtureEntry, /state === "partial" \? 4 : null/u);
-assert.match(fixtureEntry, /writer: null/u);
+assert.match(entrySource, /startPriceTrendComparisonRuntime\(document, window, \{ choices: priceChoices \}\)/u);
 assert.match(storeSource, /revenue-assistant-next-price-trends/u);
 assert.match(storeSource, /store\.add\(record\)/u);
 assert.match(storeSource, /store\.delete\(recordKey\)/u);
@@ -803,151 +727,6 @@ for (const source of [dataSourceSource, runtimeSource, writerSource]) {
 }
 
 console.log("Next Analyze 90-day price trend checks passed");
-
-async function checkRuntimeResumesInterruptedCapturesOnce() {
-    const runtimeBundle = await build({
-        bundle: true,
-        format: "iife",
-        globalName: "PriceTrendRuntimeFixture",
-        platform: "browser",
-        stdin: {
-            contents: 'export * from "./src/next/analyze/priceTrendComparisonRuntime.ts";',
-            loader: "ts",
-            resolveDir: fileURLToPath(new URL("../", import.meta.url))
-        },
-        target: "chrome120",
-        write: false
-    });
-    // A stored TWIN record makes the room-type filter button available.
-    const records = [
-        createRecord({ guestCount: 1, key: "1-none", mealType: "NONE" }),
-        createRecord({ guestCount: 1, key: "1-twin", mealType: "NONE", roomType: "TWIN" })
-    ];
-    const browser = await launchPriceTrendRuntimeBrowser();
-    try {
-        const page = await browser.newPage();
-        await page.route("http://price-trend-runtime.test/", (route) => route.fulfill({
-            body: `<!doctype html><html><head><meta charset="utf-8"></head><body><header><button>施設A（mock）</button></header>
-<main><div data-testid="price-trends-content" style="min-height:40px">native</div></main></body></html>`,
-            contentType: "text/html; charset=utf-8"
-        }));
-        await page.goto("http://price-trend-runtime.test/");
-        await page.addScriptTag({ content: runtimeBundle.outputFiles[0].text });
-        const result = await page.evaluate(async (seedRecords) => {
-            const wait = (ms) => new Promise((resolve) => globalThis.setTimeout(resolve, ms));
-            const content = globalThis.document.querySelector('[data-testid="price-trends-content"]');
-            const captures = [];
-            let pending = null;
-            const writer = {
-                cancel() {
-                    pending?.resolve({ status: "error", reason: "aborted" });
-                    pending = null;
-                },
-                capture(options) {
-                    captures.push(options.roomType ?? "unspecified");
-                    return new Promise((resolve) => { pending = { resolve }; });
-                },
-                stop() {}
-            };
-            const dataSource = {
-                cancel() {},
-                async load() {
-                    return {
-                        contextKey: "yad:fixture|20260812",
-                        facilityId: "yad:fixture",
-                        facilityLabel: "施設A（mock）",
-                        records: seedRecords,
-                        status: "ready"
-                    };
-                },
-                reset() {},
-                stop() {}
-            };
-            const finish = () => {
-                pending?.resolve({
-                    status: "stored",
-                    addedCount: 0,
-                    deletedCount: 0,
-                    hasPriceData: true,
-                    records: [],
-                    requestedCount: 0
-                });
-                pending = null;
-            };
-            const hide = async () => { content.hidden = true; await wait(50); };
-            const show = async () => { content.hidden = false; await wait(50); };
-            const handle = globalThis.PriceTrendRuntimeFixture.startPriceTrendComparisonRuntime(
-                globalThis.document,
-                globalThis.window,
-                { dataSource, resolveStayDate: () => "20260812", writer }
-            );
-            await wait(50);
-            const afterStart = captures.slice();
-            // Hidden twice in the middle of the unspecified capture: one resume, then no more.
-            await hide();
-            await show();
-            const afterFirstResume = captures.slice();
-            await hide();
-            await show();
-            const afterSecondInterruption = captures.slice();
-            const statusText = globalThis.document.body.textContent ?? "";
-            // Select TWIN, interrupt its capture, and come back: the selected room resumes.
-            globalThis.document.querySelector(
-                '[data-ra-next-price-trend-filter-kind="roomType"][data-ra-next-price-trend-filter-value="TWIN"]'
-            )?.dispatchEvent(new globalThis.MouseEvent("click", { bubbles: true }));
-            await wait(50);
-            const afterSelect = captures.slice();
-            await hide();
-            await show();
-            const afterRoomResume = captures.slice();
-            finish();
-            await wait(20);
-            handle.stop();
-            return { afterFirstResume, afterRoomResume, afterSecondInterruption, afterSelect, afterStart, statusText };
-        }, records);
-        assert.deepEqual(result.afterStart, ["unspecified"]);
-        assert.deepEqual(
-            result.afterFirstResume,
-            ["unspecified", "unspecified"],
-            "a capture interrupted by hiding the surface must resume once"
-        );
-        assert.deepEqual(
-            result.afterSecondInterruption,
-            ["unspecified", "unspecified"],
-            "repeated interruptions must not keep re-reading the same scopes"
-        );
-        assert.match(result.statusText, /取得失敗/u, "an abandoned capture must not stay checking");
-        assert.doesNotMatch(result.statusText, /保存状況を確認中/u);
-        assert.deepEqual(result.afterSelect, ["unspecified", "unspecified", "TWIN"]);
-        assert.deepEqual(
-            result.afterRoomResume,
-            ["unspecified", "unspecified", "TWIN", "TWIN"],
-            "the selected room type must resume when the surface returns"
-        );
-    } finally {
-        await browser.close();
-    }
-}
-
-async function launchPriceTrendRuntimeBrowser() {
-    const executablePaths = [
-        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-        chromium.executablePath(),
-        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/opt/google/chrome/chrome"
-    ].filter((candidate) => typeof candidate === "string" && existsSync(candidate));
-    assert.notEqual(executablePaths.length, 0, "no Chromium or Chrome executable found for price trend runtime fixture");
-    return chromium.launch({
-        args: ["--no-sandbox"],
-        executablePath: executablePaths[0],
-        headless: true
-    });
-}
 
 function installFakeIndexedDb() {
     const indexedDB = createFakeIndexedDb();
@@ -1081,21 +860,10 @@ async function checkClassicPriceTrendHistoryBeyondSeriesLimit() {
             "Classic history must stay untouched"
         );
 
-        const viewModel = model.buildPriceTrendComparisonViewModel({
-            facilityId: "yad:fixture",
-            filters: { mealType: "NONE", roomType: null },
-            records: loaded.records,
-            stayDate: "20260812"
-        });
-        assert.equal(viewModel.status, "ready");
-        assert.equal(viewModel.viewModel.latestFetchedAt, newestFetchedAt);
+        const history = buildComparison({ mealType: "素泊まり" }, loaded.records);
+        assert.equal(history.readOn, newestFetchedAt.slice(0, 10));
         assert.equal(
-            viewModel.viewModel.availableFilters.mealTypes.some((option) => option.value === "NONE"),
-            true
-        );
-        const guestFour = viewModel.viewModel.comparisons.find((comparison) => comparison.guestCount === 4);
-        assert.equal(
-            guestFour.points.length > 0,
+            readPrices(history, 4, "own").every((price) => price !== null),
             true,
             "scopes sorting after the first 512 keys (4 guests) must still be compared"
         );

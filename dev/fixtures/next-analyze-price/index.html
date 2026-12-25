@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:,">
+    <title>RAU Next price tabs fixture</title>
+    <style>
+        /* Sizes measured on the standard page (2026-12-25). */
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #fff; color: #555; font: 14px/20px "Noto Sans", "Avenir Next", "Noto Sans JP", Meiryo, sans-serif; }
+        header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 50px; padding: 8px 18px; background: #2d7dc3; color: #fff; }
+        header strong { margin-right: auto; }
+        header button { min-height: 32px; border: 1px solid rgba(255,255,255,.7); border-radius: 4px; background: transparent; color: #fff; font: inherit; }
+        main { display: grid; grid-template-columns: 376px minmax(0, 1fr); }
+        aside { border-right: 1px solid #ccc; background: #f5f7f9; }
+        [data-mock-page] { min-height: 1400px; padding: 38px 39px 60px 24px; }
+        [data-mock-title] { height: 50px; font-size: 20px; }
+        [data-mock-tabs] { display: flex; gap: 6px; margin-top: 50px; border-bottom: 2px solid #2d7dc3; }
+        [data-mock-tabs] button { height: 32px; padding: 0 16px; border: 1px solid #ccc; border-bottom: 0; border-radius: 4px 4px 0 0; background: #fff; color: inherit; font: inherit; }
+        [data-mock-tabs] [aria-selected="true"] { background: #2d7dc3; color: #fff; }
+        [data-mock-content] { margin-top: 16px; }
+        [data-mock-summary] { width: 784px; max-width: 100%; height: 64px; background: #f5f7f9; }
+        [data-testid="competitor-price-tax-included-text"] { display: flex; height: 20px; margin-top: 8px; font-size: 12px; }
+        [data-mock-table] { display: flex; margin-top: 4px; }
+        [data-mock-table] > div { border: 1px solid #ccc; }
+        [data-mock-conditions] { flex: none; width: 117px; }
+        [data-mock-prices] { flex: none; }
+        [data-mock-trend-filters] { display: flex; gap: 24px; height: 88px; padding: 16px; background: #f5f7f9; }
+        [data-testid="price-trends-filter-item"] { width: 128px; height: 56px; border: 1px solid #ccc; border-radius: 4px; background: #fff; }
+        [data-testid="price-trends-content"] { margin-top: 8px; }
+        [data-testid="price-trends-chart-header"] { height: 22px; margin-top: 16px; }
+        [data-mock-native-chart] { height: 314px; margin-top: 8px; border: 1px solid #e8ebee; }
+        [data-testid="price-trends-content-updated-at"] { height: 22px; margin-top: 24px; text-align: right; }
+        @media (max-width: 900px) {
+            main { display: block; }
+            aside { display: none; }
+            [data-mock-page] { padding: 16px; }
+            [data-mock-tabs] { overflow-x: auto; }
+            [data-mock-table] { overflow-x: auto; }
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <strong>Revenue Assistant Analyze mock</strong>
+        <button type="button" data-mock-facility>施設A（mock）</button>
+        <button type="button" data-mock-rows>標準の表の行を減らす</button>
+        <button type="button" data-mock-next-date>翌日へ</button>
+        <button type="button" data-mock-route-away>別画面へ</button>
+        <button type="button" data-mock-route-back>Analyzeへ戻る</button>
+    </header>
+    <main>
+        <aside></aside>
+        <div data-mock-page>
+            <div data-mock-title>宿泊日</div>
+            <div data-mock-tabs role="tablist" aria-label="Analyze tabs">
+                <button type="button" role="tab" data-mock-tab="none">販売設定</button>
+                <button type="button" role="tab" data-mock-tab="competitor">競合価格</button>
+                <button type="button" role="tab" data-mock-tab="trend">価格推移</button>
+            </div>
+            <div data-mock-content></div>
+        </div>
+    </main>
+    <script>
+        (() => {
+            const params = new URLSearchParams(window.location.search);
+            const home = "/dev/fixtures/next-analyze-price/";
+            const content = document.querySelector("[data-mock-content]");
+            const create = (markup) => {
+                const holder = document.createElement("template");
+                holder.innerHTML = markup.trim();
+                return holder.content.firstElementChild;
+            };
+            const competitorCount = Number(params.get("competitors") ?? "5");
+            let rows = 8;
+            const contents = {
+                competitor: () => create(`<div>
+                    <div data-mock-summary></div>
+                    <div data-testid="competitor-price-tax-included-text">標準の説明文</div>
+                    <div data-mock-table>
+                        <div data-mock-conditions style="height: ${92 + rows * 54}px"><span data-testid="competitor-filter-stay-num">人数</span></div>
+                        <div data-mock-prices style="width: ${(competitorCount + 1) * 110}px; height: ${92 + rows * 54}px">標準の表</div>
+                    </div>
+                </div>`),
+                none: () => create("<div>別のタブ</div>"),
+                trend: () => create(`<div>
+                    <div data-mock-trend-filters>
+                        <div data-testid="price-trends-filter-item"></div>
+                        <div data-testid="price-trends-filter-item"></div>
+                        <div data-testid="price-trends-filter-item"></div>
+                    </div>
+                    <div data-testid="price-trends-content">
+                        <p data-testid="price-trends-content-notice" style="height: 20px; margin: 0">標準の説明文</p>
+                        <div data-testid="price-trends-chart-header">標準の凡例</div>
+                        <div data-mock-native-chart>標準のグラフ</div>
+                        <div data-testid="price-trends-content-updated-at">標準の更新時刻</div>
+                    </div>
+                </div>`)
+            };
+            let tab = params.get("tab") ?? "competitor";
+            const show = (name) => {
+                tab = name;
+                for (const button of document.querySelectorAll("[data-mock-tab]")) {
+                    button.setAttribute("aria-selected", String(button.dataset.mockTab === name));
+                }
+                const next = contents[name]();
+                content.replaceChildren(next);
+                // The standard table may need its data first.
+                const table = next.querySelector("[data-mock-table]");
+                if (params.has("late-table") && table !== null) {
+                    table.remove();
+                    setTimeout(() => { next.append(table); }, 300);
+                }
+            };
+            show(tab);
+            for (const button of document.querySelectorAll("[data-mock-tab]")) {
+                button.addEventListener("click", () => { show(button.dataset.mockTab); });
+            }
+            document.querySelector("[data-mock-facility]").addEventListener("click", (event) => {
+                event.currentTarget.textContent = event.currentTarget.textContent.includes("A") ? "施設B（mock）" : "施設A（mock）";
+            });
+            // The standard filters can change how many rows the table has, without replacing it.
+            document.querySelector("[data-mock-rows]").addEventListener("click", () => {
+                rows = rows === 8 ? 2 : 8;
+                for (const part of document.querySelectorAll("[data-mock-table] > div")) {
+                    part.style.height = `${92 + rows * 54}px`;
+                }
+            });
+            // The standard page changes the address first, then drops the content and brings the new one a little later.
+            document.querySelector("[data-mock-next-date]").addEventListener("click", () => {
+                history.pushState({}, "", `${home}2026-08-13`);
+                document.querySelector("[data-mock-title]").textContent = "翌日";
+                setTimeout(() => { content.replaceChildren(); }, 170);
+                setTimeout(() => { show(tab); }, 700);
+            });
+            document.querySelector("[data-mock-route-away]").addEventListener("click", () => {
+                history.pushState({}, "", "/monthly-progress/2026-08");
+                content.replaceChildren();
+                dispatchEvent(new PopStateEvent("popstate"));
+            });
+            document.querySelector("[data-mock-route-back]").addEventListener("click", () => {
+                history.pushState({}, "", home);
+                show(tab);
+                dispatchEvent(new PopStateEvent("popstate"));
+            });
+        })();
+    </script>
+    <script type="module" src="/src/next/dev/analyzePriceFixtureEntry.ts"></script>
+</body>
+</html>

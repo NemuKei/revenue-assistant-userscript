@@ -43,15 +43,16 @@ const expectedSources = [
     "src/next/analyze/competitorHistoryModel.ts",
     "src/next/analyze/competitorHistoryRuntime.ts",
     "src/next/analyze/competitorHistorySnapshotStore.ts",
-    "src/next/analyze/competitorHistoryView.ts",
     "src/next/analyze/competitorHistoryWriter.ts",
     "src/next/analyze/priceConditionFilter.ts",
-    "src/next/analyze/priceConditionFilterView.ts",
-    "src/next/analyze/priceComparisonDelta.ts",
+    "src/next/analyze/priceComparison.ts",
+    "src/next/analyze/priceComparisonChart.ts",
+    "src/next/analyze/priceComparisonRuntime.ts",
+    "src/next/analyze/priceComparisonView.ts",
+    "src/next/analyze/priceFormat.ts",
     "src/next/analyze/priceTrendComparisonDataSource.ts",
     "src/next/analyze/priceTrendComparisonModel.ts",
     "src/next/analyze/priceTrendComparisonRuntime.ts",
-    "src/next/analyze/priceTrendComparisonView.ts",
     "src/next/analyze/priceTrendCaptureStore.ts",
     "src/next/analyze/priceTrendCaptureWriter.ts",
     "src/next/analyze/viewportTooltipPosition.ts",
@@ -69,6 +70,7 @@ const expectedSources = [
     "src/next/bulkRankCalendar/bulkRankCalendarRuntime.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarTooltip.ts",
     "src/next/bulkRankCalendar/bulkRankCalendarView.ts",
+    "src/next/charts/chartParts.ts",
     "src/next/charts/chartSquareMarker.ts",
     "src/next/entry.ts",
     "src/next/facilityContext.ts",
@@ -96,10 +98,12 @@ const expectedSources = [
     "src/next/runtimeDomMutation.ts",
     "src/next/runtimeLease.ts",
     "src/next/runtimeMarker.ts",
+    "src/next/ui/choiceButtons.ts",
     "src/next/ui/designTokens.ts",
     "src/next/ui/segmentButtons.ts",
     "src/next/ui/tableCell.ts",
     "src/next/ui/textTooltip.ts",
+    "src/next/ui/valueTable.ts",
     "src/next/ui/waitTimer.ts",
     "src/rankOrder.ts"
 ].sort();
@@ -167,8 +171,8 @@ assert.match(artifactText, /data-ra-next-booking-curve-reference-root/u);
 assert.match(artifactText, /data-ra-next-booking-curve-rank-marker/u);
 assert.match(artifactText, /data-ra-next-sales-setting-classic-root/u);
 assert.match(artifactText, /data-ra-next-price-trend-comparison-root/u);
-assert.match(artifactText, /保存状態/u);
-assert.doesNotMatch(artifactText, /data-ra-next-price-trend-capture/u);
+assert.match(artifactText, /最安値の比較/u);
+assert.doesNotMatch(artifactText, /最安値推移|data-ra-next-price-trend-(?:capture|panel)/u, "the retired price panels must stay absent");
 assert.match(artifactText, /data-ra-next-booking-curve-acquisition-root/u);
 assert.match(artifactText, /data-ra-next-analyze-state/u);
 assert.match(artifactText, /data-ra-next-booking-curve-state/u);

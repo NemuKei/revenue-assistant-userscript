@@ -13,7 +13,8 @@ const bundle = await build({
     platform: "browser",
     stdin: {
         contents: [
-            'export * from "./src/next/analyze/priceTrendComparisonView.ts";',
+            'export * from "./src/next/analyze/priceComparison.ts";',
+            'export * from "./src/next/analyze/priceComparisonChart.ts";',
             'export * from "./src/next/analyze/bookingCurveChart.ts";',
             'export * from "./src/next/monthlyProgress/monthlyProgressView.ts";',
             'export { LEAD_TIME_BUCKET_TICKS } from "./src/leadTimeBuckets.ts";'
@@ -36,7 +37,7 @@ try {
         ["daily points", Array.from({ length: 91 }, (_, index) => 90 - index)],
         ["unevenly spaced points", [90, 60, 30, 14, 7, 1]]
     ]) {
-        const rows = await page.evaluate(readPriceTrendDayUnderPointer, leadTimes);
+        const rows = await page.evaluate(readPriceDayUnderPointer, leadTimes);
         assert.equal(rows.length, leadTimes.length);
         for (const row of rows) {
             assert.equal(row.shown, row.pointed, `${label}: the tooltip must report the day under the pointer`);
@@ -44,9 +45,9 @@ try {
     }
 
     assert.deepEqual(
-        await page.evaluate(renderLonePriceTrendFacility),
-        { lines: 2, markers: ["lone"], painted: true },
-        "a facility with one price must stay visible in the price trend"
+        await page.evaluate(renderLonePrices),
+        { lone: [1, 1], own: [1, 1], painted: true, split: [2, 0] },
+        "a price without neighbours must be marked, a missing one must end the line, and a long line needs no marks"
     );
     assert.deepEqual(
         await page.evaluate(renderBookingCurveGap),
@@ -64,92 +65,78 @@ try {
     await browser.close();
 }
 
-function readPriceTrendDayUnderPointer(leadTimes) {
-    const { document } = globalThis;
-    const { NextCharts } = globalThis;
-    document.body.replaceChildren();
-    const root = NextCharts.createPriceTrendComparisonRoot(document);
-    document.body.append(root);
-    NextCharts.ensurePriceTrendComparisonStyles(document);
-    NextCharts.renderPriceTrendComparison(root, {
-        status: "ready",
-        viewModel: {
-            availableFilters: { mealTypes: [], roomTypes: [] },
-            comparisons: [{
-                guestCount: 1,
-                points: leadTimes.map((leadTimeDays) => ({
-                    facilityId: "own",
-                    guestCount: 1,
-                    leadTimeDays,
-                    mealType: "NONE",
-                    observedDate: null,
-                    price: 10_000 + leadTimeDays * 10,
-                    roomTypeLabel: "A"
-                }))
-            }],
-            facilities: [{ color: "#1268a6", id: "own", isOwn: true, label: "own" }],
-            filters: { mealType: null, roomType: null },
-            hasAnyPoints: true,
-            latestFetchedAt: "2026-07-23T01:20:00.000Z",
-            latestSourceUpdatedAt: null,
-            selectedRecordCount: 1,
-            stayDate: "20260812",
-            usesSpecificRoomTypeAggregation: false
-        }
-    }, { captureStatus: "stored", narrow: false });
-    const svg = root.querySelector("svg");
-    svg.scrollIntoView({ block: "center" });
-    const line = svg.querySelector('path[stroke="#1268a6"]');
+function readPriceDayUnderPointer(leadTimes) {
+    const { document, NextCharts, PointerEvent } = globalThis;
+    const comparison = NextCharts.createPriceComparison({
+        competitors: [],
+        daysBeforeStay: leadTimes,
+        mealTypes: [],
+        prices: leadTimes.map((daysBeforeStay) => ({
+            daysBeforeStay,
+            entry: { meal: null, price: 10_000 + daysBeforeStay * 10, room: null },
+            facilityId: "own",
+            guestCount: 1
+        })),
+        readOn: null,
+        roomTypes: [],
+        stayDate: "2026-08-12"
+    });
+    const { element } = NextCharts.createPriceChart(document, {
+        // A day outside the chart, so every day is named by its number.
+        axis: "days-before-stay", comparison, guestCount: 1, height: 220, today: "2026-08-13", width: 760
+    });
+    const root = document.createElement("section");
+    root.style.width = "760px";
+    root.append(element);
+    document.body.replaceChildren(root);
+    const svg = element.querySelector("svg");
     const box = svg.getBoundingClientRect();
-    const scale = box.width / svg.viewBox.baseVal.width;
-    const vertices = Array.from(line.getAttribute("d").matchAll(/[ML] ([\d.]+) ([\d.]+)/gu), (match) => Number(match[1]));
+    const slider = element.querySelector('[role="slider"]');
+    const vertices = Array.from(
+        element.querySelector('[data-ra-next-price-series="own"] path').getAttribute("d").matchAll(/[ML]([\d.]+) ([\d.]+)/gu),
+        (match) => Number(match[1])
+    );
     return leadTimes.map((pointed, index) => {
-        const last = vertices.length - 1;
-        const nudge = index === 0 ? 0.2 : index === last ? -0.2 : 0;
-        const target = document.elementFromPoint(
-            box.left + (vertices[index] + nudge) * scale,
-            box.top + 60 * scale
-        );
-        target.dispatchEvent(new globalThis.MouseEvent("mouseenter", { clientX: 0 }));
-        const shown = root.querySelector("[data-ra-next-price-trend-tooltip] strong")?.textContent;
-        return { pointed: `${pointed}日前`, shown };
+        slider.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + vertices[index], clientY: box.top + 60 }));
+        const shown = element.querySelector("[data-ra-next-chart-tooltip] strong").textContent;
+        return { pointed: pointed === 0 ? "宿泊当日" : `宿泊${pointed}日前`, shown: shown.replace(/（.*）$/u, "") };
     });
 }
 
-function renderLonePriceTrendFacility() {
+function renderLonePrices() {
     const { document, NextCharts } = globalThis;
-    document.body.replaceChildren();
-    const root = NextCharts.createPriceTrendComparisonRoot(document);
-    document.body.append(root);
-    const point = (facilityId, leadTimeDays, price) => ({
-        facilityId, guestCount: 1, leadTimeDays, mealType: "NONE", observedDate: null, price, roomTypeLabel: "A"
+    const leadTimes = Array.from({ length: 40 }, (_, index) => 60 - index);
+    const price = (facilityId, daysBeforeStay, value) => ({
+        daysBeforeStay, entry: { meal: null, price: value, room: null }, facilityId, guestCount: 1
     });
-    NextCharts.renderPriceTrendComparison(root, {
-        status: "ready",
-        viewModel: {
-            availableFilters: { mealTypes: [], roomTypes: [] },
-            comparisons: [{
-                guestCount: 1,
-                points: [point("own", 30, 10_000), point("own", 7, 12_000), point("lone", 14, 11_000)]
-            }],
-            facilities: [
-                { color: "#1268a6", id: "own", isOwn: true, label: "own" },
-                { color: "#b54a26", id: "lone", isOwn: false, label: "lone" }
-            ],
-            filters: { mealType: null, roomType: null },
-            hasAnyPoints: true,
-            latestFetchedAt: "2026-07-23T01:20:00.000Z",
-            latestSourceUpdatedAt: null,
-            selectedRecordCount: 1,
-            stayDate: "20260812",
-            usesSpecificRoomTypeAggregation: false
-        }
-    }, { captureStatus: "stored", narrow: false });
-    const markers = Array.from(root.querySelectorAll("[data-ra-next-price-trend-isolated-point]"));
+    const comparison = NextCharts.createPriceComparison({
+        competitors: [{ id: "lone", name: "lone" }, { id: "split", name: "split" }],
+        daysBeforeStay: leadTimes,
+        mealTypes: [],
+        prices: [
+            ...leadTimes.map((lead) => price("own", lead, 10_000)),
+            price("lone", 40, 11_000),
+            ...leadTimes.filter((lead) => lead !== 45).map((lead) => price("split", lead, 12_000))
+        ],
+        readOn: null,
+        roomTypes: [],
+        stayDate: "2026-08-12"
+    });
+    const { element } = NextCharts.createPriceChart(document, {
+        axis: "days-before-stay", comparison, guestCount: 1, height: 220, today: "2026-07-23", width: 760
+    });
+    document.body.replaceChildren(element);
+    // The separate strokes of a line, and its marks.
+    const read = (id) => {
+        const group = element.querySelector(`[data-ra-next-price-series="${id}"]`);
+        return [group.querySelector("path").getAttribute("d").match(/M/gu).length, group.querySelectorAll("rect").length];
+    };
     return {
-        lines: root.querySelectorAll("svg path").length,
-        markers: markers.map((marker) => marker.getAttribute("data-ra-next-price-trend-isolated-point")),
-        painted: markers.every((marker) => marker.getBoundingClientRect().width >= 5)
+        lone: read("lone"),
+        own: read("own"),
+        painted: Array.from(element.querySelectorAll("[data-ra-next-price-series] rect"))
+            .every((marker) => marker.getBoundingClientRect().width >= 5),
+        split: read("split")
     };
 }
 

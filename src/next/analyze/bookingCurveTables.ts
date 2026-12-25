@@ -5,7 +5,8 @@ import type {
     AdjustmentReviewObservation
 } from "../adjustmentReview/adjustmentReviewModel";
 import { MISSING_VALUE } from "../ui/designTokens";
-import { formatRooms, formatSigned, setCell, type CellContent } from "../ui/tableCell";
+import { formatRooms, formatSigned, type CellContent } from "../ui/tableCell";
+import { createValueTable } from "../ui/valueTable";
 import type {
     BookingCurveReferenceSeriesPoint,
     BookingCurveReferenceViewModel,
@@ -53,8 +54,8 @@ export function createBookingCurveTables(
     return [
         ...(adjustments.length === 0
             ? []
-            : [createTable(documentHost, ["調整日", "宿泊の何日前", "ランク", PACE_LABEL], adjustments)]),
-        createTable(
+            : [createValueTable(documentHost, ["調整日", "宿泊の何日前", "ランク", PACE_LABEL], adjustments)]),
+        createValueTable(
             documentHost,
             ["宿泊の何日前", ...series.map((item) => item.label)],
             panel.current.points.map((point, index): readonly CellContent[] => [
@@ -129,36 +130,4 @@ function formatPoint(point: BookingCurveReferenceSeriesPoint | undefined): strin
     return point === undefined || point.value === null
         ? MISSING_VALUE
         : `${formatRooms(point.value)}${point.interpolated ? "（補間）" : ""}`;
-}
-
-function createTable(
-    documentHost: Document,
-    columns: readonly string[],
-    rows: readonly (readonly CellContent[])[]
-): HTMLTableElement {
-    const table = documentHost.createElement("table");
-    const headerRow = documentHost.createElement("tr");
-    for (const column of columns) {
-        const cell = documentHost.createElement("th");
-        cell.scope = "col";
-        cell.textContent = column;
-        headerRow.append(cell);
-    }
-    const head = documentHost.createElement("thead");
-    head.append(headerRow);
-    const body = documentHost.createElement("tbody");
-    for (const contents of rows) {
-        const row = documentHost.createElement("tr");
-        for (const [index, content] of contents.entries()) {
-            const cell = documentHost.createElement(index === 0 ? "th" : "td");
-            if (index === 0) {
-                (cell as HTMLTableCellElement).scope = "row";
-            }
-            setCell(cell, content);
-            row.append(cell);
-        }
-        body.append(row);
-    }
-    table.append(head, body);
-    return table;
 }

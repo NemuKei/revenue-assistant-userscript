@@ -45,7 +45,7 @@ assert.match(nextEntrySource, /startBookingCurveReferenceRuntime/u);
 assert.match(nextEntrySource, /startSalesSettingClassicRuntime/u);
 assert.match(nextEntrySource, /startPriceTrendComparisonRuntime/u);
 assert.match(analyzeRuntimeSource, /competitor-price-tax-included-text/u);
-assert.match(analyzeRuntimeSource, /buildCompetitorHistoryViewModel/u);
+assert.match(analyzeRuntimeSource, /buildCompetitorHistoryComparison/u);
 assert.doesNotMatch(
     analyzeRuntimeSource,
     /(?:from\s+["'][^"']*main|import\(["'][^"']*main)/u,
@@ -78,7 +78,7 @@ assert.doesNotMatch(
     "rank endpoint construction must stay in the shared closed transport"
 );
 assert.match(priceTrendRuntimeSource, /price-trends-content/u);
-assert.match(priceTrendRuntimeSource, /buildPriceTrendComparisonViewModel/u);
+assert.match(priceTrendRuntimeSource, /buildPriceTrendComparison/u);
 assert.doesNotMatch(
     priceTrendRuntimeSource,
     /(?:from\s+["'][^"']*main|import\(["'][^"']*main)/u,

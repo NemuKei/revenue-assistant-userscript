@@ -108,7 +108,7 @@ async function verifyCompetitorPerformance(activeBrowser, origin) {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     try {
         await page.goto(new URL(
-            "/dev/fixtures/next-analyze-competitor/?state=ready",
+            "/dev/fixtures/next-analyze-price/?tab=competitor",
             origin
         ).href, { waitUntil: "networkidle" });
         await page.waitForFunction(() => {

@@ -1,83 +1,40 @@
+import { normalizeDateKey } from "../../curveCore";
+import { toJstDate } from "../jstToday";
 import {
+    createPriceComparison,
+    OWN_FACILITY_ID,
+    PRICE_GUEST_COUNTS,
+    type ObservedPrice,
+    type PriceComparison,
+    type PriceGuestCount
+} from "./priceComparison";
+import {
+    formatPriceConditionMealType,
+    formatPriceConditionRoomType,
     PRICE_CONDITION_MEAL_TYPES,
     PRICE_CONDITION_PRIMARY_ROOM_TYPES,
     PRICE_CONDITION_ROOM_TYPES,
-    comparePriceConditionFilterOptions,
-    formatPriceConditionMealType,
-    formatPriceConditionRoomType,
-    type PriceConditionFilterOption,
+    sortPriceConditionNames,
     type PriceConditionFilters
 } from "./priceConditionFilter";
 
-export const PRICE_TREND_COMPARISON_GUEST_COUNTS = [1, 2, 3, 4] as const;
-
-export type PriceTrendComparisonGuestCount = typeof PRICE_TREND_COMPARISON_GUEST_COUNTS[number];
-
-export type PriceTrendComparisonFilters = PriceConditionFilters;
-
-export type PriceTrendComparisonFilterOption = PriceConditionFilterOption;
-
-export { formatPriceConditionMealType as formatPriceTrendComparisonMealType };
-
-export interface PriceTrendComparisonFacility {
-    color: string;
-    id: string;
-    isOwn: boolean;
-    label: string;
-}
-
-export interface PriceTrendComparisonPoint {
-    facilityId: string;
-    leadTimeDays: number;
-    mealType: string;
-    observedDate: string | null;
-    price: number;
-    roomTypeLabel: string;
-    status: string | null;
-}
-
-export interface PriceTrendGuestComparison {
-    competitorLabel: string | null;
-    competitorMinPrice: number | null;
-    gapFromCompetitor: number | null;
-    guestCount: PriceTrendComparisonGuestCount;
-    latestLeadTimeDays: number | null;
-    observedDate: string | null;
-    ownPrice: number | null;
-    points: PriceTrendComparisonPoint[];
-}
-
-export interface PriceTrendComparisonViewModel {
-    availableFilters: {
-        mealTypes: PriceTrendComparisonFilterOption[];
-        roomTypes: PriceTrendComparisonFilterOption[];
-    };
-    comparisons: PriceTrendGuestComparison[];
-    facilities: PriceTrendComparisonFacility[];
-    filters: PriceTrendComparisonFilters;
-    hasAnyPoints: boolean;
-    latestFetchedAt: string;
-    latestSourceUpdatedAt: string | null;
-    selectedRecordCount: number;
-    stayDate: string;
-    usesSpecificRoomTypeAggregation: boolean;
-}
-
-export type PriceTrendComparisonModelResult =
-    | { status: "ready"; viewModel: PriceTrendComparisonViewModel }
-    | { status: "empty"; reason: "no-records" | "no-price-points" };
+/** Always offered, because a room type is only asked for once it is chosen. */
+const PRICE_TREND_MEAL_TYPE_NAMES = sortPriceConditionNames(
+    PRICE_CONDITION_MEAL_TYPES.map(formatPriceConditionMealType)
+);
+const PRICE_TREND_ROOM_TYPE_NAMES = sortPriceConditionNames(
+    PRICE_CONDITION_PRIMARY_ROOM_TYPES.map(formatPriceConditionRoomType)
+);
 
 interface NormalizedPriceTrendFacility {
     id: string;
     isOwn: boolean;
-    label: string;
+    name: string;
 }
 
 interface NormalizedPriceTrendPoint {
-    date: string | null;
     leadTimeDays: number;
     price: number | null;
-    status: string | null;
 }
 
 interface NormalizedPriceTrendSeries {
@@ -89,94 +46,63 @@ interface NormalizedPriceTrendRecord {
     facilityId: string;
     facilities: NormalizedPriceTrendFacility[];
     fetchedAt: string;
-    guestCount: PriceTrendComparisonGuestCount;
-    latestSourceUpdatedAt: string | null;
+    guestCount: PriceGuestCount;
     mealType: string;
-    recordKey: string;
     roomType: string | null;
-    roomTypeLabel: string | null;
     series: NormalizedPriceTrendSeries[];
     stayDate: string;
 }
 
 const PRICE_TREND_SCHEMA_VERSION = "price_trend:v1";
-const EXPECTED_MEAL_TYPES = PRICE_CONDITION_MEAL_TYPES;
-const EXPECTED_ROOM_TYPES = PRICE_CONDITION_ROOM_TYPES;
-const OWN_SERIES_COLOR = "#1268a6";
-const COMPETITOR_SERIES_COLORS = [
-    "#b54a26",
-    "#4f6f1f",
-    "#7656a8",
-    "#a26212",
-    "#0d7a72",
-    "#9b3f75",
-    "#53677c"
-] as const;
 
-export function buildPriceTrendComparisonViewModel(options: {
+/** Null when nothing was recorded for this stay date. */
+export function buildPriceTrendComparison(options: {
     facilityId: string;
-    filters?: Partial<PriceTrendComparisonFilters>;
+    filters: PriceConditionFilters;
     records: readonly unknown[];
     stayDate: string;
-}): PriceTrendComparisonModelResult {
+}): PriceComparison | null {
+    const stayDate = normalizeDateKey(options.stayDate);
     const facilityId = options.facilityId.trim();
-    const stayDate = normalizeCompactDate(options.stayDate);
+    if (stayDate === null) {
+        return null;
+    }
     const records = selectLatestRecordsByScope(
         options.records
             .map(normalizePriceTrendRecord)
             .filter((record): record is NormalizedPriceTrendRecord => (
                 record !== null
                 && record.facilityId === facilityId
-                && normalizeCompactDate(record.stayDate) === stayDate
+                && normalizeDateKey(record.stayDate) === stayDate
             ))
     );
     if (records.length === 0) {
-        return { status: "empty", reason: "no-records" };
+        return null;
     }
-
-    const availableFilters = buildFilterOptions(records);
-    const filters = normalizeFilters(options.filters, availableFilters);
-    const roomSelection = selectRecordsForRoomType(records, filters.roomType);
-    const selectedRecords = roomSelection.records.filter((record) => (
-        filters.mealType === null || record.mealType === filters.mealType
+    const { mealType, roomType } = options.filters;
+    const selected = selectRecordsForRoomType(records, roomType).filter((record) => (
+        mealType === null || formatPriceConditionMealType(record.mealType) === mealType
     ));
-    const facilities = buildFacilities(selectedRecords);
-    const pointsByGuest = buildPointsByGuest(selectedRecords);
-    const comparisons = PRICE_TREND_COMPARISON_GUEST_COUNTS.map((guestCount) => (
-        buildGuestComparison(guestCount, pointsByGuest.get(guestCount) ?? [], facilities)
-    ));
-    const hasAnyPoints = comparisons.some((comparison) => comparison.points.length > 0);
-
-    const latestRecord = selectedRecords.reduce<NormalizedPriceTrendRecord | null>(
-        (latest, record) => latest === null || latest.fetchedAt < record.fetchedAt ? record : latest,
-        null
-    ) ?? records.reduce<NormalizedPriceTrendRecord | null>(
-        (latest, record) => latest === null || latest.fetchedAt < record.fetchedAt ? record : latest,
-        null
-    );
-    const latestSourceUpdatedAt = selectedRecords.reduce<string | null>((latest, record) => {
-        const current = record.latestSourceUpdatedAt;
-        if (current === null) {
-            return latest;
-        }
-        return latest === null || latest < current ? current : latest;
-    }, null);
-
-    return {
-        status: "ready",
-        viewModel: {
-            availableFilters,
-            comparisons,
-            facilities,
-            filters,
-            hasAnyPoints,
-            latestFetchedAt: latestRecord?.fetchedAt ?? "",
-            latestSourceUpdatedAt,
-            selectedRecordCount: selectedRecords.length,
-            stayDate,
-            usesSpecificRoomTypeAggregation: roomSelection.usesSpecificRecords
-        }
-    };
+    return createPriceComparison({
+        competitors: listCompetitors(selected.length === 0 ? records : selected),
+        daysBeforeStay: selected.flatMap(({ series }) => series.flatMap(({ points }) => (
+            points.map((point) => point.leadTimeDays)
+        ))),
+        mealTypes: sortPriceConditionNames([
+            ...PRICE_TREND_MEAL_TYPE_NAMES,
+            ...records.map((record) => formatPriceConditionMealType(record.mealType))
+        ]),
+        prices: selected.flatMap(listPrices),
+        readOn: selected.reduce<string | null>((earliest, { fetchedAt }) => {
+            const date = toJstDate(fetchedAt);
+            return date !== null && (earliest === null || date < earliest) ? date : earliest;
+        }, null),
+        roomTypes: sortPriceConditionNames([
+            ...PRICE_TREND_ROOM_TYPE_NAMES,
+            ...records.flatMap((record) => record.roomType === null ? [] : [formatPriceConditionRoomType(record.roomType)])
+        ]),
+        stayDate
+    });
 }
 
 function normalizePriceTrendRecord(value: unknown): NormalizedPriceTrendRecord | null {
@@ -212,11 +138,8 @@ function normalizePriceTrendRecord(value: unknown): NormalizedPriceTrendRecord |
         facilities,
         fetchedAt: value.fetchedAt,
         guestCount: value.numGuests,
-        latestSourceUpdatedAt: normalizeNullableString(value.payload.latestSourceUpdatedAt),
         mealType: value.mealType.trim(),
-        recordKey: value.recordKey,
         roomType: normalizeNullableString(value.roomType),
-        roomTypeLabel: normalizeNullableString(value.roomTypeLabel),
         series,
         stayDate: value.stayDate
     };
@@ -234,7 +157,7 @@ function normalizeFacility(value: unknown): NormalizedPriceTrendFacility | null 
     return {
         id: value.yadNo.trim(),
         isOwn: value.role === "own",
-        label: value.role === "own" ? "自社" : value.name.trim()
+        name: value.name.trim()
     };
 }
 
@@ -263,10 +186,8 @@ function normalizePoint(value: unknown): NormalizedPriceTrendPoint | null {
         return null;
     }
     return {
-        date: normalizeNullableString(value.date),
         leadTimeDays: value.leadTimeDays,
-        price: value.priceIncludingTax,
-        status: normalizeNullableString(value.status)
+        price: value.priceIncludingTax
     };
 }
 
@@ -292,191 +213,55 @@ function selectLatestRecordsByScope(
     ));
 }
 
-function buildFilterOptions(records: readonly NormalizedPriceTrendRecord[]): {
-    mealTypes: PriceTrendComparisonFilterOption[];
-    roomTypes: PriceTrendComparisonFilterOption[];
-} {
-    const mealTypes = new Set<string>(PRICE_CONDITION_MEAL_TYPES);
-    const roomTypes = new Set<string>(PRICE_CONDITION_PRIMARY_ROOM_TYPES);
-    for (const record of records) {
-        mealTypes.add(record.mealType);
-        if (record.roomType !== null) {
-            roomTypes.add(record.roomType);
-        }
-    }
-    return {
-        mealTypes: Array.from(mealTypes)
-            .map((value) => ({ label: formatPriceConditionMealType(value), value }))
-            .sort(comparePriceConditionFilterOptions),
-        roomTypes: Array.from(roomTypes)
-            .map((value) => ({ label: formatPriceConditionRoomType(value), value }))
-            .sort(comparePriceConditionFilterOptions)
-    };
-}
-
-function normalizeFilters(
-    filters: Partial<PriceTrendComparisonFilters> | undefined,
-    available: PriceTrendComparisonViewModel["availableFilters"]
-): PriceTrendComparisonFilters {
-    return {
-        mealType: available.mealTypes.some((option) => option.value === filters?.mealType)
-            ? filters?.mealType ?? null
-            : null,
-        roomType: available.roomTypes.some((option) => option.value === filters?.roomType)
-            ? filters?.roomType ?? null
-            : null
-    };
-}
-
+/** All room types have a request of their own. Only when each of them was recorded one by one do they replace it. */
 function selectRecordsForRoomType(
     records: readonly NormalizedPriceTrendRecord[],
     roomType: string | null
-): { records: NormalizedPriceTrendRecord[]; usesSpecificRecords: boolean } {
+): NormalizedPriceTrendRecord[] {
+    const perRoomType = records.filter((record) => record.roomType !== null);
     if (roomType !== null) {
-        return {
-            records: records.filter((record) => record.roomType === roomType),
-            usesSpecificRecords: true
-        };
+        return perRoomType.filter((record) => formatPriceConditionRoomType(record.roomType ?? "") === roomType);
     }
-    const specificRecordsComplete = hasCompleteSpecificRoomTypeRecords(records);
-    if (specificRecordsComplete) {
-        return {
-            records: records.filter((record) => record.roomType !== null),
-            usesSpecificRecords: true
-        };
-    }
-    const unspecified = records.filter((record) => record.roomType === null);
-    return {
-        records: unspecified.length > 0 ? unspecified : [...records],
-        usesSpecificRecords: unspecified.length === 0
-    };
+    return hasEveryRoomType(perRoomType)
+        ? perRoomType
+        // Some of the room types alone would pass off their lowest price as the lowest of all.
+        : records.filter((record) => record.roomType === null);
 }
 
-function hasCompleteSpecificRoomTypeRecords(records: readonly NormalizedPriceTrendRecord[]): boolean {
-    const keys = new Set(records
-        .filter((record) => record.roomType !== null)
-        .map((record) => `${record.guestCount}|${record.mealType}|${record.roomType}`));
-    for (const roomType of EXPECTED_ROOM_TYPES) {
-        for (const mealType of EXPECTED_MEAL_TYPES) {
-            for (const guestCount of PRICE_TREND_COMPARISON_GUEST_COUNTS) {
-                if (!keys.has(`${guestCount}|${mealType}|${roomType}`)) {
-                    return false;
-                }
-            }
-        }
-    }
-    return true;
-}
-
-function buildFacilities(
-    records: readonly NormalizedPriceTrendRecord[]
-): PriceTrendComparisonFacility[] {
-    const facilities = new Map<string, NormalizedPriceTrendFacility>();
-    for (const record of records) {
-        for (const facility of record.facilities) {
-            const current = facilities.get(facility.id);
-            if (current === undefined || (!current.isOwn && facility.isOwn)) {
-                facilities.set(facility.id, facility);
-            }
-        }
-    }
-    let competitorIndex = 0;
-    return Array.from(facilities.values())
-        .sort((left, right) => (
-            Number(right.isOwn) - Number(left.isOwn)
-            || left.label.localeCompare(right.label, "ja")
-            || left.id.localeCompare(right.id)
+function hasEveryRoomType(records: readonly NormalizedPriceTrendRecord[]): boolean {
+    const scopes = new Set(records.map((record) => `${record.guestCount}|${record.mealType}|${record.roomType}`));
+    return PRICE_CONDITION_ROOM_TYPES.every((roomType) => (
+        PRICE_CONDITION_MEAL_TYPES.every((mealType) => (
+            PRICE_GUEST_COUNTS.every((guestCount) => scopes.has(`${guestCount}|${mealType}|${roomType}`))
         ))
-        .map((facility) => ({
-            color: facility.isOwn
-                ? OWN_SERIES_COLOR
-                : COMPETITOR_SERIES_COLORS[
-                    competitorIndex++ % COMPETITOR_SERIES_COLORS.length
-                ] ?? "#53677c",
-            id: facility.id,
-            isOwn: facility.isOwn,
-            label: facility.label
-        }));
+    ));
 }
 
-function buildPointsByGuest(
-    records: readonly NormalizedPriceTrendRecord[]
-): Map<PriceTrendComparisonGuestCount, PriceTrendComparisonPoint[]> {
-    const minima = new Map<PriceTrendComparisonGuestCount, Map<string, PriceTrendComparisonPoint>>(
-        PRICE_TREND_COMPARISON_GUEST_COUNTS.map((guestCount) => [guestCount, new Map()])
-    );
-    for (const record of records) {
-        const roomTypeLabel = record.roomTypeLabel
-            ?? (record.roomType === null ? "指定なし" : formatPriceConditionRoomType(record.roomType));
-        const guestMinima = minima.get(record.guestCount);
-        if (guestMinima === undefined) {
-            continue;
-        }
-        for (const series of record.series) {
-            for (const point of series.points) {
-                if (point.price === null || point.price < 0) {
-                    continue;
-                }
-                const candidate: PriceTrendComparisonPoint = {
-                    facilityId: series.facilityId,
-                    leadTimeDays: point.leadTimeDays,
-                    mealType: record.mealType,
-                    observedDate: point.date,
-                    price: point.price,
-                    roomTypeLabel,
-                    status: point.status
-                };
-                const key = `${series.facilityId}\u001f${point.leadTimeDays}`;
-                const current = guestMinima.get(key);
-                if (current === undefined || candidate.price < current.price) {
-                    guestMinima.set(key, candidate);
-                }
-            }
+function listCompetitors(records: readonly NormalizedPriceTrendRecord[]): { id: string; name: string }[] {
+    const names = new Map<string, string>();
+    for (const { id, isOwn, name } of records.flatMap((record) => record.facilities)) {
+        if (!isOwn && !names.has(id)) {
+            names.set(id, name);
         }
     }
-    return new Map(PRICE_TREND_COMPARISON_GUEST_COUNTS.map((guestCount) => [
-        guestCount,
-        Array.from(minima.get(guestCount)?.values() ?? []).sort((left, right) => (
-            right.leadTimeDays - left.leadTimeDays
-            || left.facilityId.localeCompare(right.facilityId)
-        ))
-    ]));
+    return Array.from(names, ([id, name]) => ({ id, name }))
+        .sort((left, right) => left.name.localeCompare(right.name, "ja") || left.id.localeCompare(right.id));
 }
 
-function buildGuestComparison(
-    guestCount: PriceTrendComparisonGuestCount,
-    points: readonly PriceTrendComparisonPoint[],
-    facilities: readonly PriceTrendComparisonFacility[]
-): PriceTrendGuestComparison {
-    const latestLeadTimeDays = points.reduce<number | null>((latest, point) => (
-        latest === null || point.leadTimeDays < latest ? point.leadTimeDays : latest
-    ), null);
-    const currentPoints = latestLeadTimeDays === null
-        ? []
-        : points.filter((point) => point.leadTimeDays === latestLeadTimeDays);
-    const facilityById = new Map(facilities.map((facility) => [facility.id, facility]));
-    const ownPoint = currentPoints.find((point) => facilityById.get(point.facilityId)?.isOwn) ?? null;
-    const competitorPoint = currentPoints
-        .filter((point) => facilityById.get(point.facilityId)?.isOwn === false)
-        .sort((left, right) => left.price - right.price)[0] ?? null;
-    return {
-        competitorLabel: competitorPoint === null
-            ? null
-            : facilityById.get(competitorPoint.facilityId)?.label ?? "競合施設",
-        competitorMinPrice: competitorPoint?.price ?? null,
-        gapFromCompetitor: ownPoint === null || competitorPoint === null
-            ? null
-            : ownPoint.price - competitorPoint.price,
-        guestCount,
-        latestLeadTimeDays,
-        observedDate: ownPoint?.observedDate ?? competitorPoint?.observedDate ?? null,
-        ownPrice: ownPoint?.price ?? null,
-        points: [...points]
-    };
-}
-
-function normalizeCompactDate(value: string): string {
-    return value.trim().replaceAll("-", "");
+function listPrices(record: NormalizedPriceTrendRecord): ObservedPrice[] {
+    const ownIds = new Set(record.facilities.filter((facility) => facility.isOwn).map((facility) => facility.id));
+    const meal = formatPriceConditionMealType(record.mealType);
+    const room = record.roomType === null ? null : formatPriceConditionRoomType(record.roomType);
+    return record.series.flatMap(({ facilityId, points }) => points.flatMap(({ leadTimeDays, price }) => (
+        price === null || price < 0
+            ? []
+            : [{
+                daysBeforeStay: leadTimeDays,
+                entry: { meal, price, room },
+                facilityId: ownIds.has(facilityId) ? OWN_FACILITY_ID : facilityId,
+                guestCount: record.guestCount
+            }]
+    )));
 }
 
 function normalizeNullableString(value: string | null): string | null {
@@ -484,9 +269,8 @@ function normalizeNullableString(value: string | null): string | null {
     return trimmed === "" ? null : trimmed;
 }
 
-function isGuestCount(value: unknown): value is PriceTrendComparisonGuestCount {
-    return typeof value === "number"
-        && PRICE_TREND_COMPARISON_GUEST_COUNTS.includes(value as PriceTrendComparisonGuestCount);
+function isGuestCount(value: unknown): value is PriceGuestCount {
+    return PRICE_GUEST_COUNTS.includes(value as PriceGuestCount);
 }
 
 function isNullableString(value: unknown): value is string | null {

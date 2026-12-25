@@ -123,15 +123,36 @@ Nextのブッキングカーブタブは、2026-12-24の利用者判断（`RAU-U
 - 標準のタブと同時に出し、同時に外す。browserのタブを離れている間は取得だけを止め、blockは残す。戻ったときの読み直しは`販売設定`と同じとする。
 - 選択中の部屋のsourceだけを読み、選んでいない部屋のreferenceを取得しない。取得対象、API、保存schema、停止条件、`0日前` / `ACT`分離は変えない。
 
+### Competitor Price and Price Trend Tabs
+
+Nextの競合価格タブと価格推移タブは、2026-12-25の利用者判断（`RAU-UX-173`）により、Classicの配置を基準にせず次の形にする。目的は、自社の最安値が競合の中で何番目か、いくら差があるか、どの施設がいつ動いたかを、1つの一覧とその隣のgraphで読めるようにすることである。
+
+- 両タブで同じ部品`最安値の比較`を使い、1タブに1組だけ置く。施設の一覧、選んだ人数のgraph、部屋タイプと食事の絞り込みで構成する。標準の表、graph、絞り込みを隠す処理と置換する処理は持たない。
+- 価格推移では標準の絞り込みの直前に置く。標準の絞り込みと標準graphは離さず、blockの高さと余白の分（6施設までは312px）だけまとめて下がる。取得、絞り込み、人数や差の切替、表、欠損のいずれでもblockの高さを変えず、標準の操作部の位置を動かさない。
+- 競合価格では標準の表の右の空きに、表の上端と揃えて置き、標準の表を動かさない。空きが560pxに満たない場合は表の直後に置く。標準の表が出るまではblockも出さず、表と同時に出す。標準の表の大きさが変わった場合は、browserが描画する前に位置を合わせ直す。
+- 一覧は1行1施設とし、選んだ人数の最新の最安値が安い順に並べる。その人数の価格がない施設は最後に置く。列は`1名`から`4名`とし、選んだ人数の列を面で示す。見出しの人数を押すと、並び順とgraphが変わる。既定は`2名`とする。自社は太字とし、価格がない日も行を残す。
+- 各欄は価格と、その隣の小さな差で構成する。差の基準は`1日前から`、`7日前から`、`30日前から`、`自社との差`から1つを選び、既定を`7日前から`とする。基準の日は、最新の記録からその日数以上前にある最も新しい記録とし、なければ最も古い記録とする。名前には実際の日を使い、価格推移は`14日前から`、競合価格は`8/5から`の形にする。同じ日になる選択肢は1つにまとめ、比べる日がない場合は`自社との差`だけにする。
+- 差は、高くなった場合と自社より高い場合を緑（`#24734B`）、安くなった場合と自社より安い場合を赤（`#B34040`）で示す。変わらない場合は何も出さず、比べられない場合は`−`とする。その価格の部屋タイプと食事、比べた日の価格は、Tooltipと読み上げ名へ置く。一覧のTooltipは、読んでいる行を隠さないよう0.4秒おいて出す。
+- 競合の行は、全体をクリックするとgraphのその施設の線だけを濃くし、もう一度押すと戻す。施設名はbuttonとし、hoverとkeyboard focusの間も一時的に濃くする。自社は青の太い線、選んだ施設は濃い灰色、ほかは灰色の線とし、施設ごとの色分けをしない。一覧の施設名の横に同じ線を示し、凡例を兼ねる。
+- graphは選んだ人数だけを出す。横軸は、価格推移が宿泊の何日前、競合価格が価格を記録した日とし、何を表すかをgraphの下に書く。最新の記録が今日のものの場合だけ`今日`と書く。日を選ぶと、その日の施設名、価格、自社との差を安い順にTooltipへ出す。幅が足りる場合は、自社と選んだ施設の名前を線の右端に置く。
+- 記録が1日分だけの場合は、graphの場所に`2日分の価格がそろうと、推移を表示します。`とだけ出す。
+- `表で見る`は、同じ枠の中でgraphと表を切り替える。表は選んだ人数の全日・全施設の価格を新しい順に持ち、枠の中でscrollする。
+- 絞り込みは`部屋タイプ`と`食事`の2つの選択欄とし、既定を`すべての部屋タイプ`、`すべての食事`とする。絞り込み、人数、差の基準、選んだ施設はpage内で覚え、宿泊日を移っても、2つのタブを行き来しても維持する。標準画面は日付の移動でURLのqueryとhashを落とすため、URLには入れない（2026-12-25に実画面で確認）。選んだ条件がその日やタブにない場合も選択を変えず、`この条件の価格はありません。`と出す。
+- 本日分の取得が終わるまで、一覧の価格を淡い棒で埋め、graphは保存済みの日まで描く。保存済みの古い価格を今日の価格に見せない。取得中や更新中を文で知らせない。15秒待っても揃わない場合と取得に失敗した場合だけ、保存済みの最新の価格を出し、`今日の価格を取得できません。時間をおいて再読み込みしてください。`と出す。
+- 最新の記録は、どこかの施設に価格がある最後の日とする。提供元の今日の欄がまだ空でも、前日の価格を使う。最新の価格が今日のものでない場合だけ、一覧の見出しを`12/24の価格が安い順`の形にして日付を示す。1日も記録がない場合は`この宿泊日の価格はまだありません。`と出す。
+- 標準のタブの内容と同時に出し、同時に外す。宿泊日を移ったときは、標準の内容が入れ替わるまで前の日の表示を残し、その間に保存済みの価格を読んでおく。browserのタブを離れている間は取得だけを止め、blockは残す。日本時間の日付が変わった後は、開き直したときと同じ手順で読み直す。
+- 価格推移は89日より先の宿泊日にデータがないため、blockを出さない。過去の宿泊日は、保存済みの価格がある場合だけ出す。
+- 表示幅はblockの実効幅で決める。920px以上は一覧とgraphを左右に並べ、それ未満は縦に積む。一覧が520px未満の場合は価格と差を2段にする。数値は省略せず、長い施設名だけを省略して全文をTooltipへ置く。桁の多い価格で施設名の幅が110pxに満たない場合は、選んだ人数の列だけに差を出す。左に標準calendarがあるため、画面幅1440pxでの実効幅は約1,000pxである。
+- 取得API、保存schema、停止条件は変えない。価格推移で1つの宿泊日を開いたときに自動で取得するのは、選んでいる部屋タイプの条件の16scopeだけとし、条件を宿泊日をまたいで保っても取得数を増やさない。
+
 #### Next chart visual / interaction parity (`RAU-UX-165`)
 
 - booking curveは、`販売設定`と`ブッキングカーブ`の両タブで同じ部品を使う。現在を青の太い実線、直近型を`8 5`、季節型を`2 5`の濃さの異なる灰色の破線で示し、現在の線をいちばん手前に描く。面は塗らない。緑と赤は増減だけに使う。凡例も同じ線種で示す。
 - booking curveの横軸は、左端に`宿泊の何日前`と書き、日は数字だけを並べる。`ACT`の表示名は`着地`とする。今日と着地を優先し、隣と触れ合う日は省く。省いたLTもTooltipと表から確認できること。縦軸は5段以下の整数とし、総室数の線はその値の位置に置く。今日が2つのLTの間にある場合は、現在の線を今日の値まで延ばす。
 - booking curveの操作は1つの面で受ける。mouseは最も近い日を、keyboardは左右の矢印キーで1日ずつ選び、`Home` / `End`で両端へ移る。Tab keyで止まるのは1回だけとする。選んだ日の縦線と現在値の四角を表示し、日付、値、差、調整をTooltipと`aria-valuetext`の両方へ出す。値がない系列は行ごと省き、`稼働率`は`全体`の区分だけに出す。Tooltipはmouseではcursor、keyboardでは選んだ日の右へ間隔を空けて置き、browser viewportの端だけでclampする。SVGの読み上げ名は`aria-label`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
-- 90日価格推移はClassicと同じく通常時は施設別lineを主役とし、全pointの常時markerは置かない。hover / keyboard focusでは選択lead time列を薄く着色し、vertical guideを表示し、Tooltipをcursorまたは選択lead timeの右へ間隔を空けて置く。panel端では押し戻さず、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は固有`desc` + `aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
-- 競合価格履歴は既存のactive列、vertical guide、cursor / 日付追従Tooltip、施設別pointを維持する。TooltipはClassicと同じくcursorまたは選択日付の右へ間隔を空け、panel端を越えてよく、viewport端だけでclampする。SVGの読み上げ名は`aria-label`、説明は`aria-describedby`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。マウス操作ではNext Tooltipだけを表示し、keyboard操作ではhitboxのfocus ringと同じNext Tooltipを維持する。
-- 90日価格推移のhitboxは隣のlead timeとの中間で区切り、cursor直下の日の値をTooltipへ出す。日ごとの点が密でも、間隔が不揃いでも、隣の日の値を出さない。
-- booking curve、90日価格推移、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。booking curveでは、調整した日と今日も現在の線の上に四角で示す。線でつながるほかの点には常時markerを置かない。
+- 競合価格と価格推移のgraphは同じ部品を使い、booking curveと同じ操作の面、縦線、Tooltip、読み上げ名の作り方に揃える。Tooltipはbrowser viewportの端だけでclampし、browser native Tooltipを発生させるSVG `title`は持たない。縦軸は0から始めず、価格の範囲を切りのよい金額で5段以下に区切る。
+- 価格のgraphの横の位置は実際の日数に比例させ、mouseは最も近い日を選ぶ。日の間隔が不揃いでも、隣の日の値を出さない。
+- booking curve、価格、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。booking curveでは、調整した日と今日も現在の線の上に四角で示す。価格では、記録した日が12日以下の場合にすべての点を、それより多い場合に自社の最新の点を四角で示す。線でつながるほかの点には常時markerを置かない。
 - 3グラフともmouseだけに依存せず、keyboardで日を選べること、読み上げ名、全値の表を維持する。表示変更を理由に取得対象、API、保存schema、差分補充、retention、Revenue Assistant writeを変更しない。
 
 #### Next rank marker visual / interaction parity (`RAU-UX-168`)
@@ -524,7 +545,8 @@ Analyze 上部から `推奨反映` または一括反映を実装する前に�
 - 競合価格 snapshot の取得は、booking_curve warm cache queue と同じ完了定義には含めない。indicator では同じ場所に表示しても、状態、skip、error、最終保存時刻は競合価格 snapshot 専用の値として扱う。
 - 検索条件が違う競合価格 snapshot を同じ推移系列として扱わない。保存時には、検索条件 raw、検索条件 signature、取得元、取得時刻を必ず保持する。
 - 競合価格の RAU 追加表示は、販売設定タブには出さず、Revenue Assistant 標準の競合価格タブ内に閉じる。
-- 競合価格の RAU 追加表示は、Revenue Assistant 標準の競合価格表より下に置く。標準表の現在値確認を優先し、RAU 側は取得時点つき snapshot の推移確認を担当する。
+- 競合価格の RAU 追加表示の配置と見た目は、Nextでは`Competitor Price and Price Trend Tabs`（`RAU-UX-173`）を正とする。この節のうち表の下への配置、人数別panel、toggle buttonの絞り込みはClassicの契約である。
+- Classicの競合価格の RAU 追加表示は、Revenue Assistant 標準の競合価格表より下に置く。標準表の現在値確認を優先し、RAU 側は取得時点つき snapshot の推移確認を担当する。
 - 競合価格の RAU 追加表示は、競合価格タブ本文が実際に表示されている場合だけ描画する。競合価格タブの button や tab root だけを根拠に fallback 描画してはならない。販売設定タブや他タブの下部へ割り込まないことを優先する。
 - 初期表示は表ではなく、取得日単位の最安値折れ線グラフを既定にする。グラフは `1名`、`2名`、`3名`、`4名` の人数別 panel とし、部屋タイプ別 panel にはしない。
 - 各人数 panel では、自社と保存時点の競合施設を線として表示する。競合施設を後から入れ替えても、過去 snapshot の施設名と `yad_no` を現在の競合施設一覧で上書きしない。
@@ -532,14 +554,9 @@ Analyze 上部から `推奨反映` または一括反映を実装する前に�
 - グラフに使う価格は、対象人数、施設、取得日、現在の簡易絞り込み条件に一致する plan の最安値とする。これは Revenue Assistant 標準表で見る最安値の考え方と揃える。
 - 部屋タイプと食事条件は、グラフ軸ではなく簡易絞り込みとして扱う。初期状態は指定なしとし、保存済み snapshot に含まれる `jalanFacilityRoomType` と `mealType` から選択肢を作る。選択 UI は pull-down ではなく toggle button とする。
 - 部屋タイプの表示名は、API response の raw value をそのまま出すのではなく、利用者が読みやすい `シングル`、`ダブル`、`ツイン`、`トリプル`、`和洋室` などの日本語表記へ寄せる。raw value は保存データとして保持し、filter UIと各planの照合は同じ表示名正規化を通す。
-- `D-20260808-006` 以降の Next 競合価格履歴は、Classic で定着した可視UI全体を baseline とする。標準表の後へ透明なrootで `競合価格 最安値推移`、`対象宿泊日 / 取得日 / 最終取得 / 同日複数取得は最新 snapshot / 条件`のcompactなmeta、部屋タイプ / 食事の小さな角丸filter、矩形swatchの共通施設凡例、`1名 最安値` から `4名 最安値` の4 panelを順に置く。Next固有の状態pill、人数selector、panelごとの最新日label、最新値list、可視の`データの見方` / 日別表を初期表示へ置かない。
-- filterの未指定表記は`指定なし`、食事表記は`素泊まり / 朝食 / 夕食 / 朝夕食`、部屋表記はClassicの日本語寄せを正とし、`FOUR_BEDS`等は`フォース`へ揃える。自社色は`#2f6fbb`、競合色はClassicの固定palette順を使い、施設ごとの色を4 panelで共通にする。
-- 各panelのSVGは`760 x 220`、paddingはleft 54 / right 24 / top 18 / bottom 34を基準にする。価格domainは4 panel共通へ広げずpanelごとの最小 / 最大とし、同値だけ±1,000円、通常は余白を加えない。y軸は5目盛を100円単位へ丸め、全施設のlineは2px、pointは半径3pxとする。
-- 横軸は全取得日labelを表示する。取得日が7日未満なら、1 interval約140px・最小160pxのactive幅をplot中央へ置き、少ない日数をpanel全幅へ引き延ばさない。hover / keyboard focusではactive列を薄く着色し、同日のvertical guideを表示して、tooltipをcursorまたはactive日付の近くへ収める。
-- 680px以下でも部屋タイプ / 食事filterのtap targetを44px以上、Next root自身の横overflowを0とする。tooltipと同内容のaccessible tableは視覚上の初期UIを増やさない方法で維持し、chart前へ大きな説明blockを置かない。
-- グラフの Tooltip は取得日軸ごとに表示し、その取得日の`施設 / 部屋タイプ / 価格 / 前回差分 / 自社との差`を mouse / keyboard の両方で確認できるようにする。前回取得日がない場合は `前回なし` とし、同じ情報を視覚上は隠した読み上げ用tableでも確認できるようにする。
+- ClassicのグラフのTooltipは取得日軸ごとに表示し、その取得日の`施設 / 部屋タイプ / 価格 / 前回差分 / 自社との差`を mouse / keyboard の両方で確認できるようにする。
 - warm cache indicator と競合価格表示が干渉する場合に備え、indicator は詳細を折りたためる最小化機能を持つ。最小化しても状態の要約は残し、再表示できるようにする。
-- 検索条件 signature が違う競合価格 snapshot を同じ推移系列として扱わない。初期表示では同じ stay_date の保存済み snapshot を読み、最新の同一 signature 群だけを採用する。画面のcompact metaはClassicと同じ短縮条件signatureを表示し、異なるsignatureを同じ線へ混ぜない。
+- 検索条件 signature が違う競合価格 snapshot を同じ推移系列として扱わない。初期表示では同じ stay_date の保存済み snapshot を読み、最新の同一 signature 群だけを採用する。Nextの画面には signature を出さない。
 - 初回調査では、Revenue Assistant に保存されている検索条件を無視して、絞り込みなし、または空条件に近い request で競合価格 data を取得できるかを確認する。
 - 絞り込みなし取得が可能かどうかは、次の観点で判定する。
   - API endpoint と request method。
@@ -555,10 +572,10 @@ Analyze 上部から `推奨反映` または一括反映を実装する前に�
 
 Next clean-room read-only contract (`RAU-UX-150` 第一段階):
 
-- Next の追加表示は `/analyze/YYYY-MM-DD` の標準競合価格本文が実際に可視である場合だけ、標準表と同じ section の末尾へ 1 root を追加する。他 tab、別 route、後発 Classic、重複 root を検知した場合は root / style を除去または fail closed とし、標準表を隠す、移動する、置換する処理は持たない。
+- Next の追加表示は `/analyze/YYYY-MM-DD` の標準競合価格本文が実際に可視である場合だけ、標準表の直後へ 1 root を追加する。右の空きへの配置はrootのmarginだけで行い、標準要素のstyleを変えない。他 tab、別 route、後発 Classic、重複 root を検知した場合は root / style を除去または fail closed とし、document hiddenでは未完了処理だけを止める。標準表を隠す、移動する、置換する処理は持たない。
 - facility identity は既存の `GET /api/v2/yad/info` を 1 回だけ使って確認し、表示中の施設 label と一致する場合だけ保存済み履歴を描画する。競合履歴は既存 IndexedDB の `facility-stay-date` index を完全一致 key `[facilityId, stayDate]`、`readonly` transaction、固定上限 512 record で読む。同じ key の record が512件を超える場合だけ、同じ key 範囲の主キーを新しい順に key-only cursor（最大65,536 key）で走査し、condition signature と JST 取得日の組ごとに最新の 1 件を代表とし、代表が512件を超える場合は各 condition signature の最新を優先して、選んだ record だけを値で読む（最大512件）。走査上限や代表数の上限に達した場合は読取結果に `truncated` を付けるが、現在の表示はこれを区別しない。代表 record が検証で不正な場合に同じグループの次候補は読まない。database upgrade、record 全件の値読込、response 保存、新規 endpoint、background prefetch、storage write、Revenue Assistant write API は追加しない。
 - 外部 record は schema version、facility、stay date、payload shape を検証してから使う。room type scope を選んだ後、最新の同一 condition signature 群だけを採用し、同じ JST 取得日に複数 record がある場合は最終取得 1 件を代表にする。過去 snapshot の競合施設名は現在の一覧で上書きしない。
-- 4 panel は同じ取得日集合を使うが、価格目盛はClassicと同じpanel別domainとする。各 panel は施設別最安値、前回差分、採用部屋タイプをtooltip / accessible tableで確認できる。snapshot が 1 日だけなら点として表示し、0 件、IndexedDB 不在、read error は標準表を残したまま区別して表示する。保存時刻は表示するが、現在時刻との鮮度を推測しない。
+- 施設別最安値、比べる日との差、採用部屋タイプと食事は、一覧とTooltip、`表で見る`の表で確認できる。0 件、IndexedDB 不在、read error は標準表を残したまま示す。最新の記録が今日のものでない場合はその日付を出し、保存済みの価格を最新として扱わない。
 - この第一段階は既存保存履歴の表示だけを再接続する。Classic を無効化した後も新しい観測を蓄積する writer は含まれない。Next cutover 前に、保存対象、保存期間、削除方針、request 負荷、権限を Yellow zone 判断として固定し、利用者の明示承認後に別実装する。
 
 Next bounded snapshot writer contract (`RAU-UX-150` 第二段階):
@@ -570,7 +587,7 @@ Next bounded snapshot writer contract (`RAU-UX-150` 第二段階):
 - Next は Classic の `revenue-assistant-competitor-price-snapshots` database を変更しない。Next 専用 database `revenue-assistant-next-competitor-price-snapshots`、store `competitor-price-snapshots` を version 1 で所有し、deterministic primary key により同一日保存を重複させない。複数 tab の同時取得は browser の exclusive lock を利用できる場合は同じ日次 key で直列化し、storage 側の `add` constraint を最終重複 guard とする。
 - 保存 payload は graph の再構築に必要な facility / stay date / condition signature / query / fetchedAt / competitor set と、施設、人数、食事、部屋タイプ、価格に限定する。plan name、URL、price diff は保存せず `null` とし、raw response、request / response body dump、HAR、Cookie、token、credential、API key、予約・顧客情報は保存しない。
 - Next 専用 store は同一`facilityId x stayDate`ごとに120観測日相当、最大720 recordを保持し、保存成功時に超過した古いNext recordだけを削除する。既存の部屋タイプ指定なしkeyは互換維持し、specific scopeだけroom typeを含むdeterministic keyを使う。Classic databaseとClassic recordは削除、移動、上書きしない。利用者が明示した削除UIやdatabase全削除は含めない。
-- 表示 read path は Classic database と Next 専用 database をそれぞれ固定上限付き `readonly` で読み、schema / facility / stay date を検証した record を snapshot key で重複排除して統合する。一方が missing / unavailable / error でも他方の有効 record があれば表示を継続し、保存状態は `確認中`、`本日分を保存`、`本日分は保存済み`、`競合設定なし`、`保存失敗` を標準表を妨げない短い badge で区別する。
+- 表示 read path は Classic database と Next 専用 database をそれぞれ固定上限付き `readonly` で読み、schema / facility / stay date を検証した record を snapshot key で重複排除して統合する。一方が missing / unavailable / error でも他方の有効 record があれば表示を継続する。保存状態は画面に出さず、本日分を取得できない場合だけ文で知らせる。
 
 Next booking curve clean-room contract (`RAU-UX-150` 第三段階A):
 
@@ -604,23 +621,20 @@ Next rank-response learning coverage contract (`RAU-RR-66`):
 
 Next 90-day price trend read-only comparison contract (`RAU-UX-150` 第四段階):
 
-- Nextの価格推移補助表示は `/analyze/YYYY-MM-DD` の標準価格推移本文が実際に可視で、`GET /api/v2/yad/info` のfacility labelが表示中contextと一致する場合だけ、native content末尾へsibling rootを1つ追加する。標準chart、filter、tabを隠す、移動する、置換する処理は持たず、他tab、別route、document hidden、facility mismatch、後発Classic、重複rootではroot / styleを除去またはfail closedとする。
+- Nextの価格推移補助表示は `/analyze/YYYY-MM-DD` の標準価格推移本文が実際に可視で、`GET /api/v2/yad/info` のfacility labelが表示中contextと一致する場合だけ、標準の絞り込みの直前へsibling rootを1つ追加する。標準chart、filter、tabを隠す、置換する処理は持たず、他tab、別route、facility mismatch、後発Classic、重複rootではroot / styleを除去またはfail closedとし、document hiddenでは未完了処理だけを止める。配置と見た目は`Competitor Price and Price Trend Tabs`（`RAU-UX-173`）を正とする。
 - data sourceは既存Classic IndexedDB database `revenue-assistant-price-trends`、store `price-trend-records`、index `facility-stayDate`から同一facility / stay dateのrecordを固定上限512件で1回だけ`readonly`読込する。`price_trend:v1` schema、facility、stay date、人数、食事、部屋、取得時刻、facility別pointをruntime validationし、同じ人数 / 食事 / 部屋scopeでは最新recordだけを使う。Classic DBを変更せず、`GET /api/v1/price_trends`、background prefetch、response保存、storage write、Revenue Assistant writeを追加しない。
 - `部屋タイプ=指定なし`は7部屋タイプ x 4食事 x 4人数のspecific-room recordがすべて揃った場合だけspecific-room全体の最安へ切り替え、不完全な途中状態では`roomType=null` recordを使う。`食事=指定なし`は選択したroom scope内の保存済み食事タイプをfacility x lead timeごとの最安へ集約する。欠損scopeを0や別facilityで補わない。
-- 競合価格履歴と90日価格推移のfilterは、共通の分類・表示契約を使う。部屋タイプは`シングル / セミダブル / ダブル / ツイン / トリプル / フォース / スイート / 和室 / 和洋室`の正規化と同じ順序、食事は`素泊まり / 朝食 / 夕食 / 朝夕食`を正とし、未選択はどちらも`指定なし`と表示する。2タブは同じbutton hierarchy、active state、keyboard focus、680px以下44px tap targetを使い、API固有のrequest valueと保存責務だけを各adapter / writerへ残す。
-- `D-20260808-002`以降の初期表示は、Classicで定着した可視UI全体をbaselineとする。透明なrootへ`競合価格 最安値推移（90日版）`、保存状態を含むcompactなmeta、部屋 / 食事の小さな角丸filter、矩形swatchの共通施設legend、1〜4名の自社 / 競合施設別chartを順に置く。Next固有のeyebrow、大きな外枠card、状態pill、panelごとの軸説明は置かない。panel titleは`1名 最安値`から`4名 最安値`とし、summary card、選択中1人数だけのdetail chart、人数切替は持たない。desktop / 680px以下とも最大980pxの1列、各SVGは最大760pxとし、人数ごとにデータがない場合も他panelを隠さず、そのpanelだけ`対象データなし`とする。
-- 90日価格推移のtooltipはClassicと同じ`施設 / 部屋タイプ / 価格 / 前回差分 / 自社との差`の5列とし、mouse / keyboard / tapと人数別accessible tableを維持する。保存状態はbadgeでなくmetaへ統合し、取得・保存・freshness・errorの意味は変えない。
-- 各chart pointはmouse、keyboard focus、tapでlead timeとfacility別価格を確認でき、同じ値を人数別のaccessible tableでも確認できる。保存済み取得時刻と`保存済み履歴 / 最新性は未保証`を常時表示し、freshnessを推測しない。recordなし、stale、IndexedDB unavailable / read errorを同じemptyへ潰さない。desktop / 680px以下とも4 panelは1列で読み進められ、mobileではfilterのtap targetを44px以上、Next root自身の横overflowを0とする。
+- 競合価格と価格推移の絞り込みは、共通の分類・表示契約を使う。部屋タイプは`シングル / セミダブル / ダブル / ツイン / トリプル / フォース / スイート / 和室 / 和洋室`の正規化と同じ順序、食事は`素泊まり / 朝食 / 夕食 / 朝夕食`を正とする。2タブの選択は表示名で共有し、API固有のrequest valueと保存責務だけを各adapter / writerへ残す。
 - この第四段階は保存済み履歴の比較表示だけを所有する。Nextを単独運用した後の新規観測を取得・保存する契約ではない。Next cutover前に、`/api/v1/price_trends`のrequest範囲と頻度、保存scope、retention、削除方針、freshness表示、権限と負荷を別Yellow zone判断として固定し、利用者の明示承認後に実装する。
 
 Next 90-day price trend bounded acquisition / store contract (`RAU-UX-150` 第五段階):
 
 - 2026-07-23の利用者明示承認、2026-08-15の`D-20260815-001`に基づき、Nextは `/analyze/YYYY-MM-DD` の標準価格推移本文が実際に可視で、facility label guardが一致し、document visibleで、stay dateがJST当日から89日先までの場合だけ取得・保存を開始してよい。他tab、別route、document hidden、facility mismatch、90日範囲外では開始せず、開始後にcontextが外れた場合は未完了requestをabortする。
-- 初期capture scopeは `roomType=null`、食事 `NONE` / `BREAKFAST` / `DINNER` / `BREAKFAST_DINNER`、人数1〜4の16scopeとする。利用者が部屋タイプを明示選択した場合だけ、そのroomの同じ16scopeを別batchとして取得する。Classic / Nextの有効recordを統合して同じJST取得日のscopeをskipし、選択batchの全16scopeが揃う場合はcompetitor / price trend requestを0件とする。不足時だけ `GET /api/v2/competitors`を最大1回、`GET /api/v1/price_trends`を不足scope数だけ最大16回、concurrency 2で使う。複数room自動取得、週・月・隣接日、他stay date、background prefetchは行わない。同じ表示contextでは成功、skip、unsupported、失敗をscope別にmemory再利用し、失敗を自動retryしない。document hiddenや他tabへの切替でbatchが中断された場合だけ、同じstay dateでそのbatch（指定なし、または選択中の部屋タイプ）を再表示時に1回まで再開してよい。partial batchは保存しないため再開時は不足scopeを再取得する。2回目の中断では再開せず`取得失敗`を表示する。
+- capture scopeは、選んでいる部屋タイプの条件（`すべての部屋タイプ`では `roomType=null`、部屋タイプを選んだ場合はそのroom）の、食事 `NONE` / `BREAKFAST` / `DINNER` / `BREAKFAST_DINNER`、人数1〜4の16scopeとする。利用者が条件を変えた場合だけ、新しい条件の16scopeを別batchとして取得する。Classic / Nextの有効recordを統合して同じJST取得日のscopeをskipし、選択batchの全16scopeが揃う場合はcompetitor / price trend requestを0件とする。不足時だけ `GET /api/v2/competitors`を最大1回、`GET /api/v1/price_trends`を不足scope数だけ最大16回、concurrency 2で使う。複数room自動取得、週・月・隣接日、他stay date、background prefetchは行わない。同じ表示contextでは成功、skip、unsupported、失敗をscope別にmemory再利用し、失敗を自動retryしない。document hiddenや他tabへの切替でbatchが中断された場合だけ、同じstay dateでそのbatchを再表示時に1回まで再開してよい。partial batchは保存しないため再開時は不足scopeを再取得する。2回目の中断では再開せず、本日分を取得できない場合の表示にする。宿泊日を移った直後で標準の内容がまだ前の日付のままの間は、取得を始めない。
 - price trend request queryは表示中stay date、scopeの人数 / 食事、自施設と現在の競合施設idを持ち、specific room batchだけ`room_type_options[]`へ選択roomを1件付ける。responseはroot、stay date、source更新時刻、yad id、lead time、税込価格、statusをruntime validationし、requested stay date / yad scopeと一致する有限値だけを正規化する。raw response、request / response body、HAR、Cookie、token、credential、予約・顧客情報、plan name、URLは保存しない。選択batchの全scopeが完了する前に失敗した場合はpartial batchを保存しない。
 - Next専用IndexedDB databaseは `revenue-assistant-next-price-trends`、storeは `price-trend-records`、versionは1とする。recordは既存比較modelが検証できる `price_trend:v1` の最小化shapeを使い、facility、stay date、guest、meal、room、JST取得日からdeterministic keyを作る。Web Locksを利用可能な場合は同じcapture keyをexclusiveにし、IDB `add` constraintを二重保存guardにする。Classic database `revenue-assistant-price-trends`は読込だけとし、schema、record、indexを変更しない。
 - 保存成功時だけ、Next store内で同一facility / stay date / guest / meal / roomの最新1件を残し、施設単位でstay dateがJST当日より前または89日より先のrecordを削除する。さらに部屋指定なしと観測済み7room x 4食事 x 4人数 x 90日を失わない最大11,520件を上限とし、超過時はstay dateと取得時刻の古いrecordから削除する。自動pruneはNext専用storeだけを対象とし、delete UIはこの段階へ含めない。
-- 表示はClassic / Nextの有効recordをschema / facility / stay date / scopeで検証して統合し、同一scopeは最新recordを使う。capture状態は `確認中`、`取得中（最大16件）`、`本日分を保存`、`本日分は保存済み`、`90日範囲外`、`公式側データなし`、`保存不可`、`取得失敗`を標準chartを妨げない短い表示で区別する。取得時刻と公式source更新時刻を示すが、同日保存を価格freshnessの保証として扱わない。Revenue AssistantのPOST / PUT / PATCH / DELETE、自動反映、一括反映を追加しない。
+- 表示はClassic / Nextの有効recordをschema / facility / stay date / scopeで検証して統合し、同一scopeは最新recordを使う。capture状態は画面に出さず、本日分を取得できない場合だけ文で知らせる。同日保存を価格freshnessの保証として扱わない。Revenue AssistantのPOST / PUT / PATCH / DELETE、自動反映、一括反映を追加しない。
 
 公式 `価格推移` タブへの RAU 追加表示:
 
@@ -629,17 +643,17 @@ Next 90-day price trend bounded acquisition / store contract (`RAU-UX-150` 第�
 - 2026-05-29 の追加確認では、公式 `価格推移` タブの frontend bundle が `roomTypeOptions` を `GET /api/v1/price_trends` に渡していることを確認した。`decamelizeKeys` 後の有効 query は配列形式の `room_type_options[]` であり、`room_type_options[]=SINGLE`、`DOUBLE`、`TWIN`、`FOUR_BEDS` などの単独指定では response hash が指定なしと変わった。scalar 形式の `room_type_options=SINGLE` は指定なしと同じ response hash だったため、RAU は部屋タイプ別価格推移を `room_type_options[]` の単独指定 request として取得する。
 - 公式 `価格推移` API の `meal_type` は単一値指定であり、指定なしで複数食事タイプをまとめて返す response ではない。RAU は `NONE`、`BREAKFAST`、`DINNER`、`BREAKFAST_DINNER` を個別 request として取得し、食事タイプ別に保存する。`食事` filter の `指定なし` は保存済み食事タイプ全体の最安値として集約し、食事タイプを選択した場合は該当 `mealType` scope の record だけを使う。
 - 利用者方針では、公式 `価格推移` は 89 日以内の宿泊日に対して一定の lead time 内で取得できる別データ源である。ただし、89 日より先の宿泊日では取得できず、データ粒度が細かすぎてそのまま意思決定に向くとは限らない。RAU は既存の `競合価格` タブの IndexedDB snapshot グラフを置き換えず、公式 `価格推移` は直近日程の補助情報源として扱う。
-- `RAU-CP-12` の更新後は、公式 `価格推移` タブの RAU 追加 graph は既存 `competitor-price-snapshots` を使わない。`価格推移` タブでは、公式 `/api/v1/price_trends` から人数 1 から 4 を個別に取得し、人数別 4 panel の lead time 別 graph を表示する。表示 series は `自社` と競合施設別 series とし、集計 series `競合最低価格` は表示しない。見出しは `競合価格 最安値推移（90日版）` とし、`公式価格推移` という表現は公式サイト自体の価格と誤読されやすいため使わない。
+- `RAU-CP-12` の更新後は、公式 `価格推移` タブの RAU 追加 graph は既存 `competitor-price-snapshots` を使わない。`価格推移` タブでは、公式 `/api/v1/price_trends` から人数 1 から 4 を個別に取得する。表示 series は `自社` と競合施設別 series とし、集計 series `競合最低価格` は表示しない。Classicは人数別 4 panel の graph と見出し`競合価格 最安値推移（90日版）`を使い、Nextは`Competitor Price and Price Trend Tabs`の一覧とgraphを使う。`公式価格推移` という表現は公式サイト自体の価格と誤読されやすいため使わない。
 - 公式価格推移 data は既存 `competitor-price-snapshots` store へ混ぜず、IndexedDB database `revenue-assistant-price-trends`、store `price-trend-records` に保存する。record は `facilityId`、`stayDate`、`numGuests`、`mealType`、`roomType`、`roomTypeLabel`、`fetchedAt`、`endpoint`、`query`、`facilities`、`scope`、`payload` を持つ。`mealType` は `NONE`、`BREAKFAST`、`DINNER`、`BREAKFAST_DINNER` のいずれかとする。`roomType` と `roomTypeLabel` は、指定なし request では `null`、部屋タイプ別 request では `SINGLE`、`DOUBLE`、`TWIN`、`TRIPLE`、`FOUR_BEDS`、`WASHITSU`、`WAYOUSHITSU` のいずれかと表示 label を入れる。`payload.yads[].points[]` は `date`、`leadTimeDays`、`priceIncludingTax`、`status` を持つ。
-- `価格推移` タブ側にも、既存 `競合価格` タブの graph と同じ形の `部屋タイプ`、`食事` 絞り込み UI を表示する。Nextの部屋タイプ候補は、選択前に取得を開始できるよう`シングル / ダブル / ツイン / トリプル / フォース`を固定表示し、保存済みrecordに他の有効room scopeがある場合だけ共通の正規化順で追加する。食事候補は`素泊まり / 朝食 / 夕食 / 朝夕食`を固定表示する。`部屋タイプ=指定なし` 選択時は、7部屋タイプの全scopeが揃った場合だけspecific record全体を `facility x leadTime` ごとの最安値へ集約し、不完全な途中状態では指定なしrequestのrecordを使う。部屋タイプ選択時は対応する `room_type_options[]` 単独指定requestのrecordだけを使う。`食事=指定なし` 選択時は選択room scopeの保存済み食事タイプ全体を `facility x leadTime` ごとの最安値へ集約し、食事タイプ選択時は該当 `mealType` scopeだけを使う。
-- `競合価格` タブと `価格推移` タブの RAU graph tooltip は、列名を `施設`、`部屋タイプ`、`価格`、`前回差分`、`自社との差` に揃える。`施設` cell には色 swatch と施設名を表示し、`部屋タイプ` cell にはその行の最安値として採用した plan または request scope の部屋タイプを表示する。同じ取得日または同じ lead time の自社価格が取れない場合、`自社との差` は `-` と表示する。`前回差分`は現在価格 - 前回価格、`自社との差`は競合価格 - 自社価格として符号を維持し、両タブ共通でプラスを好機の緑、マイナスを注意の赤、0・欠損を中立色にする。色だけを意味の唯一の手掛かりにせず、`+ / -`と金額表記を残し、通常文字として白背景で読めるcontrastを保つ。
+- `価格推移` タブ側にも、`競合価格` タブと同じ`部屋タイプ`、`食事` の絞り込みを置く。Nextの部屋タイプ候補は、選択前に取得を開始できるよう`シングル / ダブル / ツイン / トリプル / フォース`を固定表示し、保存済みrecordに他の有効room scopeがある場合だけ共通の正規化順で追加する。食事候補は`素泊まり / 朝食 / 夕食 / 朝夕食`を固定表示する。部屋タイプを選んでいない場合は、7部屋タイプの全scopeが揃った場合だけspecific record全体を `facility x leadTime` ごとの最安値へ集約し、不完全な途中状態では指定なしrequestのrecordを使う。部屋タイプ選択時は対応する `room_type_options[]` 単独指定requestのrecordだけを使う。食事を選んでいない場合は選択room scopeの保存済み食事タイプ全体を `facility x leadTime` ごとの最安値へ集約し、食事タイプ選択時は該当 `mealType` scopeだけを使う。
+- Classicの`競合価格` タブと `価格推移` タブの RAU graph tooltip は、列名を `施設`、`部屋タイプ`、`価格`、`前回差分`、`自社との差` に揃える。NextのTooltipと差の符号・色は`Competitor Price and Price Trend Tabs`を正とし、`自社との差`は施設の価格 - 自社の価格として符号を維持する。色だけを意味の唯一の手掛かりにせず、`+ / -`を残し、通常文字として白背景で読めるcontrastを保つ。
 - `価格推移` タブを開いた場合、RAU は公式価格推移取得だけを開始し、既存 `competitor-tab` source の競合価格 snapshot 保存要求を開始しない。既存 `競合価格` タブでは、従来どおり `competitor-price-tax-included-text` 周辺に保存済み snapshot graph を表示し、IndexedDB snapshot 保存挙動も維持する。
-- `RAU-CP-14`のClassic実装が持つ112 scope background queueは、Nextの取得契約へ引き継がない。Nextは初期表示で`room_type_options[]`なしの4食事 x 4人数を最大16 GET / concurrency 2で補い、利用者が部屋タイプを選択した場合だけ、その1roomの不足する同じ16scopeを同じ上限で補う。複数room、未選択room、週・月・隣接日を自動queueへ入れない。
+- `RAU-CP-14`のClassic実装が持つ112 scope background queueは、Nextの取得契約へ引き継がない。Nextは、選んでいる部屋タイプの条件の4食事 x 4人数を最大16 GET / concurrency 2で補う。複数room、未選択room、週・月・隣接日を自動queueへ入れない。
 - 価格推移captureはbooking curve coordinatorと競合価格snapshot queueへ混ぜない。`document.hidden`、別Analyze日付への遷移、施設context変更、価格推移本文の非表示で未完了requestをabortし、同一表示contextでは失敗を自動retryしない。利用者が別の有効roomを選択した場合は、現在の有限batch完了後に最新の選択roomだけを開始してよい。
-- 価格推移タブのmetaは、保存済み履歴を先に表示したうえで、`確認中 / 取得中（最大16件） / 本日分を保存 / 本日分は保存済み / 90日範囲外 / 公式側データなし / 保存不可 / 取得失敗`を区別する。未取得roomを選択した場合もfilterを消さず、取得中または該当履歴なしを表示する。全room総数やbackground進捗を表示しない。
+- 未取得roomを選択した場合も絞り込みを消さず、本日分の取得中は淡い棒、取得後も価格がない場合は`この条件の価格はありません。`を出す。全room総数やbackground進捗を表示しない。
 - filterだけの変更は保存済みrecordから同期再計算し、specific room batchの保存成功後にそのroomのmodel / graphを更新する。未完了または失敗batchのpartial responseは表示・保存へ混ぜず、標準graphと他の保存済みscopeを維持する。
 - 価格推移タブを開いたときは、Classic / Nextの保存済み `price-trend-records` 読み込みとfacility context取得を並行開始してよい。保存済みrecordがある場合の先行graph表示、初期16scopeのsame-day skip、specific room選択時の最大16scope、query契約、`price_trend:v1`、Revenue Assistant write 0を維持する。context取得失敗時は安全側へ停止し、保存済み表示を最新扱いにしない。
-- 価格推移タブの loading、empty、failure、停止、retry 待ちでは、状態説明だけではなく次操作を表示する。HTTP 401 は Revenue Assistant への再ログイン、HTTP 403 は閲覧権限確認、HTTP 429 は時間を置くまたはクールダウン、HTTP 5xx は時間を置いた再表示、network error は通信状態確認と再表示、89 日より先または公式側データなしは 89 日以内の宿泊日確認、IndexedDB 保存不可はブラウザ保存領域確認として区別する。次操作表示は復帰方法を示すための UI であり、価格推移 adapter、request 範囲、request 件数、保存 schema、tooltip、filter、graph 計算、Revenue Assistant write API は変更しない。
+- Classicの価格推移タブの loading、empty、failure、停止、retry 待ちでは、状態説明だけではなく次操作を表示し、HTTP 401 / 403 / 429 / 5xx、network error、89 日より先、IndexedDB 保存不可を区別する。Nextは、本日分を取得できない場合に再読み込みを促す1文だけを出し、価格推移 adapter、request 範囲、request 件数、保存 schema、Revenue Assistant write API は変更しない。
 - `部屋タイプ=指定なし` のgraphは、7部屋タイプ x 4食事 x 4人数のspecific recordがすべて揃うまでは初期の指定なしrecordを使う。利用者選択により一部roomだけが保存された途中状態で、指定なしgraphを部分的なspecific集約へ切り替えない。
 - browser-localの `localStorage["revenue-assistant:price-trends:v1:background-fixture"]` は旧Classic background queueの表示品質確認専用であり、Nextの取得・表示契約や合格条件に使わない。Nextはrepo内の合成fixtureで、共通filter、room選択、empty / error、desktop / mobileを外部通信とbrowser-local保存なしで確認する。
 - データ取得速度の確認用に、RAU は `data-ra-fetch-performance-summary` の JSON marker を DOM へ出してよい。marker は price_trends の high-throughput profile、表示要求時刻、保存済み record 初回描画時刻、visible / background fetch の開始・完了時刻、visible / background scope count、cache read count、network fetch count、error count、HTTP error count、auto-tightened reason、competitor_prices の high-throughput profile、表示要求時刻、保存済み snapshot 初回描画時刻、visible / background fetch の開始・完了時刻、visible scope count、cache read count、network fetch count、error count、HTTP error count、auto-tightened reason と、booking_curve warm cache の high-throughput profile、queue build / completed 時刻、表示候補 currentRaw の fetched / skipped / errored count、preScanHitCount、Analyze reference の interactive queued / request started / request finished / first line painted / all lines painted / wait ms / max concurrent / min start interval、HTTP error count、auto-tightened reason だけを持つ。`localStorage["revenue-assistant:debug:fetch-performance"] === "1"` の場合だけ同じ sanitized summary を console に出してよい。response body、価格詳細、施設実データ、予約・在庫・顧客情報、Cookie、token、credential は marker、console、storage、docs に保存しない。この marker は計測補助であり、価格推移 API query、`PriceTrendRecord` 保存 schema、competitor price snapshot 保存 schema、booking_curve raw source 保存 schema、API query contract、cache freshness、network skip、Revenue Assistant write API は変更しない。

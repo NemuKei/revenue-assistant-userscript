@@ -1,5 +1,6 @@
 import type { CurveSegment } from "../../curveCore";
 import { LEAD_TIME_BUCKET_TICKS } from "../../leadTimeBuckets";
+import { pickSpaced, type ChartArea } from "../charts/chartParts";
 import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
 import { createSegmentButtons, getSegmentButtonStyles, type SegmentButtons } from "../ui/segmentButtons";
 import { describeChange, formatRooms, getTableCellStyles, setCell, type CellContent } from "../ui/tableCell";
@@ -11,9 +12,7 @@ import {
     createBookingCurveLineSample,
     createBookingCurvePlaceholder,
     createBookingCurveScale,
-    getBookingCurveChartStyles,
-    pickDays,
-    type BookingCurveChartArea
+    getBookingCurveChartStyles
 } from "./bookingCurveChart";
 import {
     resolveBookingCurveComparison,
@@ -95,7 +94,7 @@ interface Frame {
 }
 
 interface NumberLayout {
-    area: BookingCurveChartArea;
+    area: ChartArea;
     columns: readonly number[];
     todayX: number;
     xOf(day: number): number;
@@ -274,8 +273,8 @@ function resolveNumberLayout(width: number, state: BookingCurveReferenceRenderSt
     const todayX = Math.max(xOf(state.leadDays), area.left + TODAY_WIDTH / 2 - 4);
     // The hotel has two-digit gaps, a room type hardly ever.
     const cellWidth = state.scopeKey === "hotel" ? 48 : 42;
-    const columns = pickDays<number>({
-        days: NUMBER_DAYS.filter((day) => day > state.leadDays && (day <= 180 || state.leadDays > 90)),
+    const columns = pickSpaced<number>({
+        items: NUMBER_DAYS.filter((day) => day > state.leadDays && (day <= 180 || state.leadDays > 90)),
         taken: [
             { from: 0, to: area.left },
             { from: todayX - TODAY_WIDTH / 2, to: width }

@@ -1,3 +1,5 @@
+import { toCompactDateKey } from "../../curveCore";
+
 const ROOM_BUTTON_SELECTOR = '[data-testid="booking-curve-rm-room-group-list"] li';
 const ALL_ROOMS_LABEL = "全て";
 
@@ -54,4 +56,10 @@ function isFilled(element: HTMLElement): boolean {
     const color = element.ownerDocument.defaultView?.getComputedStyle(element).backgroundColor ?? "";
     const alpha = /^rgba\(.*,\s*([\d.]+)\)$/u.exec(color)?.[1];
     return color !== "" && color !== "transparent" && Number(alpha ?? "1") > 0.5;
+}
+
+/** As in 20260812. Null on every other page. */
+export function parseAnalyzeStayDate(pathname: string): string | null {
+    const date = /^\/analyze\/(\d{4}-\d{2}-\d{2})\/?$/u.exec(pathname.trim())?.[1];
+    return date === undefined ? null : toCompactDateKey(date);
 }

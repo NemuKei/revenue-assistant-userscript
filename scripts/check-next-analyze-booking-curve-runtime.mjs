@@ -11,7 +11,7 @@ const block = "[data-ra-next-booking-curve-reference-root]";
 const chartHeader = '[data-testid="booking-curve-main-chart-header"]';
 const roomButton = '[data-testid="booking-curve-rm-room-group-list"] li';
 const slider = `${block} [role="slider"]`;
-const tooltip = `${block} [data-ra-next-booking-curve-reference-tooltip]`;
+const tooltip = `${block} [data-ra-next-chart-tooltip]`;
 const segmentAttribute = "data-ra-next-booking-curve-reference-segment";
 const visibilityAttribute = "data-ra-next-booking-curve-reference-visibility";
 const valuesButton = `${block} [data-ra-next-booking-curve-reference-values]`;
