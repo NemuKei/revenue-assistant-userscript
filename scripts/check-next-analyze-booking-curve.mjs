@@ -228,10 +228,40 @@ assert.equal(built.viewModel.capacityRooms, 40);
 assert.deepEqual(built.viewModel.currentSummary.all, {
     currentValue: 8,
     previousDayValue: null,
+    previousFortnightValue: null,
     previousMonthValue: null,
     previousWeekValue: null
 });
 assert.equal(built.viewModel.currentSummary.transient.currentValue, 7);
+/** Each of the last 40 days has its own number of rooms, so a wrong day cannot pass. */
+const dailyRecords = [createRecord({
+    points: Array.from({ length: 41 }, (_, index) => {
+        const daysAgo = 40 - index;
+        const date = new Date(Date.UTC(2026, 6, 23 - daysAgo)).toISOString().slice(0, 10);
+        return [date, 300 - daysAgo, 200 - daysAgo, 100];
+    }),
+    scope: hotelScope,
+    stayDate: "20260812"
+})];
+assert.deepEqual(
+    model.buildBookingCurveReferenceViewModel({
+        asOfDate: "20260723",
+        facilityId: "yad:fixture",
+        readStatus: { status: "ready", records: dailyRecords },
+        records: dailyRecords,
+        scope: hotelScope,
+        scopes,
+        stayDate: "20260812"
+    }).viewModel.currentSummary.transient,
+    {
+        currentValue: 200,
+        previousDayValue: 199,
+        previousFortnightValue: 186,
+        previousMonthValue: 170,
+        previousWeekValue: 193
+    },
+    "the earlier values must be the ones of 1, 7, 14 and 30 days ago"
+);
 assert.equal(built.viewModel.currentSummary.group.currentValue, 1);
 assert.equal(built.viewModel.panels[0].current.points.find((point) => point.tick === 20).value, 8);
 assert.equal(built.viewModel.panels[0].current.points.find((point) => point.tick === 14).value, null);

@@ -34,9 +34,9 @@ const hotelScope = { key: "hotel", kind: "hotel", label: "ホテル全体", room
 const singleScope = { key: "room:single", kind: "roomGroup", label: "シングル", roomGroupId: "single" };
 const twinScope = { key: "room:twin", kind: "roomGroup", label: "ツイン", roomGroupId: "twin" };
 const scopes = [hotelScope, singleScope, twinScope];
-const hotelSummary = summary([18, 17, 14, 9], [15, 14, 12, 8], [3, 3, 2, 1]);
-const singleSummary = summary([8, 7, 5, 3], [7, 6, 4, 3], [1, 1, 1, 0]);
-const twinSummary = summary([10, 9, 8, 5], [8, 7, 6, 4], [2, 2, 2, 1]);
+const hotelSummary = summary([18, 17, 14, 7, 9], [15, 14, 12, 6, 8], [3, 3, 2, 1, 1]);
+const singleSummary = summary([8, 7, 5, 2, 3], [7, 6, 4, 2, 3], [1, 1, 1, 0, 0]);
+const twinSummary = summary([10, 9, 8, 4, 5], [8, 7, 6, 3, 4], [2, 2, 2, 1, 1]);
 const rankSnapshot = {
     stayDate: "20260812",
     invalidEventCount: 0,
@@ -72,6 +72,7 @@ assert.equal(built.overall.capacityRooms, 42);
 assert.deepEqual(built.overall.summary.all, {
     currentValue: 18,
     previousDayValue: 16,
+    previousFortnightValue: 6,
     previousMonthValue: 8,
     previousWeekValue: 13
 });
@@ -98,15 +99,15 @@ assert.deepEqual(
 assert.deepEqual(
     transientRows.map(({ capacityRooms, changes, segmentRooms, totalRooms }) => ({ capacityRooms, changes, segmentRooms, totalRooms })),
     [
-        { capacityRooms: 42, changes: [1, 3, 7], segmentRooms: 15, totalRooms: 18 },
-        { capacityRooms: 18, changes: [1, 3, 4], segmentRooms: 7, totalRooms: 8 },
-        { capacityRooms: 24, changes: [1, 2, 4], segmentRooms: 8, totalRooms: 10 }
+        { capacityRooms: 42, changes: [1, 3, 9, 7], segmentRooms: 15, totalRooms: 18 },
+        { capacityRooms: 18, changes: [1, 3, 5, 4], segmentRooms: 7, totalRooms: 8 },
+        { capacityRooms: 24, changes: [1, 2, 5, 4], segmentRooms: 8, totalRooms: 10 }
     ],
     "the total must include groups while the count and changes follow the selected segment"
 );
 assert.equal(transientRows[0].rank, null, "the hotel has no rank of its own");
 assert.deepEqual(model.buildSalesSettingRoomRows(built, "group").map((row) => row.segmentRooms), [3, 1, 2]);
-assert.deepEqual(model.buildSalesSettingRoomRows(built, "all").map((row) => row.changes), [[2, 5, 10], [1, 3, 5], [1, 2, 5]]);
+assert.deepEqual(model.buildSalesSettingRoomRows(built, "all").map((row) => row.changes), [[2, 5, 12, 10], [1, 3, 6, 5], [1, 2, 6, 5]]);
 
 const incomplete = model.buildSalesSettingClassicViewModel({
     curves: [
@@ -122,7 +123,7 @@ assert.equal(incomplete.overall.summary.all.currentValue, null, "a partial total
 const incompleteTwin = model.buildSalesSettingRoomRows(incomplete, "transient").at(-1);
 assert.deepEqual(
     [incompleteTwin.totalRooms, incompleteTwin.segmentRooms, ...incompleteTwin.changes],
-    [null, null, null, null, null],
+    Array(6).fill(null),
     "a room without a source must stay unknown instead of becoming zero"
 );
 
@@ -154,11 +155,11 @@ for (const [observation, expected] of [
 }
 
 for (const [containerWidth, expected, reason] of [
-    [1800, { curveWidth: 1076, listWidth: 700 }, "a very wide page must not stretch the list"],
-    [1425, { curveWidth: 760, listWidth: 641 }, "a wide page gives room names more space"],
-    [1001, { curveWidth: 359, listWidth: 618 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
-    [982, { curveWidth: 340, listWidth: 618 }, "the narrowest page with both parts side by side"],
-    [981, { curveWidth: 981, listWidth: null }, "a narrower page must stack them"],
+    [1800, { curveWidth: 1040, listWidth: 740 }, "a very wide page must not stretch the list"],
+    [1425, { curveWidth: 721, listWidth: 684 }, "a wide page gives room names more space"],
+    [1001, { curveWidth: 339, listWidth: 642 }, "a 1440px screen leaves about 1000px and must keep both parts side by side"],
+    [998, { curveWidth: 336, listWidth: 642 }, "the narrowest page with both parts side by side"],
+    [997, { curveWidth: 997, listWidth: null }, "a narrower page must stack them"],
     [330, { curveWidth: 330, listWidth: null }, "a phone gives the curve the whole width"]
 ]) {
     assert.deepEqual(view.resolveSalesSettingLayout(containerWidth), expected, reason);
@@ -294,8 +295,8 @@ function summary(all, transient, group) {
     };
 }
 
-function metric([currentValue, previousDayValue, previousWeekValue, previousMonthValue]) {
-    return { currentValue, previousDayValue, previousWeekValue, previousMonthValue };
+function metric([currentValue, previousDayValue, previousWeekValue, previousFortnightValue, previousMonthValue]) {
+    return { currentValue, previousDayValue, previousFortnightValue, previousMonthValue, previousWeekValue };
 }
 
 function rankEvent(roomGroupId, reflectedDate, beforeRankName, afterRankName, signature) {

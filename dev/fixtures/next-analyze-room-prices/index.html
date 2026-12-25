@@ -23,7 +23,8 @@
         [data-mock-cards] { position: relative; z-index: 0; padding-bottom: 140px; }
         [data-mock-list] { height: 308px; background: #f5f7f9; }
         [data-mock-card] { padding-top: 40px; }
-        [data-testid="suggestions-heading"] > div { display: flex; justify-content: space-between; height: 32px; }
+        /* As wide as the card and positioned, so it lies above everything beside it that has no level of its own. */
+        [data-testid="suggestions-heading"] > div { position: relative; display: flex; justify-content: space-between; height: 32px; }
         [data-testid="suggestions-room-type-name"] { padding: 0 12px; border-left: 4px solid #2d7dc3; font: 600 20px/32px inherit; font-size: 20px; }
         [data-testid="suggestions-latest-reflection-at"] { font-size: 12px; line-height: 32px; }
         [data-testid="suggestions-detail-wrapper"] { display: inline-flex; flex-direction: column; width: 469px; height: 206px; margin-top: 14px; vertical-align: top; }

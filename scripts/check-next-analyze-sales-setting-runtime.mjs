@@ -70,14 +70,14 @@ async function verifyOverview(origin) {
         await withFixturePage(origin, "?rank=ready", async (page) => {
             await waitForSettledRows(page);
             assert.deepEqual(await readRows(page), [
-                { cells: ["39/42", "32", "0", "+1", "+2", "", "", ""], name: "ホテル全体", selected: true },
+                { cells: ["39/42", "32", "0", "+1", "+2", "+2", "", "", ""], name: "ホテル全体", selected: true },
                 {
-                    cells: ["17/18", "15", "0", "0", "+1", "19日前", "12→11 上げ", "0 → 0"],
+                    cells: ["17/18", "15", "0", "0", "+1", "+1", "19日前", "12→11 上げ", "0 → 0"],
                     name: "シングル（mock）",
                     selected: false
                 },
                 {
-                    cells: ["22/24", "19", "0", "+1", "+1", "10日前", "10→9 上げ", "0 → +1"],
+                    cells: ["22/24", "19", "0", "+1", "+1", "+1", "10日前", "10→9 上げ", "0 → +1"],
                     name: "ツイン（mock）",
                     selected: false
                 }
@@ -125,7 +125,7 @@ async function verifyChangeColours(origin) {
     await withFixturePage(origin, "?rank=ready&cancelled=1", async (page) => {
         await waitForSettledRows(page);
         const colours = {};
-        for (const part of ["day", "week", "month"]) {
+        for (const part of ["day", "week", "fortnight", "month"]) {
             for (const cell of await page.locator(`${overviewSelector} td[data-part="${part}"]`).all()) {
                 const { background, color } = await readTone(cell);
                 assert.ok(contrastRatio(color, background) >= 4.5, `${color} on ${background} must keep 4.5:1 contrast`);
@@ -352,7 +352,7 @@ async function verifyListFollowsStandardCards(origin) {
             "the list must follow the standard cards even when the settings list them in another order"
         );
         assert.deepEqual(
-            (await readRows(page))[1].cells.slice(5),
+            (await readRows(page))[1].cells.slice(6),
             ["", "", ""],
             "a room without a rank change must stay blank"
         );
@@ -362,17 +362,17 @@ async function verifyListFollowsStandardCards(origin) {
 async function verifyUnavailableValues(origin) {
     await Promise.all([
         withFixturePage(origin, "?state=cold&rank=empty", async (page) => {
-            const pendingCells = Array(5).fill(PENDING);
-            const missingCells = Array(5).fill(MISSING);
+            const pendingCells = Array(6).fill(PENDING);
+            const missingCells = Array(6).fill(MISSING);
             await waitForRoot(page, "ready");
-            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(pendingCells));
+            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 6)), Array(3).fill(pendingCells));
             assert.equal(await page.locator(noticeSelector).innerText(), "", "a normal wait must not be announced");
             await page.clock.fastForward(WAIT_LIMIT_MS);
             assert.match(await page.locator(noticeSelector).innerText(), /取得できない室数があります/u);
-            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 5)), Array(3).fill(missingCells));
+            assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 6)), Array(3).fill(missingCells));
             await selectRoom(page, "room:single");
             assert.deepEqual(
-                (await readRows(page)).map((row) => row.cells.slice(0, 5)),
+                (await readRows(page)).map((row) => row.cells.slice(0, 6)),
                 Array(3).fill(missingCells),
                 "selecting a room must not turn unavailable values back into pending ones"
             );
@@ -385,7 +385,7 @@ async function verifyUnavailableValues(origin) {
         withFixturePage(origin, "?rank=error", async (page) => {
             await waitForSettledRows(page);
             assert.match(await page.locator(noticeSelector).innerText(), /調整履歴を取得できません/u);
-            assert.deepEqual((await readRows(page))[1].cells, ["17/18", "15", "0", "0", "+1", MISSING, MISSING, MISSING]);
+            assert.deepEqual((await readRows(page))[1].cells, ["17/18", "15", "0", "0", "+1", "+1", MISSING, MISSING, MISSING]);
         }),
         withFixturePage(origin, "?state=error&rank=ready", async (page) => {
             await waitForSettledRows(page);
@@ -609,7 +609,7 @@ async function verifyRankHistorySurvivesRemount(origin) {
         await drainFixtureTasks(page);
         await page.locator("[data-mock-restore-sales]").click();
         await waitForSettledRows(page);
-        assert.equal((await readRows(page))[1].cells[6], "12→11 上げ");
+        assert.equal((await readRows(page))[1].cells[7], "12→11 上げ");
         assert.equal(
             await readCount(page, "rank-load"),
             1,
@@ -626,13 +626,13 @@ async function verifyDelayedRankHistoryFillsTheList(origin) {
         await waitForMarker(page, "mounted-classic-ui");
         const before = await readScopeLoadCounts(page);
         assert.deepEqual(
-            (await readRows(page)).map((row) => row.cells.slice(5)),
+            (await readRows(page)).map((row) => row.cells.slice(6)),
             [["", "", ""], [PENDING, PENDING, PENDING], [PENDING, PENDING, PENDING]],
             "only the rank columns of the rooms wait for the rank history"
         );
         await resolveFixtureRead(page, "rank-status");
         await waitForSettledRows(page);
-        assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(6)), [
+        assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(7)), [
             ["", ""],
             ["12→11 上げ", "0 → 0"],
             ["10→9 上げ", "0 → +1"]

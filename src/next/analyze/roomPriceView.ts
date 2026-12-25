@@ -38,12 +38,12 @@ const STYLE_ATTRIBUTE = "data-ra-next-room-price-style";
 
 /** With less free space beside the standard card nothing is shown. */
 const MINIMUM_WIDTH = 440;
-const TABLE_WIDTH = 480;
-/** Without a chart the table may use more of the space. */
+const MINIMUM_TABLE_WIDTH = 480;
+/** Shows hotel names of up to 22 letters in full. */
 const MAXIMUM_TABLE_WIDTH = 560;
 const COLUMN_GAP = 24;
 const MINIMUM_CHART_WIDTH = 320;
-const NUMBER_WIDTH = 84;
+const NUMBER_WIDTH = 72;
 const HEAD_HEIGHT = 28;
 const HEAD_GAP = 4;
 const TABLE_HEAD_HEIGHT = 20;
@@ -241,9 +241,9 @@ function drawBody(body: HTMLElement, state: RoomPriceState): PriceChart | null {
         body.replaceChildren();
         return null;
     }
-    const chartWidth = width - TABLE_WIDTH - COLUMN_GAP;
-    const hasChart = chartWidth >= MINIMUM_CHART_WIDTH;
-    const table = createTable(documentHost, state, condition, hasChart ? TABLE_WIDTH : Math.min(width, MAXIMUM_TABLE_WIDTH));
+    const hasChart = width >= MINIMUM_TABLE_WIDTH + COLUMN_GAP + MINIMUM_CHART_WIDTH;
+    const tableWidth = Math.min(MAXIMUM_TABLE_WIDTH, hasChart ? width - COLUMN_GAP - MINIMUM_CHART_WIDTH : width);
+    const table = createTable(documentHost, state, condition, tableWidth);
     const pricedDays = comparison?.days.filter((day) => comparison.facilities.some((facility) => (
         comparison.read(condition.guestCount, facility.id, day) !== null
     ))) ?? [];
@@ -257,7 +257,7 @@ function drawBody(body: HTMLElement, state: RoomPriceState): PriceChart | null {
         guestCount: condition.guestCount,
         height: BODY_HEIGHT,
         today,
-        width: chartWidth
+        width: width - tableWidth - COLUMN_GAP
     });
     body.replaceChildren(table, chart.element);
     return chart;
@@ -426,10 +426,14 @@ ${root} button {
     font: inherit; letter-spacing: inherit; cursor: pointer;
 }
 ${root} button:focus-visible { position: relative; z-index: 1; outline: 2px solid ${NEXT_UI.accent}; outline-offset: 1px; }
+/* The line of the standard heading is as wide as the card and would take every press, so the block lies above it. */
 ${part("block")} {
-    position: absolute; top: 0; height: ${HEAD_HEIGHT + HEAD_GAP + BODY_HEIGHT}px; color: ${NEXT_UI.ink};
-    font-family: inherit; font-size: 14px; line-height: 20px; text-align: left;
+    position: absolute; top: 0; z-index: 1; height: ${HEAD_HEIGHT + HEAD_GAP + BODY_HEIGHT}px; color: ${NEXT_UI.ink};
+    font-family: inherit; font-size: 14px; line-height: 20px; text-align: left; pointer-events: none;
 }
+${part("block")}:has([aria-expanded="true"]) { z-index: 2; }
+/* The empty part lets the pointer through to the right end of the standard heading. */
+${part("block")} > * { pointer-events: auto; }
 /* The title comes first on the page. In a narrow head it is the one that drops into the hidden second line. */
 ${part("head")} {
     display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; gap: 4px 12px; height: ${HEAD_HEIGHT}px;
@@ -451,10 +455,11 @@ ${part("message")} { padding-top: 4px; color: ${NEXT_UI.sub}; }
 ${part("prices")} { flex: none; margin: 0; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 ${part("prices")} :is(th, td) {
     width: ${NUMBER_WIDTH}px; height: ${ROW_HEIGHT}px; padding: 0 8px 0 0; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft};
-    background: transparent; color: inherit; font-size: 14px; font-weight: 400; line-height: 20px; text-align: right;
+    background: transparent; font-size: 14px; font-weight: 400; line-height: 20px; text-align: right;
     vertical-align: middle; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
-${part("prices")} thead th { height: ${TABLE_HEAD_HEIGHT}px; border-bottom-color: ${NEXT_UI.line}; color: ${NEXT_UI.sub}; font-size: 12px; }
+${part("prices")} :is(th, td):not([data-tone]) { color: inherit; }
+${part("prices")} thead th:not([data-tone]) { height: ${TABLE_HEAD_HEIGHT}px; border-bottom-color: ${NEXT_UI.line}; color: ${NEXT_UI.sub}; font-size: 12px; }
 ${part("prices")} tr > :first-child { width: auto; overflow: hidden; text-align: left; text-overflow: ellipsis; }
 ${part("prices")} td:nth-child(n + 3) { font-size: 12px; }
 ${part("prices")} tr[data-highlighted] > * { background: #F5F7F9; }

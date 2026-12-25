@@ -24,7 +24,7 @@ import {
 } from "./bookingCurveRankMarkerModel";
 import type { BookingCurveRankStatusLoadResult } from "./bookingCurveRankStatusDataSource";
 
-const CHANGE_DAYS = [1, 7, 30] as const;
+const CHANGE_DAYS = [1, 7, 14, 30] as const;
 const PACE_DAYS = 7;
 /** Differs from "全体", which means both individual and group bookings. */
 export const SALES_SETTING_HOTEL_LABEL = "ホテル全体";
@@ -42,7 +42,7 @@ export interface SalesSettingClassicRankSummary {
 
 export interface SalesSettingRoomRow {
     capacityRooms: number | null;
-    /** Changes since 1, 7 and 30 days ago, in the selected segment. */
+    /** Changes since 1, 7, 14 and 30 days ago, in the selected segment. */
     changes: readonly (number | null)[];
     label: string;
     rank: SalesSettingClassicRankSummary | null;
@@ -171,6 +171,7 @@ function buildRoomRow(options: {
     const previousValues: Record<typeof CHANGE_DAYS[number], number | null> = {
         1: metric.previousDayValue,
         7: metric.previousWeekValue,
+        14: metric.previousFortnightValue,
         30: metric.previousMonthValue
     };
     return {
@@ -206,6 +207,7 @@ function sumMetricSummaries(
     return {
         currentValue: sumComplete(summaries.map((summary) => summary?.currentValue ?? null)),
         previousDayValue: sumComplete(summaries.map((summary) => summary?.previousDayValue ?? null)),
+        previousFortnightValue: sumComplete(summaries.map((summary) => summary?.previousFortnightValue ?? null)),
         previousMonthValue: sumComplete(summaries.map((summary) => summary?.previousMonthValue ?? null)),
         previousWeekValue: sumComplete(summaries.map((summary) => summary?.previousWeekValue ?? null))
     };
@@ -221,6 +223,7 @@ function createEmptyMetricSummary(): BookingCurveReferenceMetricSummary {
     return {
         currentValue: null,
         previousDayValue: null,
+        previousFortnightValue: null,
         previousMonthValue: null,
         previousWeekValue: null
     };

@@ -49,11 +49,12 @@ export const SALES_SETTING_VALUES_ATTRIBUTE = "data-ra-next-sales-setting-values
 const OVERVIEW_ATTRIBUTE = "data-ra-next-sales-setting-overview";
 
 /** The narrowest list that shows every column. A wide page gives the rest to the room names. */
-const MINIMUM_LIST_WIDTH = 618;
-const MAXIMUM_LIST_WIDTH = 700;
-const LIST_SHARE = 0.45;
-const COLUMN_GAP = 24;
-const MINIMUM_CURVE_WIDTH = 340;
+const MINIMUM_LIST_WIDTH = 642;
+const MAXIMUM_LIST_WIDTH = 740;
+const LIST_SHARE = 0.48;
+const COLUMN_GAP = 20;
+/** The two buttons above the curve in one line. */
+const MINIMUM_CURVE_WIDTH = 336;
 const CURVE_HEIGHT = 240;
 
 export interface SalesSettingClassicNativeCard {
@@ -201,6 +202,7 @@ function createFrame(root: HTMLElement): OverviewFrame {
         ["count", segmentHeader, null],
         ["day", "1日", null],
         ["week", "7日", null],
+        ["fortnight", "14日", null],
         ["month", "30日", null],
         ["elapsed", "前回調整", null],
         ["rank", "ランク", null],
@@ -328,7 +330,7 @@ function createRow(documentHost: Document, row: SalesSettingRoomRow): HTMLTableR
     name.textContent = row.label;
     nameCell.append(name);
     element.append(nameCell);
-    for (const part of ["total", "count", "day", "week", "month", "elapsed", "rank", "pace"]) {
+    for (const part of ["total", "count", "day", "week", "fortnight", "month", "elapsed", "rank", "pace"]) {
         const cell = documentHost.createElement("td");
         cell.setAttribute("data-part", part);
         element.append(cell);
@@ -505,7 +507,7 @@ ${part("notice")} { min-width: 0; color: ${NEXT_UI.notableText}; font-size: 12px
 ${part("table-wrap")} { overflow-x: auto; overflow-y: hidden; }
 ${root} table { width: 100%; margin: 0; border-collapse: collapse; border-spacing: 0; table-layout: fixed; }
 ${root} :is(th, td) {
-    height: 32px; padding: 0 5px; overflow: hidden; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft};
+    height: 32px; padding: 0 4px; overflow: hidden; border: 0; border-bottom: 1px solid ${NEXT_UI.lineSoft};
     background: transparent; font-size: 14px; font-weight: 400; font-variant-numeric: tabular-nums;
     text-align: right; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap;
 }
@@ -522,15 +524,15 @@ ${root} tbody th[scope="row"] > button {
 }
 ${root} tbody th[scope="row"] > button:focus-visible { outline-offset: -2px; }
 ${root} tbody th[scope="row"] > button:disabled { color: inherit; cursor: default; }
-${root}[data-layout="stacked"] th[data-part="room"] { width: 24%; }
+${root}[data-layout="stacked"] th[data-part="room"] { width: 20%; }
 /* Wide enough for "120/142", "+105", "163日前", "12→11 上げ" and "+13 → +15" in Meiryo, the widest font of the page. */
-${root} th[data-part="total"] { width: 70px; }
-${root} th[data-part="count"] { width: 38px; }
-${root} :is(th[data-part="day"], th[data-part="week"]) { width: 40px; }
-${root} th[data-part="month"] { width: 48px; }
-${root} th[data-part="elapsed"] { width: 66px; }
-${root} th[data-part="rank"] { width: 94px; }
-${root} th[data-part="pace"] { width: 92px; }
+${root} th[data-part="total"] { width: 67px; }
+${root} th[data-part="count"] { width: 35px; }
+${root} :is(th[data-part="day"], th[data-part="week"]) { width: 38px; }
+${root} :is(th[data-part="fortnight"], th[data-part="month"]) { width: 46px; }
+${root} th[data-part="elapsed"] { width: 63px; }
+${root} th[data-part="rank"] { width: 90px; }
+${root} th[data-part="pace"] { width: 89px; }
 ${part("term")} { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 ${part("curve-head")} {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 8px;

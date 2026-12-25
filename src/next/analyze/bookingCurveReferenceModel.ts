@@ -89,6 +89,7 @@ export interface BookingCurveReferenceRankMarker {
 export interface BookingCurveReferenceMetricSummary {
     currentValue: number | null;
     previousDayValue: number | null;
+    previousFortnightValue: number | null;
     previousMonthValue: number | null;
     previousWeekValue: number | null;
 }
@@ -413,6 +414,7 @@ function buildMetricSummary(
     return {
         currentValue: valueAtOffset(0),
         previousDayValue: valueAtOffset(1),
+        previousFortnightValue: valueAtOffset(14),
         previousMonthValue: valueAtOffset(30),
         previousWeekValue: valueAtOffset(7)
     };

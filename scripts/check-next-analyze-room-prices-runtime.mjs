@@ -89,14 +89,20 @@ async function verifyPrices(origin) {
         assert.deepEqual((await readTable(page, SMOKE_FREE_TWIN)).rows, TWIN_PRICES);
         assert.deepEqual([await readMessage(page, DOUBLE), await readMessage(page, FOUR_BEDS)], [NO_PRICE, NO_PRICE]);
         const cell = (column) => block(page, SINGLE).locator("tbody tr").nth(3).locator("td").nth(column);
+        const readColour = (locator) => locator.evaluate((element) => globalThis.getComputedStyle(element).color);
         assert.deepEqual(
-            [await cell(1).getAttribute("data-tone"), await cell(2).getAttribute("data-tone")],
-            ["increase", "decrease"],
+            [await readColour(cell(0)), await readColour(cell(1)), await readColour(cell(2))],
+            ["rgb(85, 85, 85)", "rgb(36, 115, 75)", "rgb(179, 64, 64)"],
             "a higher price is green and a lower one red"
         );
         assert.equal(await cell(2).locator("[data-ra-next-tip]").getAttribute("aria-label"), "-600。7/16は8,600円");
         const chart = block(page, SINGLE).locator("[data-ra-next-price-chart]");
         assert.equal(await chart.locator("[data-ra-next-price-series]").count(), 6);
+        assert.equal((await chart.boundingBox()).width, 332, "the table takes what the chart does not need");
+        const cutNames = await page.locator(`${ROOT} [data-part="name-text"]`).evaluateAll((names) => (
+            names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent)
+        ));
+        assert.deepEqual(cutNames, [], "a wide window shows the names of the hotels in full");
         await block(page, SINGLE).locator("tbody tr").nth(4).hover();
         assert.equal(await chart.locator("[data-highlighted]").getAttribute("data-ra-next-price-series"), "a");
         await page.mouse.move(2, 2);
@@ -122,6 +128,16 @@ async function verifyStandardPartsStayPut(origin) {
                 const { height, left, top, width } = element.getBoundingClientRect();
                 return [left, top + window.scrollY, width, height].map((value) => Math.round(value * 10) / 10).join(" ");
             });
+            // The standard texts and controls must stay within reach of the pointer.
+            const covered = roots.flatMap(({ parentElement }) => Array.from(parentElement.querySelectorAll("a, span, [data-mock-current]"))).filter((element) => {
+                if (element.closest(selector) !== null) {
+                    return false;
+                }
+                element.scrollIntoView({ block: "center" });
+                const { height, left, top, width } = element.getBoundingClientRect();
+                return document.elementFromPoint(left + width / 2, top + height / 2) !== element;
+            }).map((element) => element.textContent);
+            window.scrollTo(0, 0);
             const place = (element) => element.getBoundingClientRect();
             const blocks = roots.map((root) => place(root.firstElementChild));
             const cards = roots.map((root) => root.parentElement);
@@ -133,6 +149,7 @@ async function verifyStandardPartsStayPut(origin) {
             const without = read();
             roots.forEach((root) => { root.style.display = ""; });
             return {
+                covered,
                 isSame: JSON.stringify(withBlocks) === JSON.stringify(without),
                 overlaps: cards.filter((card, index) => (
                     place(card.querySelector('[data-testid="suggestions-detail-wrapper"]')).right > blocks[index].left
@@ -143,7 +160,7 @@ async function verifyStandardPartsStayPut(origin) {
                 tops: blocks.map((box, index) => Math.round(box.top - place(cards[index]).top))
             };
         }, ROOT);
-        const expected = { isSame: true, overlaps: 0, sideways: 0, styles: 0, tops: [40, 40, 40, 40, 40, 40] };
+        const expected = { covered: [], isSame: true, overlaps: 0, sideways: 0, styles: 0, tops: [40, 40, 40, 40, 40, 40] };
         assert.deepEqual(await compare(), expected, "the block must not move or cover a standard part");
         await page.locator('[data-testid="suggestions-custom-suggest-button"]').first().click();
         assert.deepEqual(await compare(), expected, "an open standard card must keep its block in place");
@@ -282,7 +299,13 @@ async function verifyConditions(origin) {
         assert.equal(await page.locator(`${ROOT} [data-part="panel"]:visible`).count(), 1);
 
         await choose(TWIN, "guest", "1");
+        // A low card leaves the panel lying over the block of the next one.
+        const moveNextCard = (margin) => page.locator("[data-mock-card]").nth(SMOKE_FREE_TWIN).evaluate((card, value) => {
+            card.style.marginTop = value;
+        }, margin);
+        await moveNextCard("-200px");
         await choose(TWIN, "meal", "朝食");
+        await moveNextCard("");
         assert.equal(await panel(TWIN).isVisible(), true, "several choices can be made in a row");
         assert.deepEqual(await readStored(), { ツイン: { guestCount: 1, mealType: "朝食", roomType: "ツイン" } });
         assert.equal((await readConditions(page))[TWIN], "ツイン・1名・朝食");
