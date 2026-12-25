@@ -28,9 +28,8 @@ import {
 } from "./priceComparisonView";
 import type { PriceConditionFilters } from "./priceConditionFilter";
 
-/** Between the block and the standard parts around it. */
+/** Between the block and the standard part next to it. */
 const GAP = 24;
-const MINIMUM_FREE_WIDTH = 560;
 /** The standard page keeps the content of the previous stay date for a moment after the address has changed. */
 const PREVIOUS_CONTENT_LIMIT_MS = 400;
 const UNREAD_TODAY = "今日の価格を取得できません。時間をおいて再読み込みしてください。";
@@ -39,8 +38,6 @@ const UNREAD_PRICES = "価格を取得できません。時間をおいて再読
 export interface PriceComparisonSurface {
     /** Follows the block, or null when the block is the last element. */
     before: Element | null;
-    /** The standard part right before the block, which may use the free space on its right. */
-    neighbour: HTMLElement | null;
     parent: HTMLElement;
 }
 
@@ -110,11 +107,6 @@ export interface PriceComparisonRuntimeHandle {
     stop(): void;
 }
 
-interface FreeSpace {
-    height: number;
-    left: number;
-}
-
 type CaptureStatus = "failed" | "interrupted" | "no-competitors" | "running" | "settled";
 
 export function startPriceComparisonRuntime(documentHost: Document, windowHost: Window, options: {
@@ -145,8 +137,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     let root: HTMLElement | null = null;
     /** The tab is open, but there is a reason not to show the block. */
     let isWithheld = false;
-    let neighbour: HTMLElement | null = null;
-    let renderedSpace: FreeSpace | null = null;
     let renderedWidth = 0;
     let reconcileTimer: number | null = null;
     const wait = createWaitTimer(windowHost, render);
@@ -265,11 +255,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             return !isWithheld || !isOpen;
         }
         const surface = isMounted ? tab.resolveSurface(documentHost) : null;
-        return surface !== null && (
-            surface.neighbour !== neighbour
-            || surface.before !== root?.nextElementSibling
-            || (neighbour !== null && !isSameSpace(measureFreeSpace(neighbour), renderedSpace))
-        );
+        return surface !== null && surface.before !== root?.nextElementSibling;
     }
 
     function resetContext(stayDate: string | null): void {
@@ -464,9 +450,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         if (root === null || !root.isConnected || activeStayDate === null || previousAnchor !== null) {
             return;
         }
-        const space = neighbour === null ? null : measureFreeSpace(neighbour);
-        placeRoot(root, space, neighbour, tab.place);
-        renderedSpace = space;
         renderedWidth = root.clientWidth;
         const comparison = buildComparison();
         if (comparison !== null) {
@@ -490,7 +473,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             choices,
             comparison,
             emptyText: pending || hasPrices ? null : describeMissingPrices(hasFailed, status),
-            minimumHeight: space?.height ?? null,
             notice: hasFailed && hasPrices ? UNREAD_TODAY : null,
             pending,
             showsValues,
@@ -513,13 +495,7 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
     }
 
     function renderAfterResize(): void {
-        if (
-            !stopped
-            && root !== null
-            && (root.clientWidth !== renderedWidth || (
-                neighbour !== null && !isSameSpace(measureFreeSpace(neighbour), renderedSpace)
-            ))
-        ) {
+        if (!stopped && root !== null && root.clientWidth !== renderedWidth) {
             render();
         }
     }
@@ -540,17 +516,13 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         root ??= createPriceComparisonRoot(documentHost, tab.rootAttribute);
         if (root.parentElement !== surface.parent || root.nextElementSibling !== surface.before) {
             surface.parent.insertBefore(root, surface.before);
+            const gap = `${GAP - readRowGap(surface.parent)}px`;
+            root.style.margin = tab.place === "above" ? `0 0 ${gap}` : `${gap} 0 0`;
         }
         ensurePriceComparisonStyles(documentHost, tab.rootAttribute);
-        if (!isMounted || neighbour !== surface.neighbour) {
-            neighbour = surface.neighbour;
+        if (!isMounted) {
             resizeObserver.disconnect();
             resizeObserver.observe(root);
-            if (neighbour !== null) {
-                resizeObserver.observe(neighbour);
-            }
-            render();
-        } else if (neighbour !== null && !isSameSpace(measureFreeSpace(neighbour), renderedSpace)) {
             render();
         }
         return true;
@@ -626,8 +598,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         removePriceComparisonArtifacts(documentHost, tab.rootAttribute);
         resizeObserver.disconnect();
         root = null;
-        neighbour = null;
-        renderedSpace = null;
     }
 
     function setMarker(value: string): void {
@@ -659,45 +629,9 @@ function getToday(): string {
     return normalizeDateKey(getJstTodayDate()) ?? "";
 }
 
-/** Null when a standard part leaves too little space on its right. */
-function measureFreeSpace(neighbour: HTMLElement): FreeSpace | null {
-    const box = neighbour.getBoundingClientRect();
-    const end = Math.max(box.left, ...Array.from(neighbour.children, (child) => child.getBoundingClientRect().right));
-    const left = end - box.left + GAP;
-    return box.height > 0 && box.width - left >= MINIMUM_FREE_WIDTH ? { height: box.height, left } : null;
-}
-
-function isSameSpace(left: FreeSpace | null, right: FreeSpace | null): boolean {
-    return left === null || right === null
-        ? left === right
-        : Math.abs(left.height - right.height) < 0.5 && Math.abs(left.left - right.left) < 0.5;
-}
-
-/** Only the margins of the block place it. The standard parts themselves are left alone. */
-function placeRoot(
-    root: HTMLElement,
-    space: FreeSpace | null,
-    neighbour: HTMLElement | null,
-    place: PriceComparisonTab["place"]
-): void {
-    root.setAttribute("data-place", space === null ? place : "beside");
-    root.style.minHeight = space === null ? "" : `${space.height}px`;
-    if (space === null || neighbour === null) {
-        const gap = GAP - readRowGap(root.parentElement);
-        root.style.margin = place === "above" ? `0 0 ${gap}px` : `${gap}px 0 0`;
-        return;
-    }
-    root.style.margin = `${-space.height}px 0 0 ${space.left}px`;
-    // A margin of the standard part itself would leave the two out of line.
-    const offset = root.getBoundingClientRect().top - neighbour.getBoundingClientRect().top;
-    if (Math.abs(offset) >= 0.5) {
-        root.style.marginTop = `${-space.height - offset}px`;
-    }
-}
-
 /** A standard grid already keeps its parts apart. */
-function readRowGap(parent: HTMLElement | null): number {
-    const style = parent?.ownerDocument.defaultView?.getComputedStyle(parent);
+function readRowGap(parent: HTMLElement): number {
+    const style = parent.ownerDocument.defaultView?.getComputedStyle(parent);
     return style !== undefined && /flex|grid/u.test(style.display) ? Number.parseFloat(style.rowGap) || 0 : 0;
 }
 

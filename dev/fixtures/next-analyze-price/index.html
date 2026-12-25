@@ -22,7 +22,7 @@
         [data-mock-content] { margin-top: 16px; }
         [data-mock-summary] { width: 784px; max-width: 100%; height: 64px; background: #f5f7f9; }
         [data-testid="competitor-price-tax-included-text"] { display: flex; height: 20px; margin-top: 8px; font-size: 12px; }
-        [data-mock-table] { display: flex; margin-top: 4px; }
+        [data-mock-table] { display: flex; height: 524px; margin-top: 4px; }
         [data-mock-table] > div { border: 1px solid #ccc; }
         [data-mock-conditions] { flex: none; width: 117px; }
         [data-mock-prices] { flex: none; }
@@ -45,7 +45,6 @@
     <header>
         <strong>Revenue Assistant Analyze mock</strong>
         <button type="button" data-mock-facility>施設A（mock）</button>
-        <button type="button" data-mock-rows>標準の表の行を減らす</button>
         <button type="button" data-mock-next-date>翌日へ</button>
         <button type="button" data-mock-route-away>別画面へ</button>
         <button type="button" data-mock-route-back>Analyzeへ戻る</button>
@@ -73,14 +72,13 @@
                 return holder.content.firstElementChild;
             };
             const competitorCount = Number(params.get("competitors") ?? "5");
-            let rows = 8;
             const contents = {
                 competitor: () => create(`<div>
                     <div data-mock-summary></div>
                     <div data-testid="competitor-price-tax-included-text">標準の説明文</div>
                     <div data-mock-table>
-                        <div data-mock-conditions style="height: ${92 + rows * 54}px"><span data-testid="competitor-filter-stay-num">人数</span></div>
-                        <div data-mock-prices style="width: ${(competitorCount + 1) * 110}px; height: ${92 + rows * 54}px">標準の表</div>
+                        <div data-mock-conditions><span data-testid="competitor-filter-stay-num">人数</span></div>
+                        <div data-mock-prices style="width: ${(competitorCount + 1) * 110}px">標準の表</div>
                     </div>
                 </div>`),
                 none: () => create("<div>別のタブ</div>"),
@@ -119,13 +117,6 @@
             }
             document.querySelector("[data-mock-facility]").addEventListener("click", (event) => {
                 event.currentTarget.textContent = event.currentTarget.textContent.includes("A") ? "施設B（mock）" : "施設A（mock）";
-            });
-            // The standard filters can change how many rows the table has, without replacing it.
-            document.querySelector("[data-mock-rows]").addEventListener("click", () => {
-                rows = rows === 8 ? 2 : 8;
-                for (const part of document.querySelectorAll("[data-mock-table] > div")) {
-                    part.style.height = `${92 + rows * 54}px`;
-                }
             });
             // The standard page changes the address first. Nothing on the page tells of it until the content goes, and the
             // new content comes a little later.

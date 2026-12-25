@@ -28,6 +28,8 @@ const MISSING = "−";
 const UNREAD_TODAY = "今日の価格を取得できません。時間をおいて再読み込みしてください。";
 const WAIT_LIMIT_MS = 15_000;
 const FIXED_NOW = new Date("2026-07-23T03:00:00Z");
+/** High enough for the block below the standard table, so nothing scrolls while positions are read. */
+const WHOLE_TAB = { height: 1200, width: 1864 };
 const SINCE_LAST_WEEK = [
     ["例示イン駅前南口", "6,500 -300", "9,700 -500", MISSING, MISSING],
     ["見本ビジネスホテル本館", "7,600", "11,400", "15,500", MISSING],
@@ -57,7 +59,7 @@ try {
     const results = await Promise.allSettled([
         verifyList(origin),
         verifyBasesAndGuests(origin),
-        verifyPlaceBesideTheStandardTable(origin),
+        verifyPlaceBelowTheStandardTable(origin),
         verifyStandardFiltersStayPut(origin),
         verifyArrivesWithStandardTab(origin),
         verifyDateChange(origin),
@@ -178,42 +180,30 @@ async function verifyBasesAndGuests(origin) {
 }
 
 /** The block uses the free space on the right of the standard table and never moves the table. */
-async function verifyPlaceBesideTheStandardTable(origin) {
-    await withPage(origin, COMPETITOR, "hold=load", async (page) => {
+async function verifyPlaceBelowTheStandardTable(origin) {
+    await Promise.all([[1864, 1425], [1440, 1001]].map(([windowWidth, width]) => withPage(origin, COMPETITOR, "hold=load", async (page) => {
         const readPlaces = () => page.evaluate(({ block, standard }) => {
             const { document } = globalThis;
             const read = (element) => {
-                const { height, left, top, width } = element.getBoundingClientRect();
-                return [left, top + globalThis.window.scrollY, width, height].map((value) => Math.round(value * 10) / 10);
+                const { height, left, top, width: boxWidth } = element.getBoundingClientRect();
+                return [left, top + globalThis.window.scrollY, boxWidth, height].map((value) => Math.round(value * 10) / 10);
             };
             return { block: read(document.querySelector(block)), table: read(document.querySelector(standard)) };
         }, COMPETITOR);
+        const places = { block: [400, 882, width, 288], table: [400, 334, width, 524] };
         await page.locator(COMPETITOR.block).waitFor();
-        const table = [400, 334, 1425, 524];
-        assert.deepEqual(await readPlaces(), { block: [1201, 334, 624, 524], table });
+        assert.deepEqual(await readPlaces(), places);
         await release(page);
         await waitForPrices(page, COMPETITOR);
-        assert.deepEqual(await readPlaces(), { block: [1201, 334, 624, 524], table }, "prices must not move anything");
-
-        // Read before any timer or frame, so the browser never draws the two out of line.
-        const shorter = await page.evaluate(async ({ block, standard }) => {
-            const { document } = globalThis;
-            document.querySelector("[data-mock-rows]").click();
-            await Promise.resolve();
-            return [block, standard].map((selector) => document.querySelector(selector).getBoundingClientRect().top);
-        }, COMPETITOR);
-        assert.equal(shorter[0], shorter[1], "the block must stay in line with a standard table that has changed its height");
-
-        await page.setViewportSize({ height: 900, width: 1440 });
-        await page.waitForFunction((selector) => (
-            globalThis.document.querySelector(selector)?.getAttribute("data-place") === "below"
-        ), COMPETITOR.block);
-        const { block, table: narrowTable } = await readPlaces();
-        assert.equal(block[0], narrowTable[0]);
-        assert.equal(block[1], narrowTable[1] + narrowTable[3] + 24, "without free space the block stands right below the table");
-        assert.deepEqual(await readList(page, COMPETITOR), SINCE_LAST_WEEK);
+        assert.deepEqual(await readPlaces(), places, "prices must not move anything");
         assert.equal(await page.locator(COMPETITOR.standard).getAttribute("style"), null, "the standard table must stay untouched");
-    }, { height: 893, width: 1864 });
+        if (width > 1392) {
+            const cutNames = await page.locator(`${COMPETITOR.block} [data-part="name-text"]`).evaluateAll((names) => (
+                names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent)
+            ));
+            assert.deepEqual(cutNames, [], "a wide window has room for the whole names");
+        }
+    }, { height: 893, width: windowWidth })));
     await withPage(origin, COMPETITOR, "late-table=1", async (page) => {
         await waitForPrices(page, COMPETITOR);
         const seen = await page.evaluate(async ({ block, standard }) => {
@@ -231,7 +221,7 @@ async function verifyPlaceBesideTheStandardTable(origin) {
             observer.disconnect();
             return Array.from(new Set(places));
         }, COMPETITOR);
-        assert.deepEqual(seen, ["-1|-1", "334|334"], "the block must wait for the standard table and come together with it");
+        assert.deepEqual(seen, ["-1|-1", "334|882"], "the block must wait for the standard table and come together with it");
     }, { height: 893, width: 1864 });
 }
 
@@ -565,7 +555,7 @@ async function verifyHighlight(origin) {
         assert.equal(await row("b").locator("button").getAttribute("aria-pressed"), "false", "a second press takes the choice back");
         assert.equal(await row("b").locator("button").evaluate((element) => element === globalThis.document.activeElement), true);
         assert.equal(await page.locator(`${tab.block} tr[data-own] button`).count(), 0, "the own hotel is always marked");
-    }, { height: 893, width: 1864 })));
+    }, WHOLE_TAB)));
 }
 
 async function verifyCursor(origin) {
@@ -613,7 +603,7 @@ async function verifyCursor(origin) {
                 "7/16（宿泊27日前）", "7/16（宿泊27日前）", "7/21（宿泊22日前）", "7/21（宿泊22日前）",
                 "今日（宿泊20日前）", "今日（宿泊20日前）"
             ]);
-        }, { height: 893, width: 1864 })
+        }, WHOLE_TAB)
     ]);
 }
 

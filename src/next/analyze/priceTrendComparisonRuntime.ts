@@ -76,7 +76,7 @@ function resolvePriceTrendSurface(documentHost: Document): PriceComparisonSurfac
     const filters = Array.from(parent.children).find((child) => (
         child !== content && child.querySelector(STANDARD_FILTER_SELECTOR) !== null
     ));
-    return { before: filters ?? content, neighbour: null, parent };
+    return { before: filters ?? content, parent };
 }
 
 function createCapture(writer: PriceTrendCaptureWriter): PriceCapture {

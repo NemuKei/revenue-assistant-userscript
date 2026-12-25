@@ -73,7 +73,7 @@ export function startCompetitorHistoryRuntime(
     });
 }
 
-/** Null until the standard table is there, because the block stands beside it or right below it. */
+/** Null until the standard table is there, because the block stands right below it. */
 function resolveCompetitorHistorySurface(documentHost: Document): PriceComparisonSurface | null {
     const parent = documentHost.querySelector<HTMLElement>(STANDARD_TAX_TEXT_SELECTOR)?.parentElement ?? null;
     const standardParts = Array.from(parent?.children ?? []).filter((child): child is HTMLElement => (
@@ -83,7 +83,7 @@ function resolveCompetitorHistorySurface(documentHost: Document): PriceCompariso
     const table = standardParts[position];
     return parent === null || table === undefined || !isVisiblyRendered(table)
         ? null
-        : { before: standardParts[position + 1] ?? null, neighbour: table, parent };
+        : { before: standardParts[position + 1] ?? null, parent };
 }
 
 function createCapture(

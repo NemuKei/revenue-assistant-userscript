@@ -44,14 +44,13 @@ const STYLE_ATTRIBUTE = "data-ra-next-price-comparison-style";
 const SIDE_WIDTH = 920;
 /** The narrowest list that shows prices of five digits and their changes on one line, in the widest font of the page. */
 const MINIMUM_LIST_WIDTH = 540;
-const MAXIMUM_LIST_WIDTH = 664;
+/** In line with the standard table of five competitors above it. Hotel names of 22 characters fit. */
+const MAXIMUM_LIST_WIDTH = 776;
 const COLUMN_GAP = 24;
 /** Below this width the change stands under its price. */
 const ONE_LINE_WIDTH = 520;
 /** With less room for the names, only the chosen number of guests keeps its changes. */
 const MINIMUM_NAME_WIDTH = 110;
-const HEAD_HEIGHT = NEXT_UI.controlHeight + 8;
-const SUBHEAD_HEIGHT = NEXT_UI.controlHeight + 4;
 const TABLE_HEAD_HEIGHT = 29;
 const ROW_HEIGHT = 33;
 const TWO_LINE_ROW_HEIGHT = 45;
@@ -60,7 +59,6 @@ const TITLE_HEIGHT = 24;
 const FOOT_HEIGHT = 28;
 const SIDE_CHART_HEIGHT = 220;
 const STACKED_CHART_HEIGHT = 200;
-const CHART_HEIGHT_LIMITS = { maximum: 260, minimum: 140 };
 
 export interface PriceComparisonRenderState {
     axis: PriceAxis;
@@ -69,8 +67,6 @@ export interface PriceComparisonRenderState {
     comparison: PriceComparison | null;
     /** Stands in for the list and the chart when there is nothing to show. */
     emptyText: string | null;
-    /** Beside a standard part the block is as high as this part. */
-    minimumHeight: number | null;
     notice: string | null;
     /** The prices of today are still on their way, so older ones must not look like them. */
     pending: boolean;
@@ -156,7 +152,7 @@ export function renderPriceComparison(root: HTMLElement, state: PriceComparisonR
     const frame = frames.get(root) ?? createFrame(root);
     const { choices, comparison, emptyText } = state;
     const facilities = comparison === null ? null : sortByLatestPrice(comparison, choices.guestCount);
-    const layout = resolvePriceLayout(state, facilities?.length ?? choices.rowCount);
+    const layout = resolvePriceLayout(state.width, facilities?.length ?? choices.rowCount);
     arrange(root, frame, layout);
     root.setAttribute("aria-busy", String(state.pending));
 
@@ -195,17 +191,14 @@ export function renderPriceComparison(root: HTMLElement, state: PriceComparisonR
     showHighlight(frame);
 }
 
-function resolvePriceLayout(
-    { minimumHeight, width }: Pick<PriceComparisonRenderState, "minimumHeight" | "width">,
-    rowCount: number
-): PriceLayout {
+function resolvePriceLayout(width: number, rowCount: number): PriceLayout {
     const isSide = width >= SIDE_WIDTH;
     const isNarrow = width < ONE_LINE_WIDTH;
     const listHeight = TABLE_HEAD_HEIGHT + rowCount * (isNarrow ? TWO_LINE_ROW_HEIGHT : ROW_HEIGHT);
     if (isSide) {
         const listWidth = Math.min(
             MAXIMUM_LIST_WIDTH,
-            Math.round(MINIMUM_LIST_WIDTH + (width - SIDE_WIDTH) * 0.4)
+            Math.round(MINIMUM_LIST_WIDTH + (width - SIDE_WIDTH) / 2)
         );
         const bodyHeight = Math.max(SIDE_CHART_HEIGHT + FOOT_HEIGHT, listHeight + NOTICE_HEIGHT);
         return {
@@ -217,14 +210,14 @@ function resolvePriceLayout(
             listWidth
         };
     }
-    const besidesChart = listHeight + NOTICE_HEIGHT * (isNarrow ? 2 : 1) + TITLE_HEIGHT + FOOT_HEIGHT;
-    const chartHeight = minimumHeight === null
-        ? STACKED_CHART_HEIGHT
-        : Math.min(CHART_HEIGHT_LIMITS.maximum, Math.max(
-            CHART_HEIGHT_LIMITS.minimum,
-            Math.floor(minimumHeight - HEAD_HEIGHT - SUBHEAD_HEIGHT - besidesChart)
-        ));
-    return { bodyHeight: besidesChart + chartHeight, chartHeight, chartWidth: width, isNarrow, isSide, listWidth: width };
+    return {
+        bodyHeight: listHeight + NOTICE_HEIGHT * (isNarrow ? 2 : 1) + TITLE_HEIGHT + STACKED_CHART_HEIGHT + FOOT_HEIGHT,
+        chartHeight: STACKED_CHART_HEIGHT,
+        chartWidth: width,
+        isNarrow,
+        isSide,
+        listWidth: width
+    };
 }
 
 function createFrame(root: HTMLElement): Frame {
