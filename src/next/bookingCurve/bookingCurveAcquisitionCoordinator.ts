@@ -1,3 +1,4 @@
+import type { BookingCurveApiResponse } from "../../curveCore";
 import {
     NextReadHttpError,
     createBrowserNextReadTransport,
@@ -22,6 +23,7 @@ import {
     type NextBookingCurveAcquisitionTask
 } from "./bookingCurveAcquisitionModel";
 import {
+    NEXT_BOOKING_CURVE_SOURCE_BATCH_LIMIT,
     createBrowserNextBookingCurveSourceStore,
     isNextBookingCurveSourceRecord,
     toNextBookingCurveSourceHeader,
@@ -146,6 +148,8 @@ export interface NextBookingCurveStoredSourceEvent {
 
 export interface NextBookingCurveAcquisitionDiagnostics {
     candidateTaskCount: number;
+    /** Settles after every due source was stored, failed or aborted. */
+    completion?: Promise<void>;
     dueTaskCount: number;
     outcome: "aborted" | "ready";
 }
@@ -163,6 +167,21 @@ interface QueuedTask {
     task: NextBookingCurveAcquisitionTask;
     taskKey: string;
 }
+
+/** A response that waits to be stored. */
+interface WaitingWrite {
+    asOfDate: string;
+    facilityId: string;
+    performanceGeneration: number | null;
+    queued: QueuedTask;
+    reject: (reason: unknown) => void;
+    /** Receives false for a source that was already there, which is not announced. */
+    resolve: (isStored: boolean) => void;
+    response: BookingCurveApiResponse;
+    signal: AbortSignal;
+}
+
+type WritesOfOneTransaction = readonly [WaitingWrite, ...WaitingWrite[]];
 
 export interface CreateNextBookingCurveAcquisitionCoordinatorOptions {
     backgroundRequestLimits?: Partial<Record<NextBookingCurveAcquisitionMode, number>>;
@@ -191,6 +210,8 @@ export function createNextBookingCurveAcquisitionCoordinator(
     const pendingBackgroundCountByPerformanceGeneration = new Map<number, number>();
     const invalidBackgroundSettlementGenerations = new Set<number>();
     const queue: QueuedTask[] = [];
+    const waitingWrites: WaitingWrite[] = [];
+    let isWriting = false;
     let state: NextBookingCurveAcquisitionState = createInitialState();
     let activeController = new AbortController();
     let activeRequestCount = 0;
@@ -420,20 +441,24 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 limit: tasks.length,
                 tasks
             });
-            for (const task of dueTasks) {
-                void enqueueTask(task, priority, "interactive").catch(() => undefined);
+            if (dueTasks.length === 0) {
+                return createAcquisitionDiagnostics(tasks.length, 0, "ready");
             }
-            if (dueTasks.length > 0) {
-                state = {
-                    ...state,
-                    status: "running",
-                    stopReason: null,
-                    totalCount: state.processedCount + queue.length + activeRequestCount
-                };
-                emit();
-                drain();
-            }
-            return createAcquisitionDiagnostics(tasks.length, dueTasks.length, "ready");
+            const completion = Promise.allSettled(
+                dueTasks.map((task) => enqueueTask(task, priority, "interactive"))
+            ).then(() => undefined);
+            state = {
+                ...state,
+                status: "running",
+                stopReason: null,
+                totalCount: state.processedCount + queue.length + activeRequestCount
+            };
+            emit();
+            drain();
+            return {
+                ...createAcquisitionDiagnostics(tasks.length, dueTasks.length, "ready"),
+                completion
+            };
         },
         subscribe(listener) {
             listeners.add(listener);
@@ -515,17 +540,18 @@ export function createNextBookingCurveAcquisitionCoordinator(
         ];
         const completion = Promise.all(pending.map((promise) => (
             raceWithAbort(promise, options.signal).catch(() => undefined)
-        )));
+        ))).then(() => undefined);
         if (options.waitForCompletion) {
             await completion;
-        } else {
-            void completion;
         }
-        return createAcquisitionDiagnostics(
-            options.tasks.length,
-            dueTasks.length + repairTasks.length,
-            options.signal.aborted ? "aborted" : "ready"
-        );
+        return {
+            ...createAcquisitionDiagnostics(
+                options.tasks.length,
+                pending.length,
+                options.signal.aborted ? "aborted" : "ready"
+            ),
+            ...(pending.length === 0 || options.waitForCompletion ? {} : { completion })
+        };
     }
 
     /**
@@ -800,47 +826,22 @@ export function createNextBookingCurveAcquisitionCoordinator(
             if (asOfDate === "" || facilityId === "" || signal.aborted) {
                 throw new DOMException("aborted", "AbortError");
             }
-            const result = await withFacilityLock(facilityId, signal, async () => {
-                const previousRecord = (await measureAsyncPhaseForGeneration(
-                    performanceGeneration,
-                    "sourceRead",
-                    () => readNextOrCachedLegacySeed(queued.task.sourceKey)
-                ))[0];
-                const record = measurePhaseForGeneration(
-                    performanceGeneration,
-                    "sourceBuild",
-                    () => createNextBookingCurveSourceRecord({
-                        asOfDate,
-                        facilityId,
-                        fetchedAt: now().toISOString(),
-                        mergeMode: queued.repairInternalGaps
-                            ? "repair-internal-gaps"
-                            : "append",
-                        ...(previousRecord === undefined ? {} : { previousRecord }),
-                        response,
-                        task: queued.task
-                    })
-                );
-                return measureAsyncPhaseForGeneration(
-                    performanceGeneration,
-                    "sourceWrite",
-                    () => store.addAndPrune(
-                        [record],
-                        queued.repairInternalGaps
-                            ? { mode: "repair-internal-gaps" }
-                            : undefined
-                    )
-                );
+            const isStored = await storeResponse({
+                asOfDate,
+                facilityId,
+                performanceGeneration,
+                queued,
+                response,
+                signal
             });
-            const storedWriteCount = result.addedCount + (result.updatedCount ?? 0);
             state = {
                 ...state,
                 errorCount: state.errorCount,
                 processedCount: state.processedCount + 1,
-                skippedCount: state.skippedCount + (storedWriteCount === 0 ? 1 : 0),
-                storedCount: state.storedCount + storedWriteCount
+                skippedCount: state.skippedCount + (isStored ? 0 : 1),
+                storedCount: state.storedCount + (isStored ? 1 : 0)
             };
-            if (storedWriteCount > 0) {
+            if (isStored) {
                 measurePhaseForGeneration(
                     performanceGeneration,
                     "storedNotify",
@@ -885,6 +886,104 @@ export function createNextBookingCurveAcquisitionCoordinator(
                 suspendRun("consecutive-errors", getTaskActivityPerformanceGeneration(queued));
             }
         }
+    }
+
+    function storeResponse(write: Omit<WaitingWrite, "reject" | "resolve">): Promise<boolean> {
+        return new Promise((resolve, reject) => {
+            waitingWrites.push({ ...write, reject, resolve });
+            if (!isWriting) {
+                void writeWaiting();
+            }
+        });
+    }
+
+    /**
+     * Responses that arrive during a write are stored together by the next one, because every
+     * write counts all stored sources of the facility, however few it adds.
+     */
+    async function writeWaiting(): Promise<void> {
+        isWriting = true;
+        try {
+            for (let writes = takeNextWrites(); writes !== null; writes = takeNextWrites()) {
+                await writeTogether(writes);
+            }
+        } finally {
+            isWriting = false;
+        }
+    }
+
+    function takeNextWrites(): WritesOfOneTransaction | null {
+        const first = waitingWrites.shift();
+        if (first === undefined) {
+            return null;
+        }
+        // A gap repair replaces a stored source under its own conditions, so it is written alone.
+        const others = first.queued.repairInternalGaps ? [] : waitingWrites
+            .filter((write) => !write.queued.repairInternalGaps && write.signal === first.signal)
+            .slice(0, NEXT_BOOKING_CURVE_SOURCE_BATCH_LIMIT - 1);
+        for (const write of others) {
+            waitingWrites.splice(waitingWrites.indexOf(write), 1);
+        }
+        return [first, ...others];
+    }
+
+    async function writeTogether(writes: WritesOfOneTransaction): Promise<void> {
+        const [{ facilityId, signal }] = writes;
+        try {
+            const results = await withFacilityLock(facilityId, signal, () => writeRecords(writes));
+            for (const [index, write] of writes.entries()) {
+                write.resolve(results[index] === true);
+            }
+        } catch (error: unknown) {
+            if (writes.length === 1 || signal.aborted || isAbortError(error)) {
+                for (const write of writes) {
+                    write.reject(error);
+                }
+                return;
+            }
+            // One source that cannot be stored must not take the others with it.
+            for (const write of writes) {
+                await writeTogether([write]);
+            }
+        }
+    }
+
+    /** Tells for each write whether the store changed. Runs under the lock of the facility. */
+    async function writeRecords(writes: WritesOfOneTransaction): Promise<boolean[]> {
+        const [{ performanceGeneration, queued: { repairInternalGaps } }] = writes;
+        const previousRecords = await measureAsyncPhaseForGeneration(
+            performanceGeneration,
+            "sourceRead",
+            () => readNextOrCachedLegacySeeds(writes.map((write) => write.queued.task.sourceKey))
+        );
+        const records = writes.map((write) => measurePhaseForGeneration(
+            write.performanceGeneration,
+            "sourceBuild",
+            () => {
+                const previousRecord = previousRecords.get(write.queued.task.sourceKey);
+                return createNextBookingCurveSourceRecord({
+                    asOfDate: write.asOfDate,
+                    facilityId: write.facilityId,
+                    fetchedAt: now().toISOString(),
+                    mergeMode: repairInternalGaps ? "repair-internal-gaps" : "append",
+                    ...(previousRecord === undefined ? {} : { previousRecord }),
+                    response: write.response,
+                    task: write.queued.task
+                });
+            }
+        ));
+        const { addedCount, updatedCount = 0 } = await measureAsyncPhaseForGeneration(
+            performanceGeneration,
+            "sourceWrite",
+            () => store.addAndPrune(
+                records,
+                repairInternalGaps ? { mode: "repair-internal-gaps" } : undefined
+            )
+        );
+        return records.length === 1
+            ? [addedCount + updatedCount > 0]
+            // Another browser tab may have stored the same source of the same day already.
+            : records.map((record) => previousRecords.get(record.sourceKey)?.recordKey !== record.recordKey);
     }
 
     function emitStoredSource(task: NextBookingCurveAcquisitionTask): void {
@@ -1195,17 +1294,20 @@ export function createNextBookingCurveAcquisitionCoordinator(
         }
     }
 
-    async function readNextOrCachedLegacySeed(
-        sourceKey: string
-    ): Promise<NextBookingCurveSourceRecord[]> {
+    async function readNextOrCachedLegacySeeds(
+        sourceKeys: readonly string[]
+    ): Promise<ReadonlyMap<string, NextBookingCurveSourceRecord>> {
         // A failed read must not look like an unsaved source, or the write would drop its history.
-        const nextRecords = (await store.readLatestBySourceKeys([sourceKey]))
+        const nextRecords = (await store.readLatestBySourceKeys(sourceKeys))
             .filter(isNextBookingCurveSourceRecord);
-        if (nextRecords.length > 0) {
-            return nextRecords;
+        const legacySeeds = sourceKeys.flatMap((sourceKey) => legacySeedBySourceKey.get(sourceKey) ?? []);
+        const recordBySourceKey = new Map<string, NextBookingCurveSourceRecord>();
+        for (const record of [...nextRecords, ...legacySeeds]) {
+            if (!recordBySourceKey.has(record.sourceKey)) {
+                recordBySourceKey.set(record.sourceKey, record);
+            }
         }
-        const legacySeed = legacySeedBySourceKey.get(sourceKey);
-        return legacySeed === undefined ? [] : [legacySeed];
+        return recordBySourceKey;
     }
 
     function selectGapRepairTasks(options: {
@@ -1231,7 +1333,7 @@ export function createNextBookingCurveAcquisitionCoordinator(
     ): Promise<T> {
         const locks = windowHost.navigator.locks;
         if (locks === undefined) {
-            return run();
+            return signal.aborted ? Promise.reject(new DOMException("aborted", "AbortError")) : run();
         }
         return locks.request(
             `revenue-assistant-next-booking-curve:${facilityId}`,

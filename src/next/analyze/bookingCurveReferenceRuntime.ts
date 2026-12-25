@@ -8,7 +8,7 @@ import { parseLiveAsOfDate } from "../live/liveTopPageContext";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
 import { detectLegacyClassicRuntime } from "../runtimeLease";
 import { parseSegment } from "../ui/segmentButtons";
-import { createWaitTimer, UNREAD_RANKS_NOTICE, UNREAD_ROOMS_NOTICE } from "../ui/waitTimer";
+import { createWaitTimer, UNREAD_RANKS_NOTICE, UNREAD_ROOMS_NOTICE, type WaitTimer } from "../ui/waitTimer";
 import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveChart";
 import { resolveLeadDays } from "./bookingCurveComparison";
 import {
@@ -53,7 +53,6 @@ const NEXT_BOOKING_CURVE_STATE_ATTRIBUTE = "data-ra-next-booking-curve-state";
 /** Sits between the standard room buttons and the standard charts. */
 const STANDARD_CHART_HEADER_SELECTOR = '[data-testid="booking-curve-main-chart-header"]';
 const HOTEL_SCOPE_KEY = "hotel";
-const REFRESH_DELAY_MS = 250;
 
 type ReadyData = Extract<BookingCurveReferenceDataLoadResult, { status: "ready" }>;
 
@@ -125,6 +124,7 @@ export function startBookingCurveReferenceRuntime(
     let hasStarted = false;
     let isReading = false;
     let hasFailed = false;
+    /** Something for the chosen room was stored after it was last read. */
     let isDirty = false;
     let loadGeneration = 0;
     let rankSnapshot: BookingCurveRankStatusSnapshot | null = null;
@@ -137,9 +137,8 @@ export function startBookingCurveReferenceRuntime(
     let root: HTMLElement | null = null;
     let renderedWidth = 0;
     let reconcileTimer: number | null = null;
-    let refreshTimer: number | null = null;
-    const roomsWait = createWaitTimer(windowHost, render);
-    const referenceWait = createWaitTimer(windowHost, render);
+    const roomsWait = createWaitTimer(windowHost, showWhatArrived);
+    const referenceWait = createWaitTimer(windowHost, showWhatArrived);
     const abortController = new AbortController();
     // The callback only asks for the next frame, because redrawing changes the observed element.
     const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
@@ -258,7 +257,6 @@ export function startBookingCurveReferenceRuntime(
         rankLoadError = null;
         rankLoading = false;
         showsValues = false;
-        clearRefreshTimer();
         removeMountedArtifacts();
         startWaits();
     }
@@ -301,12 +299,11 @@ export function startBookingCurveReferenceRuntime(
         render();
     }
 
-    /** Asks for this room only. Stored sources are shown at once, missing ones follow as they arrive. */
+    /** Asks for this room only. Stored sources are shown at once, missing ones together when the last has arrived. */
     function readSelectedScope(): void {
         const stayDate = activeStayDate;
         const asOfDate = activeAsOfDate;
         const scopeKey = selectedScopeKey;
-        clearRefreshTimer();
         isDirty = false;
         const generation = ++loadGeneration;
         dataSource.cancel();
@@ -335,13 +332,47 @@ export function startBookingCurveReferenceRuntime(
             hasFailed = false;
             scopes = result.scopes;
             dataByScope.set(scopeKey, result);
+            if (!isCurrentUnread(result)) {
+                roomsWait.clear();
+            }
+            if (!isReferenceUnread(result)) {
+                referenceWait.clear();
+            }
             // The names of the rooms may only be known now.
             followStandardRoom();
             startRankLoad(result);
             render();
             setRuntimeMarker("mounted-booking-comparison");
-            scheduleRefresh();
+            const { current, reference } = result.acquisitionDiagnostics ?? {};
+            void current?.completion?.then(() => {
+                handleSettled(generation, roomsWait);
+            });
+            void reference?.completion?.then(() => {
+                handleSettled(generation, referenceWait);
+            });
         });
+    }
+
+    /** Every missing source has arrived or failed. Reading after each of them would slow the others down. */
+    function handleSettled(generation: number, wait: WaitTimer): void {
+        // The page may have moved on, which ends this read.
+        reconcile();
+        if (stopped || generation !== loadGeneration) {
+            return;
+        }
+        if (isDirty) {
+            readSelectedScope();
+        } else {
+            wait.end();
+        }
+    }
+
+    function showWhatArrived(): void {
+        if (isDirty) {
+            readSelectedScope();
+        } else {
+            render();
+        }
     }
 
     function handleLoadError(
@@ -370,30 +401,8 @@ export function startBookingCurveReferenceRuntime(
         // Another room is read again when it is chosen.
         if (scopeKey === undefined || scopeKey === selectedScopeKey) {
             isDirty = true;
-            scheduleRefresh();
+            referenceWait.extend();
         }
-    }
-
-    function scheduleRefresh(): void {
-        if (stopped || readingSuspended || !isDirty || isReading || root === null) {
-            return;
-        }
-        if (refreshTimer !== null) {
-            if (!isWaitingForReferencesOnly()) {
-                return;
-            }
-            // The sources of the usual lines arrive one by one, so they are drawn once after the last one.
-            clearRefreshTimer();
-        }
-        refreshTimer = windowHost.setTimeout(() => {
-            refreshTimer = null;
-            readSelectedScope();
-        }, REFRESH_DELAY_MS);
-    }
-
-    function isWaitingForReferencesOnly(): boolean {
-        const data = readSelectedData();
-        return data !== undefined && !isCurrentUnread(data) && isReferenceUnread(data);
     }
 
     function readSelectedData(): ReadyData | undefined {
@@ -599,7 +608,6 @@ export function startBookingCurveReferenceRuntime(
     /** The block stays when the browser tab is hidden, so the charts are in the same place when it is shown again. */
     function stopReading(): void {
         readingSuspended = true;
-        clearRefreshTimer();
         loadGeneration += 1;
         isReading = false;
         dataSource.cancel();
@@ -629,13 +637,6 @@ export function startBookingCurveReferenceRuntime(
     function startWaits(): void {
         roomsWait.start();
         referenceWait.start();
-    }
-
-    function clearRefreshTimer(): void {
-        if (refreshTimer !== null) {
-            windowHost.clearTimeout(refreshTimer);
-            refreshTimer = null;
-        }
     }
 
     function blockMismatchedContext(): void {

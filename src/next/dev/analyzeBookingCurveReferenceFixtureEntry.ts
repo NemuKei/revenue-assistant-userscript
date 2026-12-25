@@ -45,9 +45,20 @@ const currentShare = Number(params.get("share") ?? "1");
 const counts = new Map<string, number>();
 let isResolved = false;
 let notifyStored: (scopeKey?: string) => void = () => undefined;
+/** The missing sources arrive one by one and are all there with the last one. */
+let settle: () => void = () => undefined;
+const completion = new Promise<void>((resolve) => {
+    settle = resolve;
+});
 document.addEventListener("mock-stored", (event) => {
-    isResolved = true;
     notifyStored(event instanceof CustomEvent ? event.detail as string : undefined);
+});
+document.addEventListener("mock-settled", () => {
+    isResolved = true;
+    settle();
+});
+document.addEventListener("mock-failed", () => {
+    settle();
 });
 
 const dataSource: BookingCurveReferenceDataSource = {
@@ -67,7 +78,7 @@ const dataSource: BookingCurveReferenceDataSource = {
         }
         if (fixtureMode === "loading" && !isResolved) {
             await new Promise((resolve) => {
-                document.addEventListener("mock-stored", resolve, { once: true });
+                document.addEventListener("mock-settled", resolve, { once: true });
             });
         }
         const isCold = fixtureMode === "cold" && !isResolved;
@@ -77,8 +88,18 @@ const dataSource: BookingCurveReferenceDataSource = {
         return {
             status: "ready",
             acquisitionDiagnostics: {
-                current: { candidateTaskCount: 1, dueTaskCount: isCold ? 1 : 0, outcome: "ready" },
-                reference: { candidateTaskCount: 40, dueTaskCount: isCold || isPartial ? 40 : 0, outcome: "ready" },
+                current: {
+                    candidateTaskCount: 1,
+                    dueTaskCount: isCold ? 1 : 0,
+                    outcome: "ready",
+                    ...(isCold ? { completion } : {})
+                },
+                reference: {
+                    candidateTaskCount: 40,
+                    dueTaskCount: isCold || isPartial ? 40 : 0,
+                    outcome: "ready",
+                    ...(isCold || isPartial ? { completion } : {})
+                },
                 referenceDeferred: false
             },
             asOfDate: AS_OF_DATE,

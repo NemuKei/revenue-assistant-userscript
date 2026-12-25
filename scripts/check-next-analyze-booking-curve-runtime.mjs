@@ -57,6 +57,7 @@ try {
         verifyArrivesWithStandardTab(origin),
         verifyHiddenTabKeepsTheBlock(origin),
         verifyInterruptedReadsResume(origin),
+        verifyMissingSourcesAreReadTogether(origin),
         verifyCursor(origin),
         verifyLinesAndTables(origin),
         verifyUnavailableValues(origin),
@@ -148,7 +149,7 @@ async function verifyStandardChartsStayPut(origin) {
         for (const [name, run] of [
             ["a read that takes too long", () => page.clock.fastForward(WAIT_LIMIT_MS)],
             ["the rooms", async () => {
-                await storeSource(page);
+                await announce(page, "settled");
                 await waitForSettledRows(page);
             }],
             ["one room", () => chooseRoom(page, "シングル（mock）")],
@@ -253,7 +254,7 @@ async function verifyHiddenTabKeepsTheBlock(origin) {
         const loads = await readCount(page, "load");
         await setVisibility(page, "hidden");
         await waitForState(page, "suspended-hidden");
-        await storeSource(page, "room:single");
+        await announce(page, "stored", "room:single");
         await page.clock.fastForward(60_000);
         assert.equal(await readCount(page, "load"), loads, "nothing may be read while the browser tab is hidden");
         await setVisibility(page, "visible");
@@ -288,11 +289,54 @@ async function verifyInterruptedReadsResume(origin) {
         await waitForCount(page, "load", loads + 1);
         await waitForState(page, "mounted-booking-comparison");
         assert.deepEqual((await readRows(page)).map((row) => row[1]), ["25", PENDING, PENDING]);
-        await storeSource(page, "hotel");
-        await page.clock.runFor(300);
+        await announce(page, "stored", "hotel");
+        await announce(page, "settled");
         await waitForSettledRows(page);
         assert.deepEqual(await readRows(page), HOTEL);
     })));
+}
+
+/** Half of the past days would give a different average, so a gap waits for the last of them. */
+async function verifyMissingSourcesAreReadTogether(origin) {
+    const partial = "?state=partial";
+    const readFirstColumn = async (page) => (await readRows(page)).map((row) => row[1]);
+    await Promise.all([
+        withFixturePage(origin, partial, async (page) => {
+            await waitForState(page, "mounted-booking-comparison");
+            const loads = await readCount(page, "load");
+            for (let count = 0; count < 3; count += 1) {
+                await page.clock.fastForward(WAIT_LIMIT_MS - 5_000);
+                assert.deepEqual(await readFirstColumn(page), ["25", PENDING, PENDING], "sources that keep arriving must not be shown half read");
+                await announce(page, "stored", "hotel");
+            }
+            assert.equal(await readCount(page, "load"), loads, "a source that arrives before the last one must not cause a reading");
+            await announce(page, "settled");
+            await waitForSettledRows(page);
+            assert.deepEqual(await readRows(page), HOTEL);
+            assert.equal(await readCount(page, "load"), loads + 1, "all sources together must cause one reading");
+        }),
+        withFixturePage(origin, partial, async (page) => {
+            await waitForState(page, "mounted-booking-comparison");
+            const loads = await readCount(page, "load");
+            await announce(page, "failed");
+            await waitForSettledRows(page);
+            assert.deepEqual(await readFirstColumn(page), ["25", MISSING, MISSING], "nothing more will come, so the wait must end");
+            assert.equal(await readCount(page, "load"), loads, "sources that failed must not be asked for again");
+        }),
+        withFixturePage(origin, partial, async (page) => {
+            await waitForState(page, "mounted-booking-comparison");
+            const loads = await readCount(page, "load");
+            await announce(page, "stored", "hotel");
+            // A hidden browser tab ends the reading, which settles every source that was still on its way.
+            await page.evaluate(() => {
+                const { document } = globalThis;
+                Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+                document.dispatchEvent(new CustomEvent("mock-failed"));
+            });
+            await waitForState(page, "suspended-hidden");
+            assert.equal(await readCount(page, "load"), loads, "nothing may be read while the browser tab is hidden");
+        })
+    ]);
 }
 
 async function verifyCursor(origin) {
@@ -372,10 +416,13 @@ async function verifyLinesAndTables(origin) {
         assert.deepEqual(rooms.at(-1).slice(0, 2), ["着地", MISSING]);
         const scroller = page.locator(`${block} [data-part="tables"]`);
         await scroller.evaluate((element) => { element.scrollTop = 300; });
-        await storeSource(page, "room:single");
         const loads = await readCount(page, "load");
-        await page.clock.runFor(300);
+        await setVisibility(page, "hidden");
+        await waitForState(page, "suspended-hidden");
+        await announce(page, "stored", "room:single");
+        await setVisibility(page, "visible");
         await waitForCount(page, "load", loads + 1);
+        await waitForState(page, "mounted-booking-comparison");
         assert.equal(await scroller.evaluate((element) => element.scrollTop), 300, "new numbers must not scroll the table");
         await page.locator(valuesButton).click();
         assert.equal(await page.locator(slider).count(), 1);
@@ -393,10 +440,16 @@ async function verifyUnavailableValues(origin) {
             await page.clock.fastForward(WAIT_LIMIT_MS);
             assert.equal(await page.locator(empty).innerText(), UNREAD_ROOMS);
             assert.equal(await page.locator(notice).innerText(), "", "the sentence must stand on the page once");
-            await storeSource(page, "hotel");
-            await page.clock.runFor(300);
+            await announce(page, "stored", "hotel");
+            await announce(page, "settled");
             await waitForSettledRows(page);
             assert.deepEqual(await readRows(page), HOTEL, "values that arrive late must still be shown");
+        }),
+        withFixturePage(origin, "?state=cold", async (page) => {
+            await waitForState(page, "mounted-booking-comparison");
+            await announce(page, "failed");
+            await page.locator(empty).waitFor();
+            assert.equal(await page.locator(empty).innerText(), UNREAD_ROOMS, "rooms that cannot be read must be reported at once");
         }),
         withFixturePage(origin, "?state=error", async (page) => {
             await page.locator(empty).waitFor();
@@ -436,10 +489,11 @@ async function verifyRouteAndDateChanges(origin) {
     });
 }
 
-async function storeSource(page, scopeKey) {
-    await page.evaluate((detail) => {
-        globalThis.document.dispatchEvent(new CustomEvent("mock-stored", { detail }));
-    }, scopeKey);
+/** "stored" is one missing source, "settled" the end of all of them, "failed" their end without any news. */
+async function announce(page, name, scopeKey) {
+    await page.evaluate(({ detail, type }) => {
+        globalThis.document.dispatchEvent(new CustomEvent(type, { detail }));
+    }, { detail: scopeKey, type: `mock-${name}` });
 }
 
 async function setVisibility(page, value) {
@@ -502,7 +556,8 @@ async function runFixturePage(origin, query, run, viewport) {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     try {
         await page.clock.install({ time: FIXED_NOW });
-        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { waitUntil: "load" });
+        // The development server compiles the sources for the first page, which takes long on a busy machine.
+        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { timeout: 30_000, waitUntil: "load" });
         await run(page);
         assert.deepEqual(pageErrors, [], "fixture page must not emit runtime errors");
     } finally {

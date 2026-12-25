@@ -3,7 +3,11 @@ export const WAIT_LIMIT_MS = 15_000;
 
 export interface WaitTimer {
     clear(): void;
+    /** Nothing more will come, so the wait is over. */
+    end(): void;
     readonly expired: boolean;
+    /** Something arrived, so a wait that is still running starts again. */
+    extend(): void;
     start(): void;
 }
 
@@ -17,20 +21,28 @@ export function createWaitTimer(windowHost: Window, onExpire: () => void): WaitT
             timer = null;
         }
     };
+    const end = (): void => {
+        clear();
+        expired = true;
+        onExpire();
+    };
+    const start = (): void => {
+        clear();
+        expired = false;
+        timer = windowHost.setTimeout(end, WAIT_LIMIT_MS);
+    };
     return {
         clear,
+        end,
         get expired() {
             return expired;
         },
-        start() {
-            clear();
-            expired = false;
-            timer = windowHost.setTimeout(() => {
-                timer = null;
-                expired = true;
-                onExpire();
-            }, WAIT_LIMIT_MS);
-        }
+        extend() {
+            if (timer !== null) {
+                start();
+            }
+        },
+        start
     };
 }
 

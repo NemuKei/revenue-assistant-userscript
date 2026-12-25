@@ -57,7 +57,7 @@ try {
         verifyHiddenAndRouteTransitions(origin),
         verifyAbsentSurfaceStayDateReset(origin),
         verifyDeferredReferenceDoesNotPrematurelySettle(origin),
-        verifyDeferredReferenceRefreshUsesTrailingDebounce(origin)
+        verifyMissingReferencesAreReadTogether(origin)
     ]);
     console.log("Next Analyze SalesSetting runtime remount checks passed");
 } finally {
@@ -430,7 +430,7 @@ async function verifyDeferredReferenceDoesNotPrematurelySettle(origin) {
     });
 }
 
-async function verifyDeferredReferenceRefreshUsesTrailingDebounce(origin) {
+async function verifyMissingReferencesAreReadTogether(origin) {
     await withFixturePage(origin, "?rank=empty&reference=deferred", async (page) => {
         await waitForRoot(page, "ready");
         await selectRoom(page, "room:single");
@@ -440,26 +440,31 @@ async function verifyDeferredReferenceRefreshUsesTrailingDebounce(origin) {
             ) === "full"
         ));
         await drainFixtureTasks(page);
-        const before = await readScopeLoadCounts(page);
+        const recent = page.locator('[data-ra-next-booking-curve-reference-visibility="recent"]');
+        const first = await readScopeLoadCounts(page);
         await page.clock.pauseAt(new Date(FIXED_NOW.getTime() + 60_000));
-        for (const elapsedMs of [150, 150, 0]) {
+        await selectRoom(page, "hotel");
+        await selectRoom(page, "room:single");
+        await waitForScopeLoads(page, "single", first.single + 1);
+        const before = await readScopeLoadCounts(page);
+        for (let count = 0; count < 3; count += 1) {
+            await page.clock.runFor(WAIT_LIMIT_MS - 1_000);
+            assert.equal(await recent.innerText(), "直近型", "references that keep arriving must not be shown half read");
             await page.evaluate(() => {
                 globalThis.document.dispatchEvent(new Event("mock-refresh-room-single"));
             });
-            await page.clock.runFor(elapsedMs);
         }
         assert.equal(
             (await readScopeLoadCounts(page)).single,
             before.single,
-            "a continuous full-reference batch must not refresh on the first 250ms leading edge"
+            "a source that arrives before the last one must not cause a reading"
         );
-        await page.clock.runFor(250);
-        await waitForScopeLoads(page, "single", before.single + 1);
-        await page.clock.runFor(350);
+        await resolveFixtureRead(page, "references");
+        await page.clock.runFor(600);
         assert.equal(
             (await readScopeLoadCounts(page)).single,
             before.single + 1,
-            "a quiet full-reference batch must settle with one final scoped refresh"
+            "all sources together must cause one reading"
         );
     });
 }
@@ -845,7 +850,8 @@ async function runFixturePage(origin, query, run, viewport) {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     try {
         await page.clock.install({ time: FIXED_NOW });
-        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { waitUntil: "load" });
+        // The development server compiles the sources for the first page, which takes long on a busy machine.
+        await page.goto(new URL(`${fixturePath}${query}`, origin).href, { timeout: 30_000, waitUntil: "load" });
         await run(page);
         assert.deepEqual(pageErrors, [], "fixture page must not emit runtime errors");
     } finally {

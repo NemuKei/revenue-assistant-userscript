@@ -1060,6 +1060,78 @@ try {
         [["20260720", true], ["20260722", false]],
         "the oldest source as-of must be pruned and missing sources must stay absent"
     );
+    const [oneByOne, together] = await page.evaluate(async ({ limit, template }) => {
+        const store = globalThis.__createBookingCurveStore();
+        const dayAfter = (from, days) => (
+            new Date(Date.UTC(from, 0, 1 + days)).toISOString().slice(0, 10).replaceAll("-", "")
+        );
+        const buildRecord = (facilityId, stayDate, asOfDate) => {
+            const sourceKey = template.sourceKey
+                .replace(/stayDate:\d{8}/u, `stayDate:${stayDate}`)
+                .replace(template.facilityId, facilityId);
+            return {
+                ...template,
+                asOfDate,
+                facilityId,
+                recordKey: `${sourceKey}|asOf:${asOfDate}|schema:${template.schemaVersion}`,
+                sourceKey,
+                stayDate
+            };
+        };
+        const open = () => new Promise((resolve, reject) => {
+            const request = globalThis.indexedDB.open("revenue-assistant-next-booking-curve-sources");
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        const run = async (facilityId, write) => {
+            const database = await open();
+            await new Promise((resolve, reject) => {
+                const transaction = database.transaction("booking-curve-sources", "readwrite");
+                const objectStore = transaction.objectStore("booking-curve-sources");
+                for (let index = 0; index < limit; index += 1) {
+                    objectStore.put(buildRecord(facilityId, dayAfter(2020, index), `202607${10 + (index % 11)}`));
+                }
+                transaction.oncomplete = resolve;
+                transaction.onerror = () => reject(transaction.error);
+            });
+            // Ten new days, five known days with a newer as-of and one that is stored already.
+            const added = [
+                ...Array.from({ length: 10 }, (_, index) => buildRecord(facilityId, dayAfter(2040, index), "20260722")),
+                ...Array.from({ length: 5 }, (_, index) => buildRecord(facilityId, dayAfter(2020, index * 7), "20260722")),
+                buildRecord(facilityId, dayAfter(2020, 10), "20260720")
+            ];
+            const results = await write(added);
+            const keys = await new Promise((resolve, reject) => {
+                const request = database.transaction("booking-curve-sources", "readonly")
+                    .objectStore("booking-curve-sources").index("facility").getAllKeys(facilityId);
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            database.close();
+            const sum = (name) => results.reduce((total, result) => total + result[name], 0);
+            return {
+                addedCount: sum("addedCount"),
+                deletedCount: sum("deletedCount"),
+                keys: keys.map((key) => key.replace(facilityId, "facility"))
+            };
+        };
+        return [
+            await run("yad:one-by-one", async (records) => {
+                const results = [];
+                for (const record of records) {
+                    results.push(await store.addAndPrune([record]));
+                }
+                return results;
+            }),
+            await run("yad:together", async (records) => [await store.addAndPrune(records)])
+        ];
+    }, {
+        limit: storeModule.NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT,
+        template: explicitNullGapRecord
+    });
+    assert.equal(oneByOne.keys.length, storeModule.NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT);
+    assert.equal(oneByOne.addedCount, 15);
+    assert.deepEqual(together, oneByOne, "writing sources together must leave the same store as writing them one by one");
 } finally {
     await storeBrowser.close();
 }
@@ -1649,7 +1721,7 @@ const deferredCurrentCoordinator = createCoordinator({
     },
     windowHost: fakeWindow
 });
-const deferredCurrentDiagnostics = await Promise.race([
+const { completion: deferredCurrentCompletion, ...deferredCurrentDiagnostics } = await Promise.race([
     deferredCurrentCoordinator.ensureCurrent({
         context: oneScopeContext,
         signal,
@@ -1672,7 +1744,7 @@ assert.deepEqual(deferredCurrentRequests, [{
     stayDate: "20260723"
 }], "deferred current must enqueue the same finite due request before returning");
 releaseDeferredCurrent();
-await new Promise((resolve) => setTimeout(resolve, 20));
+await deferredCurrentCompletion;
 deferredCurrentCoordinator.stop();
 
 const performanceEvents = [];
@@ -1844,7 +1916,10 @@ const navigatedVisibleContext = {
     ...oneScopeContext,
     visibleStayDates: ["20260725", "20260726"]
 };
-const navigatedVisibleDiagnostics = await separateBudgetCoordinator.ensureVisibleHotelCurrent({
+const {
+    completion: navigatedVisibleCompletion,
+    ...navigatedVisibleDiagnostics
+} = await separateBudgetCoordinator.ensureVisibleHotelCurrent({
     context: navigatedVisibleContext,
     signal: new AbortController().signal
 });
@@ -1853,7 +1928,7 @@ assert.deepEqual(navigatedVisibleDiagnostics, {
     dueTaskCount: 2,
     outcome: "ready"
 });
-await new Promise((resolve) => setTimeout(resolve, 100));
+await navigatedVisibleCompletion;
 assert.deepEqual(
     separateBudgetRequests.slice(-2).map((request) => request.stayDate),
     ["20260725", "20260726"],
@@ -2450,7 +2525,11 @@ await verifyStickyHttpStop();
 rateLimitedCoordinator.stop();
 await verifyConsecutiveErrorStopIsNotRetriedForSameContext();
 await verifyConsecutiveErrorsAreCountedPerContext();
-await verifyAbortedReferenceCallerDoesNotQueue();
+await Promise.all([
+    verifyAbortedReferenceCallerDoesNotQueue(),
+    verifyReferenceCompletionWaitsForEverySource(),
+    verifyWaitingResponsesAreStoredTogether()
+]);
 
 async function verifyAbortedReferenceCallerDoesNotQueue() {
     const requests = [];
@@ -2504,6 +2583,181 @@ async function verifyAbortedReferenceCallerDoesNotQueue() {
     assert.equal((await during).outcome, "aborted");
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.deepEqual(requests, [], "an aborted reference caller must not queue any request");
+    referenceCoordinator.stop();
+}
+
+/** Every write counts all stored sources, so the answers that arrive during one are stored by the next. */
+async function verifyWaitingResponsesAreStoredTogether() {
+    const stayDate = "20260723";
+    const waitingContext = {
+        ...context,
+        roomScopes: [roomScopes[0], ...["a", "b", "c", "d", "e"].map((roomGroupId) => ({
+            ...roomScopes[1],
+            key: `room:${roomGroupId}`,
+            roomGroupId
+        }))],
+        visibleStayDates: [stayDate]
+    };
+    const tasks = model.buildNextBookingCurveCurrentTasks({ context: waitingContext, stayDate });
+    const [taskOfC] = model.buildNextBookingCurveCurrentTasks({ context: waitingContext, scopeKeys: ["room:c"], stayDate });
+    const allScopes = waitingContext.roomScopes.map((scope) => scope.key).sort();
+    const withoutC = allScopes.filter((scopeKey) => scopeKey !== "room:c");
+    const run = async ({ duringFirstWrite = () => undefined, rejectedSourceKey = null }) => {
+        const announced = [];
+        const calls = [];
+        const records = [];
+        const states = [];
+        let requestCount = 0;
+        let releaseFirstWrite;
+        const firstWrite = new Promise((resolve) => { releaseFirstWrite = resolve; });
+        const coordinator = createCoordinator({
+            legacySeedReader: { async readLatest() { return []; } },
+            now: () => new Date("2026-07-23T01:00:00.000Z"),
+            store: {
+                async addAndPrune(added) {
+                    calls.push(added.length);
+                    if (calls.length === 1) {
+                        await firstWrite;
+                    }
+                    if (added.some((record) => record.sourceKey === rejectedSourceKey)) {
+                        throw new Error("the source cannot be stored");
+                    }
+                    const fresh = added.filter((record) => !records.some((item) => item.recordKey === record.recordKey));
+                    records.push(...fresh);
+                    return { addedCount: fresh.length, deletedCount: 0 };
+                },
+                async readLatestBySourceKeys(sourceKeys) {
+                    return records.filter((record) => sourceKeys.includes(record.sourceKey));
+                }
+            },
+            transport: {
+                async read(request) {
+                    requestCount += 1;
+                    return { booking_curve: [], stay_date: request.stayDate };
+                }
+            },
+            windowHost: fakeWindow
+        });
+        coordinator.subscribe((state) => states.push(state));
+        coordinator.subscribeStored((event) => announced.push(event.scopeKey));
+        const { completion } = await coordinator.ensureCurrent({
+            context: waitingContext,
+            signal: new AbortController().signal,
+            stayDate,
+            waitForCompletion: false
+        });
+        const deadline = Date.now() + 5_000;
+        while (requestCount < tasks.length && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        duringFirstWrite({ coordinator, records });
+        releaseFirstWrite();
+        await completion;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const { errorCount, skippedCount, storedCount } = states.at(-1);
+        coordinator.stop();
+        return {
+            announced: announced.sort(),
+            calls,
+            counts: { errorCount, skippedCount, storedCount },
+            storedSources: new Set(records.map((record) => record.sourceKey)).size
+        };
+    };
+    assert.equal(tasks.length, 6);
+    const [normal, rejected, interrupted, storedElsewhere] = await Promise.all([
+        run({}),
+        run({ rejectedSourceKey: taskOfC.sourceKey }),
+        run({ duringFirstWrite: ({ coordinator }) => coordinator.suspend("document-hidden") }),
+        run({
+            duringFirstWrite: ({ records }) => records.push(model.createNextBookingCurveSourceRecord({
+                asOfDate: context.asOfDate,
+                facilityId: context.facilityId,
+                fetchedAt: "2026-07-23T00:59:00.000Z",
+                response: { booking_curve: [], stay_date: stayDate },
+                task: taskOfC
+            }))
+        })
+    ]);
+    assert.deepEqual(normal, {
+        announced: allScopes,
+        calls: [1, 5],
+        counts: { errorCount: 0, skippedCount: 0, storedCount: 6 },
+        storedSources: 6
+    });
+    assert.deepEqual(rejected, {
+        announced: withoutC,
+        calls: [1, 5, 1, 1, 1, 1, 1],
+        counts: { errorCount: 1, skippedCount: 0, storedCount: 5 },
+        storedSources: 5
+    }, "a source that cannot be stored must not take the others with it");
+    assert.deepEqual(interrupted.calls, [1], "a hidden page must not store what was still waiting");
+    assert.equal(interrupted.storedSources, 1);
+    assert.deepEqual(storedElsewhere, {
+        announced: withoutC,
+        calls: [1, 5],
+        counts: { errorCount: 0, skippedCount: 1, storedCount: 5 },
+        storedSources: 6
+    }, "a source that another browser tab stored meanwhile must not be counted or announced");
+}
+
+/** The usual lines are read once, after the last missing source, so this end must come in every case. */
+async function verifyReferenceCompletionWaitsForEverySource() {
+    const records = [];
+    const gates = [];
+    const hold = () => new Promise((resolve) => { gates.push(resolve); });
+    let requestCount = 0;
+    let holdsEveryRead = false;
+    const referenceCoordinator = createCoordinator({
+        legacySeedReader: { async readLatest() { return []; } },
+        now: () => new Date("2026-07-23T01:00:00.000Z"),
+        store: {
+            async addAndPrune(added) {
+                records.push(...added);
+                return { addedCount: added.length, deletedCount: 0 };
+            },
+            async readLatestBySourceKeys(sourceKeys) {
+                return records.filter((record) => sourceKeys.includes(record.sourceKey));
+            }
+        },
+        transport: {
+            async read(request) {
+                requestCount += 1;
+                if (requestCount === 2) {
+                    throw new Error("network");
+                }
+                if (requestCount === 3 || holdsEveryRead) {
+                    await hold();
+                }
+                return { booking_curve: [], stay_date: request.stayDate };
+            }
+        },
+        windowHost: fakeWindow
+    });
+    const start = () => referenceCoordinator.startReference({
+        context,
+        scopeKey: "hotel",
+        targetStayDate: "20260723"
+    });
+    const first = await start();
+    let isSettled = false;
+    void first.completion.then(() => { isSettled = true; });
+    const deadline = Date.now() + 8_000;
+    while (records.length < first.dueTaskCount - 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(records.length, first.dueTaskCount - 2, "one source failed and one has not answered yet");
+    assert.equal(isSettled, false, "a source without an answer must keep the reading open");
+    gates.shift()();
+    await first.completion;
+    assert.equal(records.length, first.dueTaskCount - 1, "a source that failed must not keep the reading open");
+
+    holdsEveryRead = true;
+    const second = await start();
+    assert.equal(second.dueTaskCount > 0, true);
+    referenceCoordinator.suspend("document-hidden");
+    await second.completion;
+    assert.equal(records.length, first.dueTaskCount - 1, "a hidden page must end the reading without storing more");
     referenceCoordinator.stop();
 }
 

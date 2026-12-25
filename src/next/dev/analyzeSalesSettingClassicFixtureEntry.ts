@@ -223,7 +223,7 @@ function setFixtureCount(name: string, value: number): void {
     document.documentElement.setAttribute(`data-mock-sales-setting-${name}-count`, String(value));
 }
 
-function waitForFixtureSignal(name: "data" | "rank-status" | "rooms"): Promise<void> {
+function waitForFixtureSignal(name: "data" | "rank-status" | "references" | "rooms"): Promise<void> {
     return new Promise((resolve) => {
         document.addEventListener(`mock-resolve-${name}`, () => resolve(), { once: true });
     });
@@ -251,6 +251,7 @@ function buildReadyResult(
                     },
                     reference: {
                         candidateTaskCount: referenceDueTaskCount,
+                        ...(referenceDueTaskCount === 0 ? {} : { completion: waitForFixtureSignal("references") }),
                         dueTaskCount: referenceDueTaskCount,
                         outcome: "ready" as const
                     },

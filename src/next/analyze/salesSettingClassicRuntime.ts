@@ -124,6 +124,8 @@ export function startSalesSettingClassicRuntime(
     let scheduledDataRefreshTimer: number | null = null;
     let dataRefreshPending = false;
     const dirtyScopeKeys = new Set<string>();
+    /** Settles for each scope when its missing references have arrived or failed. */
+    const awaitedReferences = new Map<string, Promise<void>>();
     let selectedScopeKey = HOTEL_SCOPE_KEY;
     let segment: CurveSegment = "transient";
     let visibility: BookingCurveReferenceVisibility = { recent: true, seasonal: true };
@@ -131,7 +133,10 @@ export function startSalesSettingClassicRuntime(
     let renderedLayout: ReturnType<typeof resolveSalesSettingLayout> | null = null;
     const roomsWait = createWaitTimer(windowHost, renderCurrentState);
     const rankWait = createWaitTimer(windowHost, renderCurrentState);
-    const referenceWait = createWaitTimer(windowHost, renderCurrentState);
+    const referenceWait = createWaitTimer(windowHost, () => {
+        schedulePendingDataRefresh();
+        renderCurrentState();
+    });
     let stopped = false;
     let performanceContextSequence = 0;
     let performanceGeneration: number | null = null;
@@ -370,6 +375,20 @@ export function startSalesSettingClassicRuntime(
         if (result.readProfile === "full" || activeData.get(result.scope.key)?.readProfile !== "full") {
             activeData.set(result.scope.key, result);
         }
+        awaitReferences(result.scope.key, result.acquisitionDiagnostics?.reference.completion);
+    }
+
+    function awaitReferences(scopeKey: string, completion: Promise<void> | undefined): void {
+        if (completion === undefined) {
+            return;
+        }
+        awaitedReferences.set(scopeKey, completion);
+        void completion.then(() => {
+            if (awaitedReferences.get(scopeKey) === completion) {
+                awaitedReferences.delete(scopeKey);
+                schedulePendingDataRefresh();
+            }
+        });
     }
 
     function isCurrentLoad(generation: number, stayDate: string, asOfDate: string): boolean {
@@ -1017,26 +1036,18 @@ export function startSalesSettingClassicRuntime(
         } else if (scopeKey !== "") {
             dirtyScopeKeys.add(scopeKey);
         }
-        if (
-            scheduledDataRefreshTimer !== null
-            && shouldTrailPendingReferenceRefresh()
-        ) {
-            windowHost.clearTimeout(scheduledDataRefreshTimer);
-            scheduledDataRefreshTimer = null;
+        referenceWait.extend();
+        if (!isWaitingForReferencesOnly()) {
+            schedulePendingDataRefresh();
         }
-        schedulePendingDataRefresh();
     }
 
-    function shouldTrailPendingReferenceRefresh(): boolean {
-        if (dirtyScopeKeys.size === 0 || dirtyScopeKeys.has("*")) {
-            return false;
-        }
-        return Array.from(dirtyScopeKeys).every((scopeKey) => {
-            const data = activeData.get(scopeKey);
-            return data?.readProfile === "full"
-                && data.acquisitionDiagnostics?.current.dueTaskCount === 0
-                && (data.acquisitionDiagnostics.reference.dueTaskCount ?? 0) > 0;
-        });
+    /** Missing references are read together after the last one, because each reading slows the others down. */
+    function isWaitingForReferencesOnly(): boolean {
+        return dirtyScopeKeys.size > 0 && Array.from(dirtyScopeKeys).every((scopeKey) => (
+            awaitedReferences.has(scopeKey)
+            && activeData.get(scopeKey)?.acquisitionDiagnostics?.current.dueTaskCount === 0
+        ));
     }
 
     function schedulePendingDataRefresh(): void {
