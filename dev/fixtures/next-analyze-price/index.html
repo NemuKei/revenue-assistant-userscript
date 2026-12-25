@@ -26,9 +26,9 @@
         [data-mock-table] > div { border: 1px solid #ccc; }
         [data-mock-conditions] { flex: none; width: 117px; }
         [data-mock-prices] { flex: none; }
-        [data-mock-trend-filters] { display: flex; gap: 24px; height: 88px; padding: 16px; background: #f5f7f9; }
+        [data-mock-trend-filters] { display: flex; gap: 24px; height: 88px; overflow: hidden; padding: 16px; background: #f5f7f9; }
         [data-testid="price-trends-filter-item"] { width: 128px; height: 56px; border: 1px solid #ccc; border-radius: 4px; background: #fff; }
-        [data-testid="price-trends-content"] { margin-top: 8px; }
+        [data-mock-trend] { display: grid; row-gap: 8px; }
         [data-testid="price-trends-chart-header"] { height: 22px; margin-top: 16px; }
         [data-mock-native-chart] { height: 314px; margin-top: 8px; border: 1px solid #e8ebee; }
         [data-testid="price-trends-content-updated-at"] { height: 22px; margin-top: 24px; text-align: right; }
@@ -84,7 +84,7 @@
                     </div>
                 </div>`),
                 none: () => create("<div>別のタブ</div>"),
-                trend: () => create(`<div>
+                trend: () => create(`<div data-mock-trend>
                     <div data-mock-trend-filters>
                         <div data-testid="price-trends-filter-item"></div>
                         <div data-testid="price-trends-filter-item"></div>
@@ -127,11 +127,14 @@
                     part.style.height = `${92 + rows * 54}px`;
                 }
             });
-            // The standard page changes the address first, then drops the content and brings the new one a little later.
+            // The standard page changes the address first. Nothing on the page tells of it until the content goes, and the
+            // new content comes a little later.
             document.querySelector("[data-mock-next-date]").addEventListener("click", () => {
                 history.pushState({}, "", `${home}2026-08-13`);
-                document.querySelector("[data-mock-title]").textContent = "翌日";
-                setTimeout(() => { content.replaceChildren(); }, 170);
+                setTimeout(() => {
+                    document.querySelector("[data-mock-title]").textContent = "翌日";
+                    content.replaceChildren();
+                }, 170);
                 setTimeout(() => { show(tab); }, 700);
             });
             document.querySelector("[data-mock-route-away]").addEventListener("click", () => {

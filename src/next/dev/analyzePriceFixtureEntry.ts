@@ -19,6 +19,8 @@ const params = new URLSearchParams(window.location.search);
 const storedState = params.get("state") ?? "ready";
 /** Without "hold" the prices of today are there at once. With it they wait for the event below. */
 const captureState = params.get("capture") ?? "ready";
+/** The stored prices take a moment, as on the real page. */
+const LOAD_MS = params.has("slow-load") ? 150 : 0;
 /** The source of the trends may end on the day before. */
 const isTrendOfYesterday = params.get("source") === "yesterday";
 /** The hotel got another name since the last record. */
@@ -156,6 +158,11 @@ function count(name: string): void {
 }
 
 async function waitFor(step: "capture" | "load"): Promise<void> {
+    if (step === "load" && LOAD_MS > 0) {
+        await new Promise((resolve) => {
+            window.setTimeout(resolve, LOAD_MS);
+        });
+    }
     if (params.get("hold") !== step || document.documentElement.hasAttribute("data-mock-released")) {
         return;
     }

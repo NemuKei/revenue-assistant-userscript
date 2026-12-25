@@ -304,7 +304,7 @@ async function verifyArrivesWithStandardTab(origin) {
 
 /** The address changes first. The standard page drops its content later and brings the new one later still. */
 async function verifyDateChange(origin) {
-    await Promise.all([COMPETITOR, TREND].map((tab) => withPage(origin, tab, "", async (page) => {
+    await Promise.all([COMPETITOR, TREND].map((tab) => withPage(origin, tab, "slow-load=1", async (page) => {
         await waitForPrices(page, tab);
         const name = tab === COMPETITOR ? "competitor" : "trend";
         const captureName = tab === COMPETITOR ? "capture-competitor" : "capture-trend-every-room";
@@ -662,8 +662,21 @@ async function verifyHiddenTab(origin) {
         await waitForState(page, tab, tab.mounted);
         assert.equal(await isSameBlock(), true, "the same block must be there when the browser tab is shown again");
         assert.deepEqual(await readList(page, tab), SINCE_LAST_WEEK);
-        assert.equal(await readCount(page, tab === COMPETITOR ? "load-competitor" : "load-trend"), 1);
+        const loadName = tab === COMPETITOR ? "load-competitor" : "load-trend";
+        assert.equal(await readCount(page, loadName), 1);
         assert.equal(await readCount(page, tab === COMPETITOR ? "capture-competitor" : "capture-trend-every-room"), 1);
+
+        await setVisibility(page, "hidden");
+        await waitForState(page, tab, "suspended-hidden");
+        await page.evaluate(async () => {
+            const { document, window } = globalThis;
+            document.querySelector("[data-mock-next-date]").click();
+            await new Promise((resolve) => window.setTimeout(resolve, 1_100));
+        });
+        assert.equal(await readCount(page, loadName), 1, "a new stay date must wait while the browser tab is hidden");
+        await setVisibility(page, "visible");
+        await waitForCount(page, loadName, 2);
+        await waitForPrices(page, tab);
     })));
 }
 

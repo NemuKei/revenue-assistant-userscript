@@ -28,7 +28,8 @@ import {
 } from "./priceComparisonView";
 import type { PriceConditionFilters } from "./priceConditionFilter";
 
-const SPACE_GAP = 24;
+/** Between the block and the standard parts around it. */
+const GAP = 24;
 const MINIMUM_FREE_WIDTH = 560;
 /** The standard page keeps the content of the previous stay date for a moment after the address has changed. */
 const PREVIOUS_CONTENT_LIMIT_MS = 400;
@@ -197,8 +198,13 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         const isHidden = documentHost.visibilityState === "hidden";
         if (activeStayDate !== stayDate) {
             const anchor = activeStayDate === null ? null : documentHost.querySelector(tab.anchorSelector);
+            const wasShown = root !== null;
             resetContext(stayDate);
             waitForNewContent(anchor);
+            if (wasShown && !isHidden && isInRange(stayDate)) {
+                // The standard page takes a moment to bring the new content. What is stored is read meanwhile.
+                startLoad();
+            }
         } else if (!isHidden && activeDay !== getToday()) {
             resetContext(stayDate);
         }
@@ -208,10 +214,6 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
         const hasPreviousContent = previousAnchor !== null;
         if (hasPreviousContent) {
             if (documentHost.querySelector(tab.anchorSelector) === previousAnchor) {
-                // Only the reading of what is stored starts, so it can be there together with the new content.
-                if (!isHidden && isInRange(stayDate) && loadStatus === "idle") {
-                    startLoad();
-                }
                 return;
             }
             forgetPreviousContent();
@@ -661,7 +663,7 @@ function getToday(): string {
 function measureFreeSpace(neighbour: HTMLElement): FreeSpace | null {
     const box = neighbour.getBoundingClientRect();
     const end = Math.max(box.left, ...Array.from(neighbour.children, (child) => child.getBoundingClientRect().right));
-    const left = end - box.left + SPACE_GAP;
+    const left = end - box.left + GAP;
     return box.height > 0 && box.width - left >= MINIMUM_FREE_WIDTH ? { height: box.height, left } : null;
 }
 
@@ -671,7 +673,7 @@ function isSameSpace(left: FreeSpace | null, right: FreeSpace | null): boolean {
         : Math.abs(left.height - right.height) < 0.5 && Math.abs(left.left - right.left) < 0.5;
 }
 
-/** Only the margin of the block brings it beside the standard part, which itself is left alone. */
+/** Only the margins of the block place it. The standard parts themselves are left alone. */
 function placeRoot(
     root: HTMLElement,
     space: FreeSpace | null,
@@ -680,15 +682,23 @@ function placeRoot(
 ): void {
     root.setAttribute("data-place", space === null ? place : "beside");
     root.style.minHeight = space === null ? "" : `${space.height}px`;
-    root.style.margin = space === null ? "" : `${-space.height}px 0 0 ${space.left}px`;
     if (space === null || neighbour === null) {
+        const gap = GAP - readRowGap(root.parentElement);
+        root.style.margin = place === "above" ? `0 0 ${gap}px` : `${gap}px 0 0`;
         return;
     }
+    root.style.margin = `${-space.height}px 0 0 ${space.left}px`;
     // A margin of the standard part itself would leave the two out of line.
     const offset = root.getBoundingClientRect().top - neighbour.getBoundingClientRect().top;
     if (Math.abs(offset) >= 0.5) {
         root.style.marginTop = `${-space.height - offset}px`;
     }
+}
+
+/** A standard grid already keeps its parts apart. */
+function readRowGap(parent: HTMLElement | null): number {
+    const style = parent?.ownerDocument.defaultView?.getComputedStyle(parent);
+    return style !== undefined && /flex|grid/u.test(style.display) ? Number.parseFloat(style.rowGap) || 0 : 0;
 }
 
 /** Keeps the list as it is when nothing in it is new. */

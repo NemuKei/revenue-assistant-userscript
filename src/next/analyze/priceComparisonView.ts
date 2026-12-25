@@ -694,10 +694,10 @@ function getPriceComparisonStyles(root: string): string {
     const part = (name: string): string => `${root} [data-part="${name}"]`;
     return `
 ${root}, ${root} * { box-sizing: border-box; }
+/* In a standard grid a wide table would otherwise widen the whole block. */
 ${root} {
-    display: block; margin: 0 0 24px; padding: 0; color: ${NEXT_UI.ink}; font-family: inherit; font-size: 14px; line-height: 20px;
+    display: block; min-width: 0; max-width: 100%; margin: 0; padding: 0; color: ${NEXT_UI.ink}; font-family: inherit; font-size: 14px; line-height: 20px;
 }
-${root}[data-place="below"] { margin: 24px 0 0; }
 ${root} [hidden] { display: none !important; }
 ${root} :is(h3, p, strong) { margin: 0; font: inherit; }
 ${root} button {
