@@ -539,6 +539,8 @@ async function verifyHighlight(origin) {
         await page.mouse.move(2, 2);
         assert.deepEqual(await measure(), before, "a choice must not change sizes, places or the weight of the text");
         const tip = page.locator(`${tab.block} [data-ra-next-text-tooltip]`);
+        // Whether a name is cut depends on the fonts of the machine, so this makes sure that it is.
+        await page.addStyleTag({ content: '[data-part="name-text"] { max-width: 40px; }' });
         await row("d").locator("button").hover();
         assert.equal(await tip.isVisible(), false, "passing over the names must not cover them");
         await tip.waitFor();
