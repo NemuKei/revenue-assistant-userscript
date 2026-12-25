@@ -3,43 +3,98 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:,">
     <title>RAU Next monthly progress fixture</title>
     <style>
-        :root { font-family: "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif; color: #25384b; background: #f2f5f8; }
+        /* Sizes measured on the standard page (2026-12-25). */
         * { box-sizing: border-box; }
-        body { margin: 0; }
-        header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: #fff; border-bottom: 1px solid #dbe3ea; }
-        header button { min-height: 40px; border: 1px solid #cbd7e3; border-radius: 8px; background: #fff; }
-        main { width: min(1180px, calc(100vw - 32px)); margin: 20px auto; }
-        [data-fixture-actions] { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-        [data-fixture-actions] button { min-height: 40px; padding: 6px 10px; }
-        [data-transformed-host] { transform: translateZ(0); }
-        [data-native-chart-group] { padding: 14px; border-radius: 12px; background: #fff; box-shadow: 0 4px 18px rgba(58,76,95,.08); }
-        [data-native-chart-host] { padding: 12px; border: 1px solid #d9e1e8; border-radius: 10px; }
-        [data-testid="chart-content-numberOfRoomsSold-dateOfReservationBasis"] { height: 220px; border-radius: 8px; background: linear-gradient(#f7fafc 1px, transparent 1px), linear-gradient(90deg, #f7fafc 1px, transparent 1px); background-size: 32px 32px; position: relative; }
-        [data-testid="chart-content-numberOfRoomsSold-dateOfReservationBasis"]::after { content: "Revenue Assistant 標準chart（fixture）"; position: absolute; inset: 50% auto auto 50%; transform: translate(-50%,-50%); color: #718297; }
-        @media (max-width: 680px) { main { width: calc(100vw - 16px); margin-top: 10px; } header { padding: 10px; } }
+        body { margin: 0; background: #fff; color: #555; font: 14px/20px "Noto Sans", "Avenir Next", "Noto Sans JP", Meiryo, sans-serif; }
+        header { position: fixed; z-index: 30; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 8px; height: 50px; padding: 8px 18px; background: #2d7dc3; color: #fff; }
+        header strong { margin-right: auto; }
+        header button { min-height: 32px; border: 1px solid rgba(255,255,255,.7); border-radius: 4px; background: transparent; color: #fff; font: inherit; }
+        main { margin-top: 50px; }
+        [data-mock-page] { padding: 24px 24px 0; }
+        [data-mock-control] { display: flex; align-items: center; gap: 12px; height: 40px; }
+        [data-mock-control] button { width: 40px; height: 40px; border: 1px solid #ccc; border-radius: 4px; background: #fff; font: inherit; }
+        [data-mock-cards] { display: grid; height: 438px; margin: 24px 0; place-items: center; border-radius: 4px; box-shadow: 0 0 10px rgba(0,0,0,.1); }
+        [data-mock-charts] { padding-bottom: 32px; }
+        [data-testid="chart-tabs"] { display: flex; gap: 4px; height: 34px; padding: 0 8px; border-bottom: 2px solid #2d7dc3; }
+        [data-testid="chart-tabs"] button { width: 120px; border: 1px solid #ccc; border-radius: 4px 4px 0 0; background: #fff; color: inherit; font: inherit; }
+        [data-mock-chart] { display: grid; height: 340px; margin-top: 24px; place-items: center; background: #f5f7f9; }
+        [data-mock-table] { height: 600px; background: #f5f7f9; }
     </style>
 </head>
 <body>
     <header>
-        <strong>月次実績</strong>
-        <button type="button"><span>施設A（mock）</span></button>
+        <strong>Revenue Assistant monthly mock</strong>
+        <button type="button" data-mock-facility>施設A（mock）</button>
+        <button type="button" data-mock-route-away>別画面へ</button>
+        <button type="button" data-mock-route-back>月次実績へ戻る</button>
     </header>
-    <main data-transformed-host>
-        <div data-fixture-actions>
-            <button type="button" data-mock-rerender-native>標準chartを再描画</button>
-            <button type="button" data-mock-route-away>route away</button>
-            <button type="button" data-mock-route-back>route back</button>
-        </div>
-        <p>最終データ更新: 2026年8月10日</p>
-        <section data-native-chart-group>
-            <div data-testid="chart-tabs">販売客室数 / 売上</div>
-            <div data-native-chart-host>
-                <div data-testid="chart-content-numberOfRoomsSold-dateOfReservationBasis"></div>
+    <main>
+        <div data-mock-page>
+            <div data-mock-control>
+                <button type="button" data-testid="monthlyProgressMonthControllerBeforeAMonth">&lt;</button>
+                <span data-mock-month></span>
+                <button type="button" data-testid="monthlyProgressMonthControllerAfterAMonth">&gt;</button>
             </div>
-        </section>
+            <div data-mock-content></div>
+        </div>
     </main>
+    <script>
+        (() => {
+            const home = "/dev/fixtures/next-monthly-progress/";
+            const content = document.querySelector("[data-mock-content]");
+            const readMonth = () => /(\d{4})-(\d{2})$/.exec(location.pathname)?.slice(1).map(Number) ?? [2026, 8];
+            const create = (markup) => {
+                const holder = document.createElement("template");
+                holder.innerHTML = markup.trim();
+                return holder.content;
+            };
+            const show = () => {
+                const [year, month] = readMonth();
+                document.querySelector("[data-mock-month]").textContent = `${year}年${month}月`;
+                content.replaceChildren(create(`<div data-mock-cards>標準の実績（${month}月）</div>
+                    <div data-mock-charts>
+                        <div data-testid="chart-tabs"><button type="button" data-mock-tab>宿泊日基準</button><button type="button" data-mock-tab>予約日基準</button></div>
+                        <div data-mock-chart>標準のグラフ</div>
+                    </div>
+                    <div data-mock-table>標準の日別の表</div>`));
+            };
+            // The standard page changes its address first and its content a moment later.
+            const move = (step) => {
+                const [year, month] = readMonth();
+                const next = new Date(Date.UTC(year, month - 1 + step, 1)).toISOString().slice(0, 7);
+                history.pushState({}, "", `${home}${next}`);
+                setTimeout(() => { document.querySelector("[data-mock-cards]").textContent = "読み込み中"; }, 20);
+                setTimeout(show, 300);
+            };
+            if (new URLSearchParams(location.search).has("late")) {
+                window.addEventListener("load", () => { setTimeout(show, 200); });
+            } else {
+                show();
+            }
+            document.querySelector('[data-testid="monthlyProgressMonthControllerBeforeAMonth"]').addEventListener("click", () => { move(-1); });
+            document.querySelector('[data-testid="monthlyProgressMonthControllerAfterAMonth"]').addEventListener("click", () => { move(1); });
+            content.addEventListener("click", (event) => {
+                if (event.target.closest("[data-mock-tab]") !== null) {
+                    document.querySelector("[data-mock-chart]").textContent = event.target.textContent;
+                }
+            });
+            document.querySelector("[data-mock-facility]").addEventListener("click", (event) => {
+                event.currentTarget.textContent = event.currentTarget.textContent.includes("A") ? "施設B（mock）" : "施設A（mock）";
+                show();
+            });
+            document.querySelector("[data-mock-route-away]").addEventListener("click", () => {
+                history.pushState({}, "", "/dev/fixtures/monthly-away/");
+                content.replaceChildren();
+            });
+            document.querySelector("[data-mock-route-back]").addEventListener("click", () => {
+                history.pushState({}, "", home);
+                show();
+            });
+        })();
+    </script>
     <script type="module" src="/src/next/dev/monthlyProgressFixtureEntry.ts"></script>
 </body>
 </html>

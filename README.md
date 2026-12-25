@@ -242,13 +242,13 @@ version の扱いは `--version-policy warn | fail` で指定します。既定�
 
 ### 月次実績画面
 
-ClassicとNextは別runtimeとして月次実績拡張を持ちます。NextはClassicの見出し、panel順、月別色、現年実線 / 比較年破線、比較切替、metric切替、Tooltip、日次差分という表示・操作契約だけを引き継ぎ、Classicの`src/main.ts`、DOM root、通信、保存処理はimportしません。公開版の現在地は[現行仕様/課題](https://github.com/NemuKei/revenue-assistant-userscript/issues/29)を正とします。
+ClassicとNextは別runtimeとして月次実績拡張を持ちます。Nextの画面はClassicの配置を引き継がず、`docs/spec_001_analyze_expansion.md`の`Monthly Progress Screen`を正とします。Classicの`src/main.ts`、DOM root、通信、保存処理はimportしません。公開版の現在地は[現行仕様/課題](https://github.com/NemuKei/revenue-assistant-userscript/issues/29)を正とします。
 
-Nextは`/monthly-progress/YYYY-MM`だけで起動し、既存top / analyzeの同期系とは分離します。標準の予約日基準chartを残し、その直下にNextの独立sectionを1件だけ追加します。可視な施設名がfacility responseと一致した後、batch dateは画面上の`最終データ更新`を優先し、そのラベルがない場合だけ現在月responseのruntime validation済み`updated_at`を使います。施設や更新日を確認できない場合は値を推測せず、未来月GETと保存を開始しません。
+Nextは`/monthly-progress/YYYY-MM`だけで起動し、既存top / analyzeの同期系とは分離します。標準の表示をすべて残し、標準の実績cardとgraphの間に`5か月の予約状況`を1つだけ追加します。可視な施設名がfacility responseと一致した後、batch dateは画面上の`最終データ更新`を優先し、そのラベルがない場合だけ現在月responseのruntime validation済み`updated_at`を使います。施設や更新日を確認できない場合は値を推測せず、未来月GETと保存を開始しません。
 
 既存read-only `GET /api/v1/booking_curve/monthly`のruntime validation後の最小snapshotは、Next専用IndexedDB `revenue-assistant-next-monthly-progress`へ`facilityId + yearMonth + batchDateKey`のdeterministic keyと`add` constraintで保存します。Next側に同じbatchがない場合だけClassic DBの完全一致recordをread-only memory seedにでき、Classic DBの作成、更新、削除、一括copy、過去batchの再解釈は行いません。
 
-独立sectionには`販売客室数` panel、`販売単価 / 売上`切替panel、対象月から未来4か月、表示月を基準にした絶対年（例: `2025年 / 2024年 / 2023年`）の単一比較切替、mouse / keyboard / tap Tooltip、現在月の販売客室数を読む日次差分tableを表示します。欠損区間を0で補わず、loading、empty、比較不足、一部失敗を区別します。合成確認は`dev/fixtures/next-monthly-progress/?state=bootstrap-loading|loading|empty|current-only|compare-shortage|partial-failure`を使い、fixtureからnetwork取得やIndexedDB writeは行いません。
+`5か月の予約状況`は、表示中の月から4か月先までの販売客室数、直近7日の増加、平均客室単価、売上を、選んだ年（前年、前々年、3年前）の同時期と比べる表と、その差の過去90日の動きです。欠損を0で補いません。確認には`dev/fixtures/next-monthly-progress/`を使います。取得の入口だけを合成データに差し替え、順序、上限、停止、保存は配信するcodeと同じものを通します。
 
 ## ドキュメントの正本
 

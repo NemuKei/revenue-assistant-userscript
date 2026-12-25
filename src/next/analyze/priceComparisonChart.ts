@@ -9,6 +9,7 @@ import {
     type ChartStop
 } from "../charts/chartParts";
 import { createChartSquareMarker, isIsolatedChartValue } from "../charts/chartSquareMarker";
+import { describeAmountChange, formatAmount } from "../ui/amount";
 import { NEXT_UI } from "../ui/designTokens";
 import { formatMonthDay } from "./bookingCurveTables";
 import {
@@ -19,7 +20,6 @@ import {
     type PriceFacility,
     type PriceGuestCount
 } from "./priceComparison";
-import { describePriceChange, formatPrice } from "./priceFormat";
 
 /** The competitor prices are recorded on the days the tab was opened, the trends for every day. */
 export type PriceAxis = "date" | "days-before-stay";
@@ -98,7 +98,7 @@ export function createPriceChart(documentHost: Document, options: PriceChartOpti
         const y = yOf(price);
         svg.append(
             createSvg(documentHost, "line", { "data-grid": "", x1: area.left, x2: width - area.right, y1: y.toFixed(1), y2: y.toFixed(1) }),
-            createSvgText(documentHost, formatPrice(price), area.left - 8, y + 4, "end")
+            createSvgText(documentHost, formatAmount(price), area.left - 8, y + 4, "end")
         );
     }
     svg.append(...drawAxis(documentHost, options, xOf));
@@ -240,10 +240,10 @@ function createStop(
         rows: sortByPrice(comparison, guestCount, day).flatMap(({ id, name }) => {
             const price = comparison.read(guestCount, id, day)?.price ?? null;
             return price === null ? [] : [{
-                gap: id === OWN_FACILITY_ID || own === null ? null : describePriceChange(price - own),
+                gap: id === OWN_FACILITY_ID || own === null ? null : describeAmountChange(price - own),
                 isMain: id === OWN_FACILITY_ID,
                 label: name,
-                text: formatPrice(price)
+                text: formatAmount(price)
             }];
         }),
         title: describePriceDay(day, today, axis),

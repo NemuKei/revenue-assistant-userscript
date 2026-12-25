@@ -51,7 +51,6 @@ const expectedSources = [
     "src/next/analyze/priceComparisonRuntime.ts",
     "src/next/analyze/priceComparisonView.ts",
     "src/next/analyze/priceFeed.ts",
-    "src/next/analyze/priceFormat.ts",
     "src/next/analyze/priceTrendComparisonDataSource.ts",
     "src/next/analyze/priceTrendComparisonModel.ts",
     "src/next/analyze/priceTrendComparisonRuntime.ts",
@@ -87,7 +86,9 @@ const expectedSources = [
     "src/next/live/liveCalendarGroupEvidence.ts",
     "src/next/live/liveTopPageContext.ts",
     "src/next/live/nextReadTransport.ts",
+    "src/next/monthlyProgress/monthlyProgressChart.ts",
     "src/next/monthlyProgress/monthlyProgressDataSource.ts",
+    "src/next/monthlyProgress/monthlyProgressFigures.ts",
     "src/next/monthlyProgress/monthlyProgressLegacySeedReader.ts",
     "src/next/monthlyProgress/monthlyProgressModel.ts",
     "src/next/monthlyProgress/monthlyProgressRuntime.ts",
@@ -103,6 +104,7 @@ const expectedSources = [
     "src/next/runtimeDomMutation.ts",
     "src/next/runtimeLease.ts",
     "src/next/runtimeMarker.ts",
+    "src/next/ui/amount.ts",
     "src/next/ui/choiceButtons.ts",
     "src/next/ui/designTokens.ts",
     "src/next/ui/segmentButtons.ts",
@@ -243,8 +245,8 @@ assert.match(artifactText, /revenue-assistant-next-monthly-progress/u);
 assert.match(artifactText, /revenue-assistant-next-rank-learning/u);
 assert.equal(
     countMatches(artifactText, /\blocalStorage\b/gu),
-    4,
-    "monthly preferences, the conditions of the room prices and the read-only performance debug flag must be the only localStorage access"
+    3,
+    "the year of the monthly comparison, the conditions of the room prices and the read-only performance debug flag must be the only localStorage access"
 );
 assert.equal(countMatches(artifactText, /revenue-assistant:debug:fetch-performance/gu), 1);
 assert.equal(countMatches(artifactText, /revenue-assistant:next:room-prices:v1:/gu), 1);

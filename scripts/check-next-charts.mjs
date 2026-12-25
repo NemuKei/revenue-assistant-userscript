@@ -16,7 +16,6 @@ const bundle = await build({
             'export * from "./src/next/analyze/priceComparison.ts";',
             'export * from "./src/next/analyze/priceComparisonChart.ts";',
             'export * from "./src/next/analyze/bookingCurveChart.ts";',
-            'export * from "./src/next/monthlyProgress/monthlyProgressView.ts";',
             'export { LEAD_TIME_BUCKET_TICKS } from "./src/leadTimeBuckets.ts";'
         ].join("\n"),
         loader: "ts",
@@ -53,11 +52,6 @@ try {
         await page.evaluate(renderBookingCurveGap),
         { all: ["current"], painted: true, transient: [] },
         "a booking curve value without neighbours must be marked, and connected values must not be"
-    );
-    assert.deepEqual(
-        await page.evaluate(renderMonthlyGap),
-        { painted: true, room: ["compareValue", "currentValue"] },
-        "a monthly value without neighbours must be marked in both years"
     );
     assert.deepEqual(pageErrors, []);
     console.log("Next chart checks passed");
@@ -188,52 +182,6 @@ function renderBookingCurveGap() {
         all: read("all").map((marker) => marker.getAttribute("data-ra-next-booking-curve-reference-isolated-point")),
         painted: read("all").every((marker) => marker.getBoundingClientRect().width >= 3),
         transient: read("transient").map((marker) => marker.tagName)
-    };
-}
-
-function renderMonthlyGap() {
-    const { document, NextCharts } = globalThis;
-    document.body.replaceChildren();
-    const root = document.createElement("section");
-    document.body.append(root);
-    const ticks = NextCharts.LEAD_TIME_BUCKET_TICKS;
-    const points = ticks.map((tick, index) => ({
-        compareDateKey: null,
-        compareValue: index === 4 ? 30 : null,
-        currentDateKey: null,
-        currentValue: index === 8 ? 40 : null,
-        tick
-    }));
-    NextCharts.renderNextMonthlyProgressView({
-        model: {
-            batchDateKey: "20260810",
-            compareLabel: "2025年",
-            compareYearsAgo: 1,
-            emptyState: null,
-            focusMonths: [{
-                color: "#1f5fbf",
-                dailyDiffItems: [],
-                label: "2026-08",
-                roomPoints: points,
-                salesPoints: points,
-                unitPricePoints: points,
-                yearMonth: "202608"
-            }],
-            progress: { classicSeedCount: 0, networkRequestCount: 0, nextRecordCount: 0, phase: "complete" },
-            routeYearMonth: "202608",
-            secondaryMetric: "unit-price",
-            statusSummary: ""
-        },
-        onCompareChange() {},
-        onSecondaryMetricChange() {},
-        root
-    });
-    const markers = Array.from(root.querySelectorAll(
-        '[data-ra-next-monthly-progress-svg="room"] [data-ra-next-monthly-progress-isolated-point]'
-    ));
-    return {
-        painted: markers.every((marker) => marker.getBoundingClientRect().width >= 3),
-        room: markers.map((marker) => marker.getAttribute("data-ra-next-monthly-progress-isolated-point"))
     };
 }
 

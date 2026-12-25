@@ -735,7 +735,6 @@ export function createNextMonthlyProgressDataSource(
         }
         recordsByYearMonth.set(options.yearMonth, resolvedRecord);
         failedYearMonthReasons.delete(options.yearMonth);
-        updateSourceCounts();
         return null;
     }
 
@@ -776,19 +775,9 @@ export function createNextMonthlyProgressDataSource(
     }
 
     function notify(): void {
-        updateSourceCounts();
         for (const listener of listeners) {
             listener();
         }
-    }
-
-    function updateSourceCounts(): void {
-        progress.nextRecordCount = Array.from(recordsByYearMonth.values()).filter(
-            (record) => record.source === "next-bounded-monthly-progress"
-        ).length;
-        progress.classicSeedCount = Array.from(recordsByYearMonth.values()).filter(
-            (record) => record.source === "classic-readonly-seed"
-        ).length;
     }
 }
 
@@ -800,8 +789,6 @@ function createIdleProgress(): NextMonthlyProgressAcquisitionProgress {
         failedCount: 0,
         currentYearMonth: null,
         networkRequestCount: 0,
-        nextRecordCount: 0,
-        classicSeedCount: 0,
         stopReason: null
     };
 }

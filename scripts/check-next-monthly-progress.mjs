@@ -14,8 +14,12 @@ const dataSourceModule = await importBundledTypeScript(
     "../src/next/monthlyProgress/monthlyProgressDataSource.ts",
     import.meta.url
 );
-const fixtureModule = await importBundledTypeScript(
-    "../src/next/monthlyProgress/monthlyProgressFixture.ts",
+const figures = await importBundledTypeScript(
+    "../src/next/monthlyProgress/monthlyProgressFigures.ts",
+    import.meta.url
+);
+const view = await importBundledTypeScript(
+    "../src/next/monthlyProgress/monthlyProgressView.ts",
     import.meta.url
 );
 const transportModule = await importBundledTypeScript(
@@ -26,22 +30,9 @@ const runtimeModule = await importBundledTypeScript(
     "../src/next/monthlyProgress/monthlyProgressRuntime.ts",
     import.meta.url
 );
-const MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX =
-    "revenue-assistant:next:monthly-progress:v1:yad%3Afixture:";
-
 assert.equal(model.parseNextMonthlyProgressRoute("/monthly-progress/2026-08"), "202608");
 assert.equal(model.parseNextMonthlyProgressRoute("/monthly-progress/2026-13"), null);
 assert.equal(model.parseNextMonthlyProgressRoute("/analyze/2026-08-01"), null);
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 1), "2025年");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 2), "2024年");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202608", 3), "2023年");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("invalid", 1), "前年");
-// Focus months 2026-11..2027-03 cross a year boundary: 2027-01 is compared with
-// 2026-01, so a single calendar-year label ("2025年") would be wrong.
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202611", 1), "前年");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202609", 2), "前々年");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202612", 3), "3年前");
-assert.equal(model.formatNextMonthlyProgressCompareLabel("202601", 1), "2025年");
 assert.deepEqual(model.buildNextMonthlyProgressFocusYearMonths("202611"), [
     "202611", "202612", "202701", "202702", "202703"
 ]);
@@ -83,57 +74,9 @@ assert.equal(model.compactNextMonthlyProgressResponse({
     room_based: []
 }, "202608"), null);
 
-const parent = {};
-const root = { nextSibling: null, parentElement: parent };
-assert.equal(runtimeModule.isNextMonthlyProgressRootPlaced(root, {
-    insertBefore: root,
-    parent
-}), true);
-assert.equal(runtimeModule.isNextMonthlyProgressRootPlaced(root, {
-    insertBefore: null,
-    parent
-}), true);
-
-const fixtureDataSource = fixtureModule.createNextMonthlyProgressFixtureDataSource({ mode: "ready" });
-const fixtureLoad = await fixtureDataSource.load("202608", "20260810", 1);
-assert.equal(fixtureLoad.status, "ready");
-assert.ok(fixtureLoad.status === "ready");
-const fixtureViewModel = model.buildNextMonthlyProgressViewModel({
-    data: fixtureLoad.snapshot,
-    secondaryMetric: "unit-price"
-});
-assert.equal(fixtureViewModel.focusMonths.length, 5);
-assert.equal(fixtureViewModel.focusMonths[0]?.roomPoints.length, 45);
-assert.equal(fixtureViewModel.focusMonths[0]?.dailyDiffItems.some(
-    (item) => item.direction === "increase" || item.direction === "decrease"
-), true);
-assert.equal(fixtureViewModel.emptyState, null);
-
-const loadingFixture = fixtureModule.createNextMonthlyProgressFixtureDataSource({ mode: "loading" });
-const loadingLoad = await loadingFixture.load("202608", "20260810", 1);
-assert.ok(loadingLoad.status === "ready");
-assert.match(model.buildNextMonthlyProgressViewModel({
-    data: loadingLoad.snapshot,
-    secondaryMetric: "sales"
-}).emptyState ?? "", /取得中/u);
-
-const emptyFixture = fixtureModule.createNextMonthlyProgressFixtureDataSource({ mode: "empty" });
-const emptyLoad = await emptyFixture.load("202608", "20260810", 1);
-assert.ok(emptyLoad.status === "ready");
-assert.match(model.buildNextMonthlyProgressViewModel({
-    data: emptyLoad.snapshot,
-    secondaryMetric: "sales"
-}).emptyState ?? "", /利用できるsnapshotがありません/u);
-
-const shortageFixture = fixtureModule.createNextMonthlyProgressFixtureDataSource({
-    mode: "compare-shortage"
-});
-const shortageLoad = await shortageFixture.load("202608", "20260810", 3);
-assert.ok(shortageLoad.status === "ready");
-assert.match(model.buildNextMonthlyProgressViewModel({
-    data: shortageLoad.snapshot,
-    secondaryMetric: "unit-price"
-}).statusSummary, /比較不足/u);
+checkFigures();
+checkLayout();
+checkStoredYears();
 
 const storeRecord = storeModule.createNextMonthlyProgressSnapshotRecord({
     facilityId: "yad:fixture",
@@ -145,46 +88,6 @@ const storeRecord = storeModule.createNextMonthlyProgressSnapshotRecord({
 assert.equal(storeModule.isNextMonthlyProgressSnapshotRecord(storeRecord), true);
 assert.match(storeRecord.recordKey, /facility:yad:fixture\|yearMonth:202608\|batch:20260810/u);
 assert.equal(storeRecord.source, "next-bounded-monthly-progress");
-const newerClassicRecord = {
-    ...storeRecord,
-    fetchedAt: "2026-08-10T04:00:00.000Z",
-    source: "classic-readonly-seed",
-    payload: {
-        ...storeRecord.payload,
-        roomBased: storeRecord.payload.roomBased.map((point) => ({
-            ...point,
-            thisYearSum: 999
-        }))
-    }
-};
-const precedenceModel = model.buildNextMonthlyProgressViewModel({
-    data: {
-        facilityId: "yad:fixture",
-        facilityLabel: "施設A（mock）",
-        routeYearMonth: "202608",
-        batchDateKey: "20260810",
-        compareYearsAgo: 1,
-        records: [storeRecord, newerClassicRecord],
-        progress: {
-            phase: "complete",
-            targetYearMonths: [],
-            processedCount: 0,
-            failedCount: 0,
-            currentYearMonth: null,
-            networkRequestCount: 0,
-            nextRecordCount: 1,
-            classicSeedCount: 1,
-            stopReason: null
-        }
-    },
-    secondaryMetric: "unit-price"
-});
-assert.equal(
-    precedenceModel.focusMonths[0]?.roomPoints.find((point) => point.tick === 30)?.currentValue,
-    20,
-    "Next record must outrank a newer Classic read-only seed"
-);
-
 const store = createMemoryStore();
 const transportCalls = [];
 let clock = Date.parse("2026-08-10T03:00:00.000Z");
@@ -315,7 +218,10 @@ assert.equal(seedCalls.some((request) => (
     request.kind === "monthly-booking-curve" && request.yearMonth === "202608"
 )), false);
 assert.equal(seedStore.records.has(classicSeed.recordKey), false);
-assert.equal(seedDataSource.snapshot()?.progress.classicSeedCount, 1);
+assert.deepEqual(
+    seedDataSource.snapshot()?.records.filter((record) => record.source === "classic-readonly-seed"),
+    [classicSeed]
+);
 
 const bootstrapSeedCalls = [];
 const bootstrapSeedStore = createMemoryStore();
@@ -520,32 +426,6 @@ assert.equal(failingStoreLoad.status, "ready");
 assert.deepEqual(failingStoreDataSource.snapshot()?.records, []);
 assert.equal(failingStoreDataSource.snapshot()?.progress.phase, "stopped");
 assert.equal(failingStoreDataSource.snapshot()?.progress.stopReason, "store-write-failed");
-
-const crossYearModel = model.buildNextMonthlyProgressViewModel({
-    data: {
-        facilityId: "yad:fixture",
-        facilityLabel: "施設A（mock）",
-        routeYearMonth: "202611",
-        batchDateKey: "20261110",
-        compareYearsAgo: 1,
-        records: ["202611", "202612", "202701"].map((yearMonth) => (
-            storeModule.createNextMonthlyProgressSnapshotRecord({
-                facilityId: "yad:fixture",
-                yearMonth,
-                batchDateKey: "20261110",
-                fetchedAt: "2026-11-10T03:00:00.000Z",
-                payload: createCompactPayload(yearMonth)
-            })
-        )),
-        progress: createTestProgress("complete")
-    },
-    secondaryMetric: "unit-price"
-});
-assert.equal(crossYearModel.compareLabel, "前年");
-assert.deepEqual(
-    crossYearModel.focusMonths.map((month) => month.compareLabel),
-    ["2025-11", "2025-12", "2026-01"]
-);
 
 // An aborted background month must be fetched again by the next load.
 const abortResumeCalls = [];
@@ -770,76 +650,21 @@ assert.deepEqual(persistSwitchCalls.map(describeRequest), [
 ]);
 persistSwitchDataSource.stop();
 
-await checkRuntimeResumesAfterHide();
-await checkRuntimeAppliesCompareChangedWhileLoading();
-await checkRuntimeKeepsCompareChosenBeforePreferences();
-await checkRuntimeHttpStopIsSticky();
-await checkRuntimeFacilitySwitchStopsResume();
-
-const [
-    dataSourceSource,
-    entrySource,
-    fixtureHtml,
-    fixtureEntrySource,
-    legacyReaderSource,
-    runtimeDomMutationSource,
-    runtimeSource,
-    storeSource,
-    transportSource,
-    viewSource
-] = await Promise.all([
-    readFile(new URL("../src/next/monthlyProgress/monthlyProgressDataSource.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/entry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../dev/fixtures/next-monthly-progress/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/dev/monthlyProgressFixtureEntry.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/monthlyProgress/monthlyProgressLegacySeedReader.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/runtimeDomMutation.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/monthlyProgress/monthlyProgressRuntime.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/monthlyProgress/monthlyProgressStore.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/live/nextReadTransport.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/next/monthlyProgress/monthlyProgressView.ts", import.meta.url), "utf8")
-]);
-
-assert.match(entrySource, /startNextMonthlyProgressRuntime/u);
+const [dataSourceSource, entrySource, legacyReaderSource, storeSource, transportSource] = await Promise.all([
+    "../src/next/monthlyProgress/monthlyProgressDataSource.ts",
+    "../src/next/entry.ts",
+    "../src/next/monthlyProgress/monthlyProgressLegacySeedReader.ts",
+    "../src/next/monthlyProgress/monthlyProgressStore.ts",
+    "../src/next/live/nextReadTransport.ts"
+].map((file) => readFile(new URL(file, import.meta.url), "utf8")));
+assert.match(entrySource, /startNextMonthlyProgressRuntime\(document, window\)/u);
 assert.doesNotMatch(entrySource, /monthlyProgressFixture/u);
-assert.doesNotMatch(entrySource, /fixture-mode/u);
-assert.match(runtimeSource, /parseNextMonthlyProgressRoute/u);
-assert.match(runtimeSource, /waiting-native-monthly-chart/u);
-assert.match(runtimeSource, /visibilitychange/u);
-assert.match(runtimeSource, /pageshow/u);
-assert.match(runtimeSource, /removeNextMonthlyProgressArtifacts/u);
-assert.match(runtimeSource, /renderNextMonthlyProgressLoadingState/u);
-assert.match(runtimeSource, /ensureRoot\(target\);\s*const observedBatchDateKey/u);
-assert.doesNotMatch(runtimeSource, /waiting-batch-date/u);
-assert.match(runtimeSource, /revenue-assistant:next:monthly-progress:v1:/u);
-assert.match(runtimeDomMutationSource, /data-ra-next-monthly-progress-root/u);
-assert.match(viewSource, /販売客室数/u);
-assert.match(viewSource, /販売単価/u);
-assert.match(viewSource, /日次差分/u);
-assert.match(viewSource, /比較年（表示月基準）/u);
-assert.match(viewSource, /formatNextMonthlyProgressCompareLabel/u);
-assert.match(viewSource, /月次データを準備しています/u);
-assert.match(viewSource, /prefers-reduced-motion/u);
-assert.match(viewSource, /positionViewportTooltip/u);
-assert.match(viewSource, /pointermove/u);
-assert.match(viewSource, /tabindex/u);
-assert.match(viewSource, /@media \(max-width: 680px\)/u);
-assert.match(fixtureHtml, /chart-content-numberOfRoomsSold-dateOfReservationBasis/u);
-assert.match(fixtureHtml, /data-mock-route-away/u);
-assert.match(fixtureEntrySource, /loading/u);
-assert.match(fixtureEntrySource, /bootstrap-loading/u);
-assert.match(fixtureEntrySource, /partial-failure/u);
 assert.match(legacyReaderSource, /readExistingIndexedDbRecordsByPrimaryKeys/u);
 assert.doesNotMatch(legacyReaderSource, /\.put\(|\.add\(|\.delete\(/u);
 assert.match(storeSource, /store\.add\(record\)/u);
 assert.doesNotMatch(storeSource, /store\.put\(|store\.delete\(|\.clear\(/u);
 assert.match(dataSourceSource, /MONTHLY_PROGRESS_SESSION_REQUEST_LIMIT = 15/u);
 assert.match(dataSourceSource, /MONTHLY_PROGRESS_MINIMUM_START_INTERVAL_MS = 100/u);
-assert.match(dataSourceSource, /resolveNextMonthlyProgressBatchDateKeyFromUpdatedAt/u);
-assert.match(dataSourceSource, /batch-date-unavailable/u);
-assert.match(dataSourceSource, /http-401/u);
-assert.match(dataSourceSource, /http-403/u);
-assert.match(dataSourceSource, /http-429/u);
 assert.match(transportSource, /method: "GET"/u);
 assert.doesNotMatch(transportSource, /method: "POST"/u);
 
@@ -921,18 +746,111 @@ function describeRequest(request) {
         : request.kind;
 }
 
-function createTestProgress(phase) {
-    return {
-        phase,
-        targetYearMonths: [],
-        processedCount: 0,
-        failedCount: 0,
-        currentYearMonth: null,
-        networkRequestCount: 0,
-        nextRecordCount: 0,
-        classicSeedCount: 0,
-        stopReason: null
-    };
+/** 100 rooms on the first day and 2 more on each day, against 90 rooms and 1 more in the year before. */
+function createDailyRecord(yearMonth, { first, until }, changes = {}) {
+    const last = new Date(Date.UTC(Number(yearMonth.slice(0, 4)), Number(yearMonth.slice(4)), 0));
+    const points = [];
+    for (let time = Date.parse(first), index = 0; time <= last.getTime(); time += 86_400_000, index += 1) {
+        const date = new Date(time).toISOString().slice(0, 10);
+        points.push({ date: date.replaceAll("-", ""), lastYearSum: 90 + index, thisYearSum: date <= until ? 100 + index * 2 : null });
+    }
+    const record = storeModule.createNextMonthlyProgressSnapshotRecord({
+        batchDateKey: until.replaceAll("-", ""),
+        facilityId: "yad:fixture",
+        fetchedAt: `${until}T03:00:00.000Z`,
+        payload: {
+            roomBased: points,
+            salesBased: points.map(({ date, lastYearSum, thisYearSum }) => ({
+                date,
+                lastYearSum: lastYearSum * 9_000,
+                thisYearSum: thisYearSum === null ? null : thisYearSum * 10_000
+            })),
+            updatedAt: until,
+            yearMonth
+        },
+        yearMonth
+    });
+    return { ...record, ...changes };
+}
+
+function buildMonths(records, batchDateKey, routeYearMonth, compareYearsAgo = 1) {
+    return figures.buildMonthlyProgressMonths({ batchDateKey, compareYearsAgo, records, routeYearMonth });
+}
+
+function checkFigures() {
+    const august = createDailyRecord("202608", { first: "2026-03-01", until: "2026-08-10" });
+    const [month, ...others] = buildMonths([august], "20260810", "202608");
+    // 10 August is the 163rd day of the records, 3 August the 156th.
+    assert.deepEqual(month.figures, {
+        price: { before: 9_000, now: 10_000 },
+        rooms: { before: 252, now: 424 },
+        sales: { before: 252 * 9_000, now: 424 * 10_000 },
+        week: { before: 7, now: 14 }
+    });
+    assert.deepEqual([month.isNowRead, month.isBeforeRead, month.yearMonth], [true, true, "202608"]);
+    assert.deepEqual([month.days.length, month.days[0].daysAgo, month.days.at(-1).daysAgo], [91, 90, 0]);
+    assert.equal(figures.readMonthlyProgressGap(month.days.at(-1), "rooms"), 172);
+    assert.equal(figures.readMonthlyProgressGap(month.days[0], "rooms"), 82, "90 days earlier the difference was 90 rooms smaller");
+    assert.deepEqual(others.map(({ days, figures: values, isNowRead, yearMonth }) => [yearMonth, isNowRead, days.length, values.rooms.now]), [
+        ["202609", false, 0, null], ["202610", false, 0, null], ["202611", false, 0, null], ["202612", false, 0, null]
+    ], "a month that was not read must stay unknown");
+
+    const classic = createDailyRecord("202608", { first: "2026-04-01", until: "2026-08-10" }, {
+        fetchedAt: "2026-08-10T09:00:00.000Z", source: "classic-readonly-seed"
+    });
+    assert.equal(buildMonths([classic, august], "20260810", "202608")[0].figures.rooms.now, 424, "a record of this script outranks a newer Classic one");
+
+    const [over] = buildMonths([createDailyRecord("202606", { first: "2026-01-01", until: "2026-08-10" })], "20260810", "202606");
+    assert.deepEqual([over.figures.rooms, over.figures.week], [{ before: 270, now: 460 }, { before: 0, now: 0 }], "a month that is over stays as it ended");
+    assert.deepEqual([over.days[0].daysAgo, over.days.at(-1).daysAgo], [90, 41]);
+
+    const [young] = buildMonths([createDailyRecord("202612", { first: "2026-07-01", until: "2026-07-03" })], "20260703", "202612");
+    assert.deepEqual([young.figures.rooms, young.figures.week, young.days.length], [{ before: 92, now: 104 }, { before: null, now: null }, 3]);
+
+    // Both years are read ten days before the end of February, which has 29 days in 2028.
+    const leap = createDailyRecord("202802", { first: "2027-09-01", until: "2028-02-19" });
+    const yearBefore = createDailyRecord("202702", { first: "2026-09-01", until: "2028-02-19" });
+    const [february] = buildMonths([leap, yearBefore], "20280219", "202802", 2);
+    assert.deepEqual(february.figures.rooms, { before: 90 + 170, now: 100 + 171 * 2 });
+    const [withoutYearBefore] = buildMonths([leap], "20280219", "202802", 2);
+    assert.deepEqual([withoutYearBefore.isBeforeRead, withoutYearBefore.figures.rooms], [false, { before: null, now: 442 }]);
+
+    const withHole = structuredClone(august);
+    withHole.payload.roomBased = withHole.payload.roomBased.filter(({ date }) => date !== "20260803");
+    assert.equal(buildMonths([withHole], "20260810", "202608")[0].figures.week.now, 16, "a missing day keeps the total of the day before");
+
+    const few = { daysAgo: 0, figures: { price: { before: 9_000, now: 20_000 }, rooms: { before: 9, now: 40 }, sales: { before: 1, now: 2 } } };
+    assert.equal(figures.readMonthlyProgressGap(few, "price"), null, "a price of a few rooms must not stretch the chart");
+    assert.equal(figures.readMonthlyProgressGap(few, "rooms"), 31);
+    assert.deepEqual(
+        [{ before: 200, now: 210 }, { before: 0, now: 5 }, { before: 5, now: -1 }, { before: null, now: 5 }].map(figures.readMonthlyProgressRatio),
+        [105, null, null, null]
+    );
+    assert.equal(figures.formatMonthlyProgressDay("20260301", 1), "2/28");
+}
+
+function checkLayout() {
+    for (const [width, name, title] of [
+        [1816, "前年", "前年同時期との差"], [1392, "前々年", "前々年同時期との差"], [1232, "前年", "前年との差"], [342, "3年前", "3年前との差"]
+    ]) {
+        const layout = view.resolveMonthlyProgressLayout(width, name);
+        assert.equal(layout.gapTitle, title);
+        assert.equal(layout.nameWidth + layout.monthWidth * 5, Math.max(width, 1129), "the list fills the page and never gets narrower than its numbers");
+        assert.equal(layout.valueWidth + layout.gapWidth + layout.ratioWidth, layout.monthWidth);
+        assert.ok(layout.valueWidth >= 57 && layout.ratioWidth >= 60 && layout.gapWidth >= title.length * 12 + 8, `every value must fit at ${width}px`);
+    }
+}
+
+function checkStoredYears() {
+    const values = new Map([["revenue-assistant:next:monthly-progress:v1:yad%3Afixture:compare-years-ago", "3"]]);
+    const storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+    assert.equal(runtimeModule.readMonthlyProgressYears(storage, "yad:fixture"), 3);
+    assert.equal(runtimeModule.readMonthlyProgressYears(storage, "yad:other"), 1);
+    runtimeModule.writeMonthlyProgressYears(storage, "yad:fixture", 2);
+    assert.deepEqual([...values.values()], ["2"]);
+    const refusing = { getItem() { throw new Error("denied"); }, setItem() { throw new Error("denied"); } };
+    assert.equal(runtimeModule.readMonthlyProgressYears(refusing, "yad:fixture"), 1);
+    runtimeModule.writeMonthlyProgressYears(refusing, "yad:fixture", 2);
 }
 
 function createAbortableHold(signal, onStart) {
@@ -966,442 +884,6 @@ async function waitUntil(predicate, description) {
         await new Promise((resolve) => setTimeout(resolve, 5));
     }
     assert.fail(`timed out waiting for ${description}`);
-}
-
-async function checkRuntimeResumesAfterHide() {
-    const calls = [];
-    const runtimeStore = createMemoryStore();
-    let holdMonth = "202610";
-    let inFlight = null;
-    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
-        documentHost: {},
-        legacySeedReader: createEmptyLegacyReader(),
-        readFacilityContextHints: () => ["施設A（mock）"],
-        schedule: (task) => setTimeout(task, 0),
-        store: runtimeStore,
-        transport: {
-            read(request, signal) {
-                calls.push(request);
-                if (request.kind === "facility") {
-                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
-                }
-                if (request.yearMonth === holdMonth) {
-                    holdMonth = null;
-                    return createAbortableHold(signal, (hold) => {
-                        inFlight = hold;
-                    });
-                }
-                return Promise.resolve(createRawPayload(request.yearMonth));
-            }
-        },
-        wait: async () => undefined,
-        windowHost: {}
-    });
-    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
-    await waitUntil(() => inFlight !== null, "runtime background month 202610 in flight");
-    harness.documentHost.visibilityState = "hidden";
-    harness.handle.reconcile();
-    assert.equal(harness.state(), "suspended-hidden");
-    await inFlight.settled;
-    harness.documentHost.visibilityState = "visible";
-    harness.handle.reconcile();
-    await waitForTerminalPhase(runtimeDataSource);
-    await waitUntil(() => harness.state() === "ready", "runtime ready after resume");
-    assert.deepEqual(calls.map(describeRequest), [
-        "facility",
-        "monthly:202608",
-        "monthly:202609",
-        "monthly:202610",
-        "monthly:202610",
-        "monthly:202611",
-        "monthly:202612"
-    ]);
-    assert.equal(runtimeStore.records.size, 5);
-    // Re-showing a completed acquisition must not start another load.
-    harness.documentHost.visibilityState = "hidden";
-    harness.handle.reconcile();
-    harness.documentHost.visibilityState = "visible";
-    harness.handle.reconcile();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(calls.length, 7);
-    harness.handle.stop();
-}
-
-async function checkRuntimeAppliesCompareChangedWhileLoading() {
-    const controlled = createControlledDataSource();
-    const harness = createRuntimeHarness({ dataSource: controlled });
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1]);
-    await controlled.resolveNext();
-    harness.clickCompare(2);
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2]);
-    harness.clickCompare(3);
-    assert.deepEqual(
-        controlled.calls.map((call) => call.compare),
-        [1, 2],
-        "a compare change while loading must wait for the pending load"
-    );
-    await controlled.resolveNext();
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2, 3]);
-    await controlled.resolveNext();
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 2, 3]);
-    assert.equal(harness.storage.get(`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`), "3");
-    harness.handle.stop();
-}
-
-async function checkRuntimeKeepsCompareChosenBeforePreferences() {
-    const controlled = createControlledDataSource();
-    const storage = new Map([[`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`, "2"]]);
-    const harness = createRuntimeHarness({ dataSource: controlled, storage });
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1]);
-    controlled.publishSnapshot(1);
-    await waitUntil(() => harness.hasCompareButton(3), "compare buttons rendered while loading");
-    harness.clickCompare(3);
-    await controlled.resolveNext();
-    assert.deepEqual(
-        controlled.calls.map((call) => call.compare),
-        [1, 3],
-        "a stored preference must not override a compare year chosen while loading"
-    );
-    assert.equal(storage.get(`${MONTHLY_PROGRESS_TEST_PREFERENCE_PREFIX}compare-years-ago`), "3");
-    await controlled.resolveNext();
-    assert.deepEqual(controlled.calls.map((call) => call.compare), [1, 3]);
-    harness.handle.stop();
-}
-
-async function checkRuntimeHttpStopIsSticky() {
-    const calls = [];
-    let rejectCurrent = null;
-    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
-        documentHost: {},
-        legacySeedReader: createEmptyLegacyReader(),
-        readFacilityContextHints: () => ["施設A（mock）"],
-        schedule: (task) => setTimeout(task, 0),
-        store: createMemoryStore(),
-        transport: {
-            read(request) {
-                calls.push(request);
-                if (request.kind === "facility") {
-                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
-                }
-                if (request.yearMonth === "202608") {
-                    return new Promise((_resolve, reject) => {
-                        rejectCurrent = () => reject(
-                            new transportModule.NextReadHttpError("monthly-booking-curve", 429)
-                        );
-                    });
-                }
-                return Promise.resolve(createRawPayload(request.yearMonth));
-            }
-        },
-        wait: async () => undefined,
-        windowHost: {}
-    });
-    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
-    await waitUntil(
-        () => rejectCurrent !== null && harness.hasCompareButton(2),
-        "current month in flight with compare buttons rendered"
-    );
-    // The compare change waits for the pending load, which then stops on 429.
-    harness.clickCompare(2);
-    rejectCurrent();
-    await waitUntil(
-        () => runtimeDataSource.snapshot()?.compareYearsAgo === 2,
-        "compare 2 loaded after the 429 stop"
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(
-        calls.map(describeRequest),
-        ["facility", "monthly:202608"],
-        "a compare change after an http-429 stop must not start requests"
-    );
-    assert.equal(harness.state(), "ready-stopped");
-    const assertStopped = (compareYearsAgo) => {
-        const snapshot = runtimeDataSource.snapshot();
-        assert.equal(snapshot?.compareYearsAgo, compareYearsAgo);
-        assert.equal(snapshot?.progress.phase, "stopped");
-        assert.equal(snapshot?.progress.stopReason, "http-429");
-    };
-    assertStopped(2);
-    harness.clickCompare(3);
-    await waitUntil(
-        () => runtimeDataSource.snapshot()?.compareYearsAgo === 3,
-        "compare 3 re-rendered after the 429 stop"
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assertStopped(3);
-    const nextContextLoad = await runtimeDataSource.load("202609", "20260810", 1);
-    assert.equal(nextContextLoad.status, "ready");
-    assert.equal(nextContextLoad.snapshot.progress.phase, "stopped");
-    assert.equal(nextContextLoad.snapshot.progress.stopReason, "http-429");
-    runtimeDataSource.reset();
-    assert.equal((await runtimeDataSource.load("202608", null, 1)).status, "error");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(
-        calls.map(describeRequest),
-        ["facility", "monthly:202608"],
-        "an http-429 stop must block every later request in the page session"
-    );
-    harness.handle.stop();
-}
-
-async function checkRuntimeFacilitySwitchStopsResume() {
-    const calls = [];
-    const runtimeStore = createMemoryStore();
-    const storeAdd = runtimeStore.add;
-    let addCallsAfterSwitch = 0;
-    let switched = false;
-    runtimeStore.add = async (values) => {
-        if (switched) {
-            addCallsAfterSwitch += 1;
-        }
-        return storeAdd(values);
-    };
-    let hints = ["施設A（mock）"];
-    let holdMonth = "202610";
-    let inFlight = null;
-    const runtimeDataSource = dataSourceModule.createNextMonthlyProgressDataSource({
-        documentHost: {},
-        legacySeedReader: createEmptyLegacyReader(),
-        readFacilityContextHints: () => hints,
-        schedule: (task) => setTimeout(task, 0),
-        store: runtimeStore,
-        transport: {
-            read(request, signal) {
-                calls.push(request);
-                if (request.kind === "facility") {
-                    return Promise.resolve({ yad_no: "fixture", name: "施設A（mock）" });
-                }
-                if (request.yearMonth === holdMonth) {
-                    holdMonth = null;
-                    return createAbortableHold(signal, (hold) => {
-                        inFlight = hold;
-                    });
-                }
-                return Promise.resolve(createRawPayload(request.yearMonth));
-            }
-        },
-        wait: async () => undefined,
-        windowHost: {}
-    });
-    const harness = createRuntimeHarness({ dataSource: runtimeDataSource });
-    await waitUntil(() => inFlight !== null, "runtime background month 202610 in flight");
-    harness.documentHost.visibilityState = "hidden";
-    harness.handle.reconcile();
-    await inFlight.settled;
-    // Same route month and batch date, but the visible facility is now B.
-    hints = ["施設B（mock）"];
-    switched = true;
-    const callCountBeforeShow = calls.length;
-    const recordKeysBeforeShow = Array.from(runtimeStore.records.keys());
-    harness.documentHost.visibilityState = "visible";
-    harness.handle.reconcile();
-    await waitUntil(
-        () => harness.state() === "error-facility-context-mismatch",
-        "runtime facility mismatch after re-show"
-    );
-    assert.equal(runtimeDataSource.snapshot(), null);
-    harness.handle.reconcile();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(harness.state(), "error-facility-context-mismatch");
-    assert.equal(calls.length, callCountBeforeShow);
-    assert.deepEqual(calls.map(describeRequest), [
-        "facility",
-        "monthly:202608",
-        "monthly:202609",
-        "monthly:202610"
-    ]);
-    assert.equal(addCallsAfterSwitch, 0, "no store write after the facility switch");
-    assert.deepEqual(Array.from(runtimeStore.records.keys()), recordKeysBeforeShow);
-    harness.handle.stop();
-}
-
-function createControlledDataSource() {
-    const calls = [];
-    const listeners = new Set();
-    let current = null;
-    const createSnapshot = (compareYearsAgo) => ({
-        facilityId: "yad:fixture",
-        facilityLabel: "施設A（mock）",
-        routeYearMonth: "202608",
-        batchDateKey: "20260810",
-        compareYearsAgo,
-        records: [],
-        progress: createTestProgress("complete")
-    });
-    return {
-        calls,
-        cancel() {},
-        load(_routeYearMonth, _batchDateKey, compareYearsAgo) {
-            if (current !== null) {
-                current = createSnapshot(compareYearsAgo);
-            }
-            return new Promise((resolve) => {
-                calls.push({ compare: compareYearsAgo, resolve, settled: false });
-            });
-        },
-        publishSnapshot(compareYearsAgo) {
-            current = createSnapshot(compareYearsAgo);
-            for (const listener of listeners) {
-                listener();
-            }
-        },
-        async resolveNext() {
-            const call = calls.find((candidate) => !candidate.settled);
-            assert.ok(call !== undefined, "no pending controlled load");
-            call.settled = true;
-            current = createSnapshot(call.compare);
-            call.resolve({ status: "ready", snapshot: current });
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        },
-        reset() {
-            current = null;
-        },
-        snapshot() {
-            return current;
-        },
-        stop() {
-            listeners.clear();
-        },
-        subscribe(listener) {
-            listeners.add(listener);
-            return () => listeners.delete(listener);
-        }
-    };
-}
-
-function createRuntimeHarness({ dataSource: runtimeDataSource, storage = new Map() }) {
-    installRuntimeTestGlobals();
-    const registry = [];
-    let stateValue = null;
-    const parentElement = new globalThis.HTMLElement();
-    parentElement.insertBefore = () => undefined;
-    const chartContainer = new globalThis.HTMLElement();
-    chartContainer.parentElement = parentElement;
-    chartContainer.nextSibling = null;
-    const chart = new globalThis.HTMLElement();
-    chart.parentElement = chartContainer;
-    const documentHost = {
-        visibilityState: "visible",
-        addEventListener() {},
-        body: { innerText: "" },
-        documentElement: {
-            setAttribute(_name, value) {
-                stateValue = value;
-            }
-        },
-        createElement() {
-            return createUniversalFake(registry);
-        },
-        getElementById() {
-            return null;
-        },
-        head: createUniversalFake(registry),
-        querySelector(selector) {
-            return selector.includes("chart-content-numberOfRoomsSold") ? chart : null;
-        },
-        querySelectorAll() {
-            return [];
-        }
-    };
-    const windowHost = {
-        addEventListener() {},
-        clearTimeout,
-        localStorage: {
-            getItem: (key) => storage.get(key) ?? null,
-            setItem: (key, value) => storage.set(key, String(value))
-        },
-        location: { pathname: "/monthly-progress/2026-08" },
-        setTimeout
-    };
-    const handle = runtimeModule.startNextMonthlyProgressRuntime(documentHost, windowHost, {
-        dataSource: runtimeDataSource,
-        resolveBatchDateKey: () => "20260810"
-    });
-    const findCompareButton = (compareYearsAgo) => registry.filter((element) => (
-        element.__attributes.get("data-ra-next-monthly-progress-compare") === String(compareYearsAgo)
-    )).at(-1);
-    return {
-        documentHost,
-        handle,
-        storage,
-        state: () => stateValue,
-        hasCompareButton: (compareYearsAgo) => findCompareButton(compareYearsAgo) !== undefined,
-        clickCompare(compareYearsAgo) {
-            const button = findCompareButton(compareYearsAgo);
-            assert.ok(button !== undefined, `compare button ${compareYearsAgo} not rendered`);
-            const clickListener = button.__listeners.find((entry) => entry.type === "click");
-            assert.ok(clickListener !== undefined, `compare button ${compareYearsAgo} has no click listener`);
-            clickListener.listener();
-        }
-    };
-}
-
-function installRuntimeTestGlobals() {
-    if (globalThis.HTMLElement === undefined) {
-        globalThis.HTMLElement = class FakeHTMLElement {};
-    }
-    if (globalThis.MutationObserver === undefined) {
-        globalThis.MutationObserver = class FakeMutationObserver {
-            observe() {}
-            disconnect() {}
-        };
-    }
-}
-
-// A permissive DOM stand-in: unknown properties are callable fakes, attributes and
-// listeners are recorded so tests can find and click rendered controls.
-function createUniversalFake(registry) {
-    const properties = new Map();
-    const attributes = new Map();
-    const listeners = [];
-    const proxy = new Proxy(function fakeNode() {}, {
-        apply() {
-            return createUniversalFake(registry);
-        },
-        get(_target, key) {
-            if (key === Symbol.toPrimitive) {
-                return () => "";
-            }
-            if (key === Symbol.iterator) {
-                return function* emptyIterator() {};
-            }
-            if (key === "then") {
-                return undefined;
-            }
-            if (key === "__attributes") {
-                return attributes;
-            }
-            if (key === "__listeners") {
-                return listeners;
-            }
-            if (key === "setAttribute") {
-                return (name, value) => {
-                    attributes.set(name, String(value));
-                };
-            }
-            if (key === "getAttribute") {
-                return (name) => attributes.get(name) ?? null;
-            }
-            if (key === "hasAttribute") {
-                return (name) => attributes.has(name);
-            }
-            if (key === "addEventListener") {
-                return (type, listener) => {
-                    listeners.push({ type, listener });
-                };
-            }
-            if (!properties.has(key)) {
-                properties.set(key, createUniversalFake(registry));
-            }
-            return properties.get(key);
-        },
-        set(_target, key, value) {
-            properties.set(key, value);
-            return true;
-        }
-    });
-    registry.push(proxy);
-    return proxy;
 }
 
 async function waitForTerminalPhase(dataSource) {

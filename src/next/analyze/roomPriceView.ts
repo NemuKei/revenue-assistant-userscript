@@ -1,3 +1,4 @@
+import { describeAmountChange, formatAmount } from "../ui/amount";
 import { createChoiceButtons, getChoiceButtonStyles, type ChoiceButtons } from "../ui/choiceButtons";
 import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
 import { getTableCellStyles, setCell, type CellContent } from "../ui/tableCell";
@@ -24,7 +25,6 @@ import {
     type PriceChart
 } from "./priceComparisonChart";
 import { describeSource, listFilterChoices } from "./priceComparisonView";
-import { describePriceChange, formatPrice } from "./priceFormat";
 import type { RoomPriceCondition } from "./roomPriceConditions";
 
 export const ROOM_PRICE_ROOT_ATTRIBUTE = "data-ra-next-room-prices";
@@ -356,15 +356,15 @@ function describeRow(
     const before = readPrice(facility.id, baseDay);
     const day = baseDay === null ? "" : formatMonthDay(baseDay.date);
     return [
-        { text: formatPrice(entry.price), ...(source === "" ? {} : { tip: source }) },
+        { text: formatAmount(entry.price), ...(source === "" ? {} : { tip: source }) },
         facility.id === OWN_FACILITY_ID || own === entry.price
             ? blank
-            : own === null ? { text: MISSING_VALUE } : describePriceChange(entry.price - own),
+            : own === null ? { text: MISSING_VALUE } : describeAmountChange(entry.price - own),
         ...(baseDay === null ? [] : [before === null
             ? { text: MISSING_VALUE, tip: `${day}の価格はありません` }
             : before === entry.price
                 ? blank
-                : { ...describePriceChange(entry.price - before), tip: `${day}は${formatPrice(before)}円` }])
+                : { ...describeAmountChange(entry.price - before), tip: `${day}は${formatAmount(before)}円` }])
     ];
 }
 

@@ -170,7 +170,7 @@ Nextの競合価格タブと価格推移タブは、2026-12-25の利用者判断
 - booking curveの操作は1つの面で受ける。mouseは最も近い日を、keyboardは左右の矢印キーで1日ずつ選び、`Home` / `End`で両端へ移る。Tab keyで止まるのは1回だけとする。選んだ日の縦線と現在値の四角を表示し、日付、値、差、調整をTooltipと`aria-valuetext`の両方へ出す。値がない系列は行ごと省き、`稼働率`は`全体`の区分だけに出す。Tooltipはmouseではcursor、keyboardでは選んだ日の右へ間隔を空けて置き、browser viewportの端だけでclampする。SVGの読み上げ名は`aria-label`へ置き、browser native Tooltipを発生させるSVG `title`は持たない。
 - 競合価格と価格推移のgraphは同じ部品を使い、booking curveと同じ操作の面、縦線、Tooltip、読み上げ名の作り方に揃える。Tooltipはbrowser viewportの端だけでclampし、browser native Tooltipを発生させるSVG `title`は持たない。縦軸は0から始めず、価格の範囲を切りのよい金額で5段以下に区切る。
 - 価格のgraphの横の位置は実際の日数に比例させ、mouseは最も近い日を選ぶ。日の間隔が不揃いでも、隣の日の値を出さない。
-- booking curve、価格、月次実績のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。booking curveでは、調整した日と今日も現在の線の上に四角で示す。価格では、記録した日が12日以下の場合にすべての点を、それより多い場合に自社の最新の点を四角で示す。線でつながるほかの点には常時markerを置かない。
+- booking curveと価格のgraphでは、前後に値がない点は線分を持たないため、系列色の四角で必ず描く。booking curveでは、調整した日と今日も現在の線の上に四角で示す。価格では、記録した日が12日以下の場合にすべての点を、それより多い場合に自社の最新の点を四角で示す。線でつながるほかの点には常時markerを置かない。
 - 3グラフともmouseだけに依存せず、keyboardで日を選べること、読み上げ名、全値の表を維持する。表示変更を理由に取得対象、API、保存schema、差分補充、retention、Revenue Assistant writeを変更しない。
 
 #### Next rank marker visual / interaction parity (`RAU-UX-168`)
@@ -179,6 +179,25 @@ Nextの競合価格タブと価格推移タブは、2026-12-25の利用者判断
 - Tooltipは、選んだ日に最も近い調整を`調整 12→11 上げ`の形で追記する。調整日が選んだ日と異なる場合は`宿泊29日前`を、確認できる場合は変更者を、かっこ内に添える。
 - Tooltipの位置は`RAU-UX-166` / `RAU-UX-167`の補正を維持し、mouse cursorまたはkeyboardで選んだ位置の右8pxを基準にbrowser viewportだけでclampする。
 - `reflector_name`は個人名になり得るため、確認済みroom eventのoptional stringだけをtrimしてpage-memory modelへ渡し、通常LT / marker Tooltipと同内容のaria labelへ`変更者`として表示する。欠損、空文字、string以外では変更者行を出さない。response、正規化event、変更者をIndexedDB、localStorage、sessionStorage、console、diagnostics、docsへ保存せず、`RAU-RR-66`のrank-learning parser / schema / field allowlistにも追加しない。折りたたみ履歴表の列、欠損markerの非推測、room ID完全一致、取得・API・retention・Revenue Assistant write 0の契約は変更しない。
+
+### Monthly Progress Screen (`RAU-UX-175`)
+
+Nextの月次実績画面（`/monthly-progress/YYYY-MM`）は、2026-12-25の利用者判断により、Classicの配置を基準にせず次の形にする。目的は、先の月が前年より進んでいるか遅れているか、その差が広がっているか縮まっているかを、最初の画面で読めるようにすることである。標準画面は、表示中の月の実績、目標、着地予測、前年比と、今年と前年の積み上がり（`予約日基準`）をすでに出しているため、同じgraphは作らない。
+
+- 表示中の月から4か月先までの5か月を列に並べた表`5か月の予約状況`を1つだけ置く。置き場所は、標準の実績のcardと標準のgraphの間とする。標準のgraphと日別の表を隠す処理、移動する処理、置換する処理は持たない。
+- 行は`販売客室数（室）`、`直近7日の増加（室）`、`平均客室単価（円）`、`売上（万円）`とし、月ごとに`今年`、`前年同時期との差`、`前年比`を並べる。言葉は標準画面に合わせる。差は増加を緑（`#24734B`）、減少を赤（`#B34040`）で示し、0と欠損には色を付けない。
+- `今年`は、データの更新日までに入った予約の合計とする。`前年同時期`は、responseが同じ日付に対応付けた`last_year_sum`とする。`前々年`と`3年前`は、1年前と2年前の宿泊月のresponseにある`last_year_sum`を、月末までの日数が同じ日どうしで比べる。終わった月は月末の値で比べる。
+- `直近7日の増加`は、更新日と7日前の販売客室数の差とし、7日前の記録がない月は`−`とする。`平均客室単価`は売上を販売客室数で割った値とする。比べる値が0以下の場合と、今年の値が負の場合は、`前年比`を`−`とする。
+- 月の名前のすぐ下に、前年同時期との差の過去90日の動きを、月ごとに並べたgraphで示す。縦軸は5か月で共通とし、0の線に`前年と同じ`と書く。線は1本とし、0の線との間を淡く塗り、最新の日を四角で示す。
+- graphに出す項目は、`販売客室数`、`平均客室単価`、`売上`の行を押して選ぶ。行全体を押せ、選んだ行を面で示す。項目の名前はbuttonとし、keyboardでも選べる。既定は`販売客室数`とし、選択はpage内で覚える。どちらかの年が10室に満たない日の単価は、1件の予約で大きく動くため、graphに出さない。
+- graphの操作は1つの面で受け、`RAU-UX-165`と同じ部品を使う。選んだ日の`今年`、`前年同時期`、差を、Tooltipと`aria-valuetext`の両方へ出す。
+- 宿泊月の名前は、その月の標準画面を開くlinkとする。表示中の月だけは文字で示す。
+- 見出しの横の`比べる年`で、`前年`、`前々年`、`3年前`から1つを選ぶ。選ぶと、差、比、graph、見出しの言葉を同時に切り替える。選択は施設ごとに、既存のlocalStorageのkey `revenue-assistant:next:monthly-progress:v1:<facilityId>:compare-years-ago`へ覚える。以前の指標の選択（同じ接頭辞の`secondary-metric`）は読まず、消さない。
+- 取得前から表の行とgraphの高さを確保し、値だけを淡い棒で埋める。値は届いた月から順に出し、graphは5か月がそろってから描く。取得、切替、月の移動、欠損のいずれでもblockの高さを変えない。
+- 取得中や更新中を文で知らせない。取得できない月がある場合と、15秒待っても揃わない場合だけ、見出しの行の右に`取得できない月があります。時間をおいて再読み込みしてください。`と出し、欠損を`−`にする。表示中の施設を確認できない場合は値を消し、`表示中の施設を確認できません。再読み込みしてください。`と出す。
+- 標準のgraphのtabがDOMへ加わった時点で、browserが描画する前にblockを置く。標準の画面で月を移ったときは、同じ施設で読み込み済みの月の値をそのまま出し、足りない月だけを待つ。browserのタブを離れている間は取得だけを止め、blockは残す。日本時間の日付が変わった後と、表示中の施設が変わった後は、最初から読み直す。
+- 表示幅はblockの実効幅で決める。画面幅1440pxで約1,390px、1864pxで約1,820pxである。`前年同時期との差`が入らない幅では`前年との差`と書く。表の最小幅は約1,130pxとし、それより狭い画面では項目の名前の列を残して表の中で横にscrollする。数値は省略しない。
+- 取得API、保存schema、取得数の上限、停止条件は変えない（`月次実績画面の取得と保存の契約`）。画面からRevenue Assistantへ書き込まない。
 
 ### Candidate: Room-Type Booking Curve
 
@@ -512,7 +531,7 @@ BCL-tuned first wave の定義:
 - 競合価格タブは、競合価格 snapshot の保存状態を booking curve warm cache とは別の状態として表示する。対象 stay_date、検索条件 signature、最終保存時刻、前回 snapshot の有無、競合施設数、skip 理由、保存失敗を区別する。競合価格 snapshot を booking curve warm cache の完了定義へ混ぜない。
 - 価格推移タブは、公式 `/api/v1/price_trends` から保存した `price-trend-records` を使う。初回表示では、表示中 stay_date の `roomType = 指定なし`、`mealType = NONE / BREAKFAST / DINNER / BREAKFAST_DINNER`、`guestCount = 1 / 2 / 3 / 4` の 16 request を優先する。これは既定の `部屋タイプ=指定なし`、`食事=指定なし`、人数別 4 panel を先に描画するための最小単位である。Nextは部屋タイプ別scopeをbackgroundで総当たり取得せず、利用者が部屋タイプfilterを明示選択した場合だけ、選択roomの不足する4食事 x 4人数を最大16 request、concurrency 2で取得する。保存済み record は `fetchedAt` を取得時刻として表示できるようにし、89 日より先または `yads` 空配列は対象外理由として扱う。
 - 価格推移タブを開いたとき、同じ facility と stay_date の保存済み `price-trend-records` がある場合は、visible 16 scope の network fetch より先に保存済み graph を表示してよい。ただし `PriceTrendRecord` には batchDateKey がなく freshness policy が未確定であるため、保存済み record があることだけを理由に visible 16 scope の `/api/v1/price_trends` fetch を skip しない。保存済み graph を先に出す間は `保存済み表示・再取得中` と分かる meta を表示し、visible fetch 完了後は取得した record で更新する。
-- 月次実績画面は、現在表示月の snapshot を初回表示の優先対象にし、比較月または future month の prefetch は background 扱いにする。`RAU-MP-03` では、現在表示月の snapshot だけを初回描画の同期対象にし、future month と比較月は background queue で順次取得する。画面上には、現在表示月の保存状態、表示中の月数、background の処理済み件数、対象件数、失敗件数、現在取得中の yearMonth を表示する。これにより、比較月や future month の取得が遅い場合でも、現在表示月の graph を先に確認できる。
+- 月次実績画面は、表示中の月のsnapshotを先に取得し、4か月先までの月と比べる年の月をそのあとに順次取得する。後の月の取得が遅い場合でも、届いた月から値を出す。
 
 ### Sync Timing
 
@@ -689,28 +708,17 @@ Candidate Performance Contracts:
 - `RAU-UX-136` では、料金調整候補から開く competitor preview の初期 roomType filter を `null` / 未指定にした。Analyze 側の競合価格 detail UI は既存どおり初期 filter 未指定を維持する。候補 roomType は note として残し、初期 preview は競合全体の価格帯を見落とさないため全体表示にする。request 件数、保存 schema、query contract、Revenue Assistant write API、rank change payload、candidate scoring / priority / confidence は変更しない。
 - すべての planned performance improvements で、response body、価格詳細、予約情報、顧客情報、施設実データ、Cookie、token、credential は marker / log / storage / docs に保存しない。
 
-月次実績画面 final graph 契約:
+月次実績画面の取得と保存の契約（画面の形は`Monthly Progress Screen`）:
 
 - 月次実績画面の対象 route は `/monthly-progress/YYYY-MM` である。画面ごとの起動境界は `monthlyProgress` module に閉じ、top / analyze の observer、booking curve warm cache、競合価格 snapshot queue、価格推移 queue とは混ぜない。
 - 入力データは `/api/v1/booking_curve/monthly` の response を、`facilityCacheKey x yearMonth x batchDateKey` 単位で保存した `monthly-progress` IndexedDB snapshot である。raw response body 全文、Cookie、token、credential、非公開データは docs や Git 管理へ保存しない。
 - `RAU-MP-09` 以降の Next runtime は、Next 専用 IndexedDB `revenue-assistant-next-monthly-progress` version 1 / `monthly-booking-curve-snapshots` store を書込先とする。record は `facilityId x yearMonth x batchDateKey` の deterministic key、endpoint、query、取得時刻、schema version、runtime validation 後の `salesBased` / `roomBased` 最小 snapshot だけを持ち、同じ key は `add` constraint で上書きしない。Classic の `revenue-assistant-monthly-progress-history` version 1 は作成、upgrade、更新、削除しない。
 - Next store に同じ batch の record がない場合だけ、Classic store の同一 `facilityCacheKey x yearMonth x batchDateKey` primary key を existing-database read-only helper で確認してよい。shape、facility、yearMonth、batchDateKey が完全一致する record だけを memory seed とし、Next store へ一括 copy または seed write しない。過去 batch を現在 batch として再解釈せず、Next record がある場合は常に Next を優先する。
 - before は Classic と Next が Classic DB を共有する状態、after は Classic DB read-only seed + Next 専用 store である。既存 record の migration、削除、再解釈、自動 prune は行わず、retention と過去 batch 比較は別 gate のまま残す。rollback は runtime 接続を既知の版へ戻して Next store を未参照にし、Classic DB と Next DB の browser-local record は削除しない。
-- final graph は既存 Revenue Assistant の予約日基準 chart を置き換えず、その直下に RAU の独立 section として表示する。1 つ目の panel は `販売客室数`、2 つ目の panel は `販売単価` または `売上` の切替表示とする。
-- 横軸は日別 booking curve と同じ LT bucket を使う。表示 tick は `360 / 270 / 180 / 120 / 90 / 60 / 45 / 30 / 21 / 14 / 7 / 3 / ACT` を基本にする。`ACT` は対象月末日を anchor とした最終実績であり、現在表示月がまだ月末に到達していない場合は this year の `ACT` を未観測として扱う。
-- 表示対象月は、route の現在表示月から未来 4 か月までを同じ graph section に出す。各月は色を分けて表示し、tooltip では月、LT、対象日、値、前年同日または前年同 bucket との比率を確認できるようにする。
-- 比較切替は、route の表示月を基準にした絶対年（例: `2026-08` では `2025年`、`2024年`、`2023年`）から 1 つを選ぶ。表示月と未来4か月が年をまたぐ場合（9〜12月の表示月）は、各月の比較年が1つの絶対年に揃わないため、切替、注記、panel見出しは `前年`、`前々年`、`3年前` の相対表記にする。内部の compare mode は従来どおり 1年前、2年前、3年前を表し、未来月を含む各系列と Tooltip では個別の比較対象月を使う。現年は月別の太い実線、選択中の比較年は同じ月色の破線とし、比較対象月の snapshot が未保存または取得失敗の場合は、その比較線だけを欠損として扱って現在表示月の線を消さない。5 か月 x 複数比較年を同時表示する高密度化は行わない。
-- 読み込み優先順位は、まず route の現在表示月、次に同じ graph section に出す未来 4 か月、最後に選択中 compare mode で必要な前年、前々年、3年前の比較月とする。現在表示月が描画可能な場合は、比較月または future month の取得完了を待たずに section を表示する。
-- 読み込み状態は、現在表示月を `取得中`、`保存済み`、`保存済みだが比較不足`、`取得失敗`、`対象外` に分ける。background 対象は、対象月、比較月、処理済み件数、対象件数、失敗件数、現在取得中の yearMonth を表示できる形にする。`RAU-MP-03` の初期実装では、現在表示月が保存済みで比較値が不足している場合に `保存済み・比較不足あり` と表示し、background queue は `background 取得中 processed / total・現在 YYYY-MM・失敗 n` または `background 完了 processed / total・失敗 n` と表示する。
-- Next root は、月次routeと標準の予約日基準chart hostを確認できた時点で標準chart直下へ1件だけ置き、facility context、batch date、current month snapshotの確定前から表示する。初期表示は `月次データを準備しています` と、`画面情報を確認中`、`施設を確認中`、`現在月を取得中` の現在段階を `role=status` / `aria-live=polite` で示す。取得完了前のpanelは値や線を推測せずskeletonとして表示し、標準chartを隠さない。更新日、施設、response、保存のいずれかを確認できない場合もrootを空白のまま削除せず、停止理由と標準chartを継続利用できることを表示する。route外、document hidden、標準chart host消失時だけrootをcleanupする。
-- Next の default compare は前年とし、各対象月 response 内の `last_year_sum` を使うため前年比較だけを理由に別月を取得しない。初回は facility context GET を最大 1 回とし、APIの施設名が可視な施設文脈と一致しない場合、または可視な施設文脈を確認できない場合はmonthly GETと保存を開始しない。monthly GET は現在表示月 1 回 + 不足している未来 4か月の最大5回とし、現在表示月の後は100ms以上の開始間隔で直列取得する。batchDateKeyは、画面で観測できる `最終データ更新` を第1候補とする。標準月次画面がそのラベルをDOMへ出さない場合だけ、施設文脈一致後の現在表示月GET 1回から、runtime validation済みresponseの `updated_at` `YYYY-MM-DD` をbatchDateKeyへ変換する。このGETはbatch確認専用の追加requestにせず、同じresponseを現在表示月snapshot候補として使う。batch確定後にNext / Classicの同一primary keyを読み、完全一致recordがあれば既存優先でresponseを上書き保存せず、なければNext storeへadd-onlyで保存する。`updated_at`が欠損または不正な場合は実行日や系列末日から推測せず、未来月GETと保存を開始しない。このfallbackを含めても初回monthly GETは最大5、同じ `facility x route month x batchDateKey` sessionで比較年をすべて切り替えてもunique yearMonthごとに1回、最大15回とする。ただしhidden documentやchart非表示で中断（abort）した月は失敗として記録せず、再表示時に未取得月として再開してよい。この場合も実際に開始したmonthly GETの合計で最大15回を守る。401 / 403 / 429はpage reloadまで解除せず、比較年やmetricの切替、route月やbatchの変更でもfacility / monthly GETを再開しない。停止後は保存済みsnapshotだけで表示を切り替える。表示中の施設labelが取得済みfacilityと一致しなくなった場合は、旧施設のsnapshotを破棄して保存も行わず、同じroute月とbatchのあいだは追加GETせずに施設不一致を表示する。前々年は対象月の前年 snapshot、3年前は対象月の2年前 snapshotに含まれる `last_year_sum` を使う。401 / 403 / 429 は即停止、その他の連続3 errorで停止し、同一sessionの自動retry、別route / hidden documentでの継続、Revenue Assistant writeを行わない。
-- 比較年と `販売単価 / 売上` の選択は Next 専用 localStorage namespace `revenue-assistant:next:monthly-progress:v1:<facilityId>:` に保存する。hover / focus / tap の active LT と tooltip 座標は ephemeral state とし、保存しない。
-- 表示品質確認用の `dev/fixtures/next-monthly-progress/` は query `state=bootstrap-loading|loading|empty|current-only|compare-shortage|partial-failure` で合成状態を切り替える。production entryへfixture moduleや切替keyを含めず、raw response body、Cookie、token、credential、非公開データを使わない。fixtureはnetwork acquisitionとIndexedDB writeを開始せず、合成view modelだけでroot直後の画面 / 施設 / 更新日確認中、current snapshot取得中、取得完了後の空状態、現在月のみ保存済み、比較不足、一部取得失敗の表示を確認する。
-- 月次実績画面の次段階候補は、`過去 batch 履歴比較`、`日次差分表示`、`表示密度調整` の 3 つに分けて扱う。最初に実装する候補は `日次差分表示` とする。理由は、既存の `monthly-progress` snapshot と LT bucket view model だけで入力が閉じ、過去 batch 間比較のような保存世代管理を増やさずに、利用者が月内の増減日を読めるようにできるためである。
-- `日次差分表示` の入力は、`facilityCacheKey x yearMonth x batchDateKey` の保存済み monthly snapshot と、既存の month-end anchor に変換した LT bucket 系列である。処理は、同じ表示月の連続する予約日または LT bucket の差分を計算し、増加、減少、変化なし、未観測を UI 表示用の view model へ変換する。出力は、既存 `LTブッキングカーブ` section 内の補助表示として、対象月、LT bucket、対象日、差分方向、差分量の表示有無、未観測理由を持つ。初期実装では `販売客室数` の現年系列だけを対象にし、隣り合う観測済み LT bucket の差分を `日次差分` table に表示する。raw monthly API response body、Cookie、token、credential、非公開データは保存または docs 化しない。
-- `日次差分` table は、表示密度を抑えるため、route の現在表示月だけを行として表示する。未来月と比較月の差分は、既存 graph と tooltip で確認する対象に留め、日次差分 table へ同時に並べない。table 上部には、現在表示月の `増加`、`減少`、`変化なし`、`未観測` の件数 summary を表示する。初期表示では、利用者が最初に確認すべき `増加` と `減少` の行だけを table に出し、`変化なし` と `未観測` は件数 summary と展開領域で確認できるようにする。これにより、対象月から未来 4 か月までの全 LT bucket を一度に表示して行数が増えすぎる状態と、変化のない行が増減行より先に目に入る状態を避ける。表示密度調整は UI 表示だけの変更であり、monthly snapshot schema、API request 範囲、background prefetch、過去 batch 履歴比較、料金調整候補 scoring には接続しない。
-- `過去 batch 履歴比較` は、同じ `yearMonth` の複数 `batchDateKey` snapshot を比較するため、保存世代の選択、古い snapshot の保持方針、比較基準 batch の表示が必要である。これは `日次差分表示` より保存単位と UI 説明が増えるため、月次画面の次段階 1 件目にはしない。
-- `表示密度調整` は、系列数、tooltip 情報量、panel 配置、既存 Revenue Assistant chart との距離を調整する UI task とする。入力データの追加は伴わないため、日次差分表示または過去 batch 比較で情報量が増えた後に必要性を再判断する。
+- 読み込む順は、まずrouteの表示中の月、次に4か月先までの月、最後に選んだ比べる年に必要な月とする。
+- Next の default compare は前年とし、各対象月 response 内の `last_year_sum` を使うため前年比較だけを理由に別月を取得しない。初回は facility context GET を最大 1 回とし、APIの施設名が可視な施設文脈と一致しない場合、または可視な施設文脈を確認できない場合はmonthly GETと保存を開始しない。monthly GET は現在表示月 1 回 + 不足している未来 4か月の最大5回とし、現在表示月の後は100ms以上の開始間隔で直列取得する。batchDateKeyは、画面で観測できる `最終データ更新` を第1候補とする。標準月次画面がそのラベルをDOMへ出さない場合だけ、施設文脈一致後の現在表示月GET 1回から、runtime validation済みresponseの `updated_at` `YYYY-MM-DD` をbatchDateKeyへ変換する。このGETはbatch確認専用の追加requestにせず、同じresponseを現在表示月snapshot候補として使う。batch確定後にNext / Classicの同一primary keyを読み、完全一致recordがあれば既存優先でresponseを上書き保存せず、なければNext storeへadd-onlyで保存する。`updated_at`が欠損または不正な場合は実行日や系列末日から推測せず、未来月GETと保存を開始しない。このfallbackを含めても初回monthly GETは最大5、同じ `facility x route month x batchDateKey` sessionで比較年をすべて切り替えてもunique yearMonthごとに1回、最大15回とする。ただしhidden documentやchart非表示で中断（abort）した月は失敗として記録せず、再表示時に未取得月として再開してよい。この場合も実際に開始したmonthly GETの合計で最大15回を守る。401 / 403 / 429はpage reloadまで解除せず、比較年やmetricの切替、route月やbatchの変更でもfacility / monthly GETを再開しない。停止後は保存済みsnapshotだけで表示を切り替える。表示中の施設labelが取得済みfacilityと一致しなくなった場合は、旧施設のsnapshotを破棄して保存も行わない。標準画面が別の施設の表示に変わった場合は、施設の確認から1回だけ読み直す（`RAU-UX-175`）。それでも一致しない場合は、表示中の施設が再び変わるまで追加GETせずに施設不一致を表示する。前々年は対象月の前年 snapshot、3年前は対象月の2年前 snapshotに含まれる `last_year_sum` を使う。401 / 403 / 429 は即停止、その他の連続3 errorで停止し、同一sessionの自動retry、別route / hidden documentでの継続、Revenue Assistant writeを行わない。
+- 表示の確認には`dev/fixtures/next-monthly-progress/`を使う。取得の入口だけを合成データに差し替え、取得の順序、上限、停止、保存は配信するcodeと同じものを通す。production entryへfixture moduleや切替keyを含めず、raw response body、Cookie、token、credential、非公開データを使わない。
+- 同じ `yearMonth` の複数 `batchDateKey` snapshot の比較は、保存世代の選択、古い snapshot の保持方針、比較基準の表示を決める必要があるため、別taskとする。
 - 既存 snapshot schema migration、料金調整候補 scoring への接続、月次実績の rank recommendation 入力化は別 task とする。
 
 2026-04-30 の Chrome CDP 観測結果:

@@ -1,3 +1,4 @@
+import { describeAmountChange, formatAmount } from "../ui/amount";
 import { createChoiceButtons, getChoiceButtonStyles, type Choice, type ChoiceButtons } from "../ui/choiceButtons";
 import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
 import { getTableCellStyles, type CellContent } from "../ui/tableCell";
@@ -31,7 +32,6 @@ import {
     type PriceChart
 } from "./priceComparisonChart";
 import { sortPriceConditionNames, type PriceConditionFilters } from "./priceConditionFilter";
-import { describePriceChange, formatPrice } from "./priceFormat";
 
 export const PRICE_BASE_ATTRIBUTE = "data-ra-next-price-base";
 export const PRICE_FACILITY_ATTRIBUTE = "data-ra-next-price-facility";
@@ -415,7 +415,7 @@ function describeCell(
     if (entry === null) {
         return NO_PRICE;
     }
-    const price = formatPrice(entry.price);
+    const price = formatAmount(entry.price);
     const source = describeSource(entry, choices);
     const baseDay = findBaseDay(comparison.days, choices.base);
     if (baseDay === null && facility.id === OWN_FACILITY_ID) {
@@ -425,9 +425,9 @@ function describeCell(
         ? comparison.read(guestCount, OWN_FACILITY_ID, latest)
         : comparison.read(guestCount, facility.id, baseDay);
     const baseName = baseDay === null ? "自社" : nameBaseDay(baseDay, comparison.days, axis);
-    const basePrice = baseEntry === null ? `${baseName}の価格はありません` : `${baseName}は${formatPrice(baseEntry.price)}円`;
+    const basePrice = baseEntry === null ? `${baseName}の価格はありません` : `${baseName}は${formatAmount(baseEntry.price)}円`;
     const difference = baseEntry === null ? null : entry.price - baseEntry.price;
-    const change = difference === null ? { text: MISSING_VALUE } : describePriceChange(difference);
+    const change = difference === null ? { text: MISSING_VALUE } : describeAmountChange(difference);
     const tip = joinSentences(source, basePrice);
     const spokenChange = difference === null
         ? ""
@@ -582,7 +582,7 @@ function createPriceTable(
                 const entry = comparison.read(choices.guestCount, facility.id, day);
                 const tip = entry === null ? "" : describeSource(entry, choices);
                 return {
-                    text: entry === null ? MISSING_VALUE : formatPrice(entry.price),
+                    text: entry === null ? MISSING_VALUE : formatAmount(entry.price),
                     ...(tip === "" ? {} : { tip })
                 };
             })

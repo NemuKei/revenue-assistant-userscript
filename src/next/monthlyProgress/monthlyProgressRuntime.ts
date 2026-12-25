@@ -1,28 +1,30 @@
-import { detectLegacyClassicRuntime } from "../runtimeLease";
+import { getJstTodayDate } from "../jstToday";
+import { hasLiveFacilityContextLabel, readLiveFacilityContextHints } from "../live/liveCalendarDomAdapter";
 import { shouldReconcileForDomMutations } from "../runtimeDomMutation";
+import { detectLegacyClassicRuntime } from "../runtimeLease";
+import { createWaitTimer } from "../ui/waitTimer";
+import { createNextMonthlyProgressDataSource, type NextMonthlyProgressDataSource } from "./monthlyProgressDataSource";
+import { buildMonthlyProgressMonths, type MonthlyProgressMetric, type MonthlyProgressMonth } from "./monthlyProgressFigures";
 import {
-    buildNextMonthlyProgressViewModel,
     parseNextMonthlyProgressRoute,
     type NextMonthlyProgressCompareYearsAgo,
-    type NextMonthlyProgressSecondaryMetric
+    type NextMonthlyProgressDataSnapshot
 } from "./monthlyProgressModel";
 import {
-    createNextMonthlyProgressDataSource,
-    type NextMonthlyProgressDataSource,
-    type NextMonthlyProgressDataLoadResult
-} from "./monthlyProgressDataSource";
-import {
+    createMonthlyProgressView,
+    ensureNextMonthlyProgressStyles,
     NEXT_MONTHLY_PROGRESS_ROOT_ATTRIBUTE,
-    removeNextMonthlyProgressArtifacts,
-    renderNextMonthlyProgressLoadingState,
-    renderNextMonthlyProgressView
+    removeNextMonthlyProgressArtifacts
 } from "./monthlyProgressView";
 
-const NEXT_MONTHLY_PROGRESS_STATE_ATTRIBUTE = "data-ra-next-monthly-progress-state";
-const MONTHLY_PROGRESS_RESERVATION_CHART_TEST_ID =
-    "chart-content-numberOfRoomsSold-dateOfReservationBasis";
-const MONTHLY_PROGRESS_PREFERENCE_PREFIX = "revenue-assistant:next:monthly-progress:v1:";
+const STATE_ATTRIBUTE = "data-ra-next-monthly-progress-state";
+const CHART_TABS_SELECTOR = '[data-testid="chart-tabs"]';
+const PREFERENCE_PREFIX = "revenue-assistant:next:monthly-progress:v1:";
 const FACILITY_CONTEXT_MISMATCH = "facility-context-mismatch";
+/** The names in the header can change for other reasons, so the facility is not asked for again and again. */
+const FACILITY_RETRY_LIMIT = 3;
+const UNREAD_MONTHS = "取得できない月があります。時間をおいて再読み込みしてください。";
+const UNKNOWN_FACILITY = "表示中の施設を確認できません。再読み込みしてください。";
 
 export interface NextMonthlyProgressRuntimeHandle {
     reconcile(): void;
@@ -35,62 +37,76 @@ export interface StartNextMonthlyProgressRuntimeOptions {
     resolveYearMonth?: (location: Location) => string | null;
 }
 
-interface MonthlyProgressMountTarget {
-    insertBefore: ChildNode | null;
-    parent: HTMLElement;
-}
+type KnownMonths = Pick<NextMonthlyProgressDataSnapshot, "batchDateKey" | "facilityId" | "facilityLabel" | "records">;
 
+/** Shows how the bookings of the displayed month and the four after it stand against the year before. */
 export function startNextMonthlyProgressRuntime(
     documentHost: Document = document,
     windowHost: Window = window,
     options: StartNextMonthlyProgressRuntimeOptions = {}
 ): NextMonthlyProgressRuntimeHandle {
-    const dataSource = options.dataSource ?? createNextMonthlyProgressDataSource({
-        documentHost,
-        windowHost
-    });
+    const dataSource = options.dataSource ?? createNextMonthlyProgressDataSource({ documentHost, windowHost });
     const resolveYearMonth = options.resolveYearMonth
         ?? ((location: Location) => parseNextMonthlyProgressRoute(location.pathname));
-    const resolveBatchDateKey = options.resolveBatchDateKey
-        ?? resolveNextMonthlyProgressBatchDateKey;
-    let activeYearMonth: string | null = null;
-    let activeBatchDateKey: string | null = null;
-    let activeFacilityId: string | null = null;
-    let compareYearsAgo: NextMonthlyProgressCompareYearsAgo = 1;
-    let secondaryMetric: NextMonthlyProgressSecondaryMetric = "unit-price";
-    let preferencesLoaded = false;
-    let compareChangedBeforePreferences = false;
-    let root: HTMLElement | null = null;
-    let loadGeneration = 0;
-    let loadPending = false;
-    let acquisitionInterrupted = false;
-    let reconcileTimer: number | null = null;
-    let refreshTimer: number | null = null;
+    const resolveBatchDateKey = options.resolveBatchDateKey ?? resolveNextMonthlyProgressBatchDateKey;
+    const view = createMonthlyProgressView(documentHost, { onMetric: chooseMetric, onYears: chooseYears });
+    const storage = windowHost.localStorage;
     let stopped = false;
+    let yearMonth: string | null = null;
+    /** The JST day on which the months were read. */
+    let day = "";
+    let metric: MonthlyProgressMetric = "rooms";
+    /** Null until the user presses a button on this page. The stored choice of the facility counts until then. */
+    let pressedYears: NextMonthlyProgressCompareYearsAgo | null = null;
+    /** Months of the same facility that were read before another month was opened. */
+    let known: KnownMonths | null = null;
+    /** "following": the displayed month was answered, and the others follow one by one. */
+    let loadStatus: "asked" | "failed" | "following" | "idle" = "idle";
+    let loadGeneration = 0;
+    /** The names in the header while the facility of our own request was not among them. */
+    let unmatchedNames: string | null = null;
+    let facilityRetryCount = 0;
+    let months: readonly MonthlyProgressMonth[] = [];
+    let monthInputs: readonly unknown[] = [];
+    let renderedWidth = 0;
+    let renderedMarker = "loading";
+    let reconcileTimer: number | null = null;
+    let renderTimer: number | null = null;
+    const wait = createWaitTimer(windowHost, render);
     const abortController = new AbortController();
+    // The callback only asks for the next frame, because redrawing changes what is observed.
+    const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(() => {
+        if (view.root.isConnected && view.root.clientWidth !== renderedWidth) {
+            render();
+        }
+    }));
     const observer = new MutationObserver((records) => {
-        if (shouldReconcileForDomMutations(records)) {
+        if (!shouldReconcileForDomMutations(records)) {
+            return;
+        }
+        if (isOutOfStep()) {
+            reconcile();
+        } else if (yearMonth !== null) {
             scheduleReconcile();
         }
     });
-    const unsubscribe = dataSource.subscribe(scheduleRefresh);
+    const unsubscribe = dataSource.subscribe(() => {
+        wait.extend();
+        scheduleRender();
+    });
 
-    documentHost.addEventListener("click", scheduleReconcile, {
-        capture: true,
-        signal: abortController.signal
-    });
-    documentHost.addEventListener("visibilitychange", scheduleReconcile, {
-        signal: abortController.signal
-    });
-    windowHost.addEventListener("load", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("pageshow", scheduleReconcile, { signal: abortController.signal });
-    windowHost.addEventListener("popstate", scheduleReconcile, { signal: abortController.signal });
+    const { signal } = abortController;
+    documentHost.addEventListener("visibilitychange", scheduleReconcile, { signal });
+    windowHost.addEventListener("load", scheduleReconcile, { signal });
+    windowHost.addEventListener("pageshow", scheduleReconcile, { signal });
+    windowHost.addEventListener("popstate", scheduleReconcile, { signal });
     observer.observe(documentHost.body, {
         attributeFilter: ["aria-hidden", "class", "data-testid", "hidden", "inert", "style"],
         attributes: true,
         childList: true,
         subtree: true
     });
+    resizeObserver.observe(view.root);
     reconcile();
 
     return { reconcile, stop };
@@ -103,211 +119,232 @@ export function startNextMonthlyProgressRuntime(
             stop("suspended-classic-detected");
             return;
         }
-        const yearMonth = resolveYearMonth(windowHost.location);
+        const nextYearMonth = resolveYearMonth(windowHost.location);
+        if (nextYearMonth === null) {
+            leave();
+            return;
+        }
+        const isNew = nextYearMonth !== yearMonth || day !== getJstTodayDate() || hasFacilityChanged();
+        if (isNew) {
+            open(nextYearMonth);
+        }
+        const isHidden = documentHost.visibilityState === "hidden";
+        if (isHidden) {
+            // The list stays, so the page is the same when it is shown again.
+            pause();
+        }
+        const area = findMonthlyChartArea(documentHost);
+        if (area === null) {
+            // The standard page is between two months. What was asked for is of use when the charts come back.
+            view.root.remove();
+            setMarker("waiting-native-monthly-chart");
+            return;
+        }
+        const isInPlace = isPlacedBefore(area);
+        if (!isInPlace) {
+            mount(area);
+        }
+        const isDue = !isHidden && loadStatus === "idle";
+        if (isDue) {
+            load();
+        }
+        if (isNew || !isInPlace || isDue) {
+            render();
+        }
+        setMarker(isHidden ? "suspended-hidden" : renderedMarker);
+    }
+
+    /** The list comes and goes with the standard charts before the browser draws them. */
+    function isOutOfStep(): boolean {
+        if (resolveYearMonth(windowHost.location) !== yearMonth) {
+            return true;
+        }
         if (yearMonth === null) {
-            suspendRoute("suspended-route");
-            return;
+            return false;
         }
-        const target = resolveNextMonthlyProgressMountTarget(documentHost);
-        if (documentHost.visibilityState === "hidden" || target === null) {
-            if (loadPending || isAcquisitionInProgress()) {
-                acquisitionInterrupted = true;
-            }
-            loadGeneration += 1;
-            loadPending = false;
-            dataSource.cancel();
-            removeRoot();
-            setState(target === null ? "waiting-native-monthly-chart" : "suspended-hidden");
-            return;
-        }
-        ensureRoot(target);
-        const observedBatchDateKey = resolveBatchDateKey(documentHost);
-        const contextChanged = activeYearMonth !== yearMonth
-            || (observedBatchDateKey !== null && activeBatchDateKey !== observedBatchDateKey);
-        if (contextChanged) {
-            loadGeneration += 1;
-            loadPending = false;
-            dataSource.reset();
-            activeYearMonth = yearMonth;
-            activeBatchDateKey = observedBatchDateKey;
-            activeFacilityId = null;
-            compareYearsAgo = 1;
-            secondaryMetric = "unit-price";
-            preferencesLoaded = false;
-            compareChangedBeforePreferences = false;
-            acquisitionInterrupted = false;
-        }
-        if (contextChanged || dataSource.snapshot() === null) {
-            renderLoadingState();
-            loadData();
-        } else if (acquisitionInterrupted) {
-            // Hiding the page cancelled an in-flight acquisition. Resume it; the data
-            // source skips months that are already stored or recorded as failed.
-            // Start the load first: it synchronously drops the snapshot when the
-            // visible facility changed, so the previous facility is never re-rendered.
-            loadData();
-            renderSnapshot();
-            if (loadPending) {
-                setState("loading");
-            }
-        } else {
-            renderSnapshot();
-        }
+        const area = findMonthlyChartArea(documentHost);
+        return area === null ? view.root.isConnected : !isPlacedBefore(area);
     }
 
-    function isAcquisitionInProgress(): boolean {
-        const phase = dataSource.snapshot()?.progress.phase;
-        return phase === "loading-current" || phase === "background";
+    function isPlacedBefore(area: HTMLElement): boolean {
+        return view.root.isConnected && view.root.nextElementSibling === area;
     }
 
-    function loadData(): void {
-        if (activeYearMonth === null || loadPending) {
-            // A pending load re-checks compareYearsAgo when it settles.
+    function mount(area: HTMLElement): void {
+        for (const other of documentHost.querySelectorAll(`[${NEXT_MONTHLY_PROGRESS_ROOT_ATTRIBUTE}]`)) {
+            if (other !== view.root) {
+                other.remove();
+            }
+        }
+        ensureNextMonthlyProgressStyles(documentHost);
+        area.before(view.root);
+    }
+
+    /** After a change of the month four of the five months are usually known already. */
+    function open(nextYearMonth: string): void {
+        const today = getJstTodayDate();
+        const previous = readKnownMonths();
+        const isSameFacility = previous !== null
+            && hasLiveFacilityContextLabel(readLiveFacilityContextHints(documentHost), previous.facilityLabel);
+        known = isSameFacility && day === today ? previous : null;
+        if (previous !== null && !isSameFacility) {
+            pressedYears = null;
+        }
+        cancelLoad();
+        dataSource.reset();
+        unmatchedNames = null;
+        yearMonth = nextYearMonth;
+        day = today;
+    }
+
+    function readKnownMonths(): KnownMonths | null {
+        const snapshot = dataSource.snapshot();
+        if (snapshot === null) {
+            return known;
+        }
+        const isRead = new Set(snapshot.records.map((record) => record.yearMonth));
+        const others = known?.records.filter((record) => !isRead.has(record.yearMonth)) ?? [];
+        return { ...snapshot, records: [...snapshot.records, ...others] };
+    }
+
+    /** True when the page shows another facility than the one that was read, or was looked for in vain. */
+    function hasFacilityChanged(): boolean {
+        const names = readLiveFacilityContextHints(documentHost);
+        // Without any name the header is only being redrawn.
+        if (names.length === 0) {
+            return false;
+        }
+        if (unmatchedNames !== null) {
+            if (names.join("\n") === unmatchedNames || facilityRetryCount >= FACILITY_RETRY_LIMIT) {
+                return false;
+            }
+            facilityRetryCount += 1;
+            return true;
+        }
+        const label = readKnownMonths()?.facilityLabel;
+        return label !== undefined && !hasLiveFacilityContextLabel(names, label);
+    }
+
+    function load(): void {
+        if (yearMonth === null) {
             return;
         }
-        acquisitionInterrupted = false;
-        const yearMonth = activeYearMonth;
-        const batchDateKey = activeBatchDateKey;
-        const requestedCompare = compareYearsAgo;
+        const years = readYears();
         const generation = ++loadGeneration;
-        loadPending = true;
-        setState("loading");
-        if (dataSource.snapshot() === null) {
-            renderLoadingState();
-        }
-        void dataSource.load(yearMonth, batchDateKey, requestedCompare).then((result) => {
-            if (
-                stopped
-                || generation !== loadGeneration
-                || activeYearMonth !== yearMonth
-            ) {
+        loadStatus = "asked";
+        wait.start();
+        void dataSource.load(yearMonth, resolveBatchDateKey(documentHost), years).then((result) => {
+            if (stopped || generation !== loadGeneration) {
                 return;
             }
-            loadPending = false;
-            applyLoadResult(result);
-        }).finally(() => {
-            if (generation === loadGeneration) {
-                loadPending = false;
-            }
-        });
-    }
-
-    function applyLoadResult(result: NextMonthlyProgressDataLoadResult): void {
-        if (result.status === "error") {
-            if (result.reason === "facility-context-mismatch") {
-                forgetFacility();
-            }
-            if (result.reason !== "aborted") {
-                renderRuntimeError(result.reason);
-                setState(`error-${result.reason}`);
-            }
-            return;
-        }
-        activeBatchDateKey = result.snapshot.batchDateKey;
-        activeFacilityId = result.snapshot.facilityId;
-        if (!preferencesLoaded) {
-            preferencesLoaded = true;
-            const preferences = readNextMonthlyProgressPreferences(
-                windowHost.localStorage,
-                result.snapshot.facilityId
-            );
-            secondaryMetric = preferences.secondaryMetric;
-            if (compareChangedBeforePreferences) {
-                // The user picked a compare year before the facility was known.
-                savePreferences(result.snapshot.facilityId);
-            } else {
-                compareYearsAgo = preferences.compareYearsAgo;
-            }
-        }
-        renderSnapshot();
-        if (result.snapshot.compareYearsAgo !== compareYearsAgo) {
-            // The compare year changed while this load was pending.
-            loadData();
-        }
-    }
-
-    function renderSnapshot(): void {
-        const snapshot = dataSource.snapshot();
-        if (root === null || snapshot === null) {
-            return;
-        }
-        if (snapshot.progress.stopReason === FACILITY_CONTEXT_MISMATCH) {
-            // A write was refused because the visible facility changed: do not keep
-            // showing the previous facility's chart.
-            forgetFacility();
-            renderRuntimeError(FACILITY_CONTEXT_MISMATCH);
-            setState(`error-${FACILITY_CONTEXT_MISMATCH}`);
-            return;
-        }
-        const model = buildNextMonthlyProgressViewModel({
-            data: snapshot,
-            secondaryMetric
-        });
-        renderNextMonthlyProgressView({
-            model,
-            onCompareChange(nextCompare) {
-                compareYearsAgo = nextCompare;
-                if (!preferencesLoaded) {
-                    compareChangedBeforePreferences = true;
+            if (result.status === "error") {
+                loadStatus = "failed";
+                if (result.reason === FACILITY_CONTEXT_MISMATCH) {
+                    // Nothing of the facility read before may stay under the name of another one.
+                    known = null;
+                    unmatchedNames = readLiveFacilityContextHints(documentHost).join("\n");
                 }
-                savePreferences(activeFacilityId);
-                loadData();
-            },
-            onSecondaryMetricChange(nextMetric) {
-                secondaryMetric = nextMetric;
-                savePreferences(activeFacilityId);
-                renderSnapshot();
-            },
-            root
+                wait.clear();
+                render();
+                return;
+            }
+            loadStatus = "following";
+            facilityRetryCount = 0;
+            const { facilityId } = result.snapshot;
+            if (known !== null && known.facilityId !== facilityId) {
+                known = null;
+            }
+            if (pressedYears !== null) {
+                writeMonthlyProgressYears(storage, facilityId, pressedYears);
+            }
+            if (readYears() !== years) {
+                // The choice of the facility was not known before.
+                load();
+            }
+            render();
         });
-        setState(model.progress.phase === "complete" ? "ready" : `ready-${model.progress.phase}`);
     }
 
-    function forgetFacility(): void {
-        // Preferences belong to the previous facility and must not be written again.
-        activeFacilityId = null;
-        preferencesLoaded = false;
-        compareChangedBeforePreferences = false;
+    /** A month that was interrupted is asked for again, the stored ones are not. */
+    function pause(): void {
+        if (loadStatus === "asked" || (loadStatus === "following" && !hasSourceEnded())) {
+            cancelLoad();
+        }
     }
 
-    function savePreferences(facilityId: string | null): void {
-        if (facilityId === null) {
+    function cancelLoad(): void {
+        loadGeneration += 1;
+        loadStatus = "idle";
+        wait.clear();
+        dataSource.cancel();
+    }
+
+    function hasSourceEnded(): boolean {
+        const snapshot = dataSource.snapshot();
+        return snapshot !== null
+            && snapshot.compareYearsAgo === readYears()
+            && (snapshot.progress.phase === "complete" || snapshot.progress.phase === "stopped");
+    }
+
+    function render(): void {
+        if (stopped || yearMonth === null || !view.root.isConnected) {
             return;
         }
-        writeNextMonthlyProgressPreferences(windowHost.localStorage, facilityId, {
+        const source = readKnownMonths();
+        const compareYearsAgo = readYears();
+        const inputs = [yearMonth, compareYearsAgo, source?.batchDateKey, ...source?.records ?? []];
+        if (inputs.length !== monthInputs.length || inputs.some((input, index) => input !== monthInputs[index])) {
+            monthInputs = inputs;
+            months = buildMonthlyProgressMonths({
+                batchDateKey: source?.batchDateKey ?? null,
+                compareYearsAgo,
+                records: source?.records ?? [],
+                routeYearMonth: yearMonth
+            });
+        }
+        const isComplete = months.every(({ isBeforeRead, isNowRead }) => isBeforeRead && isNowRead);
+        const hasEnded = loadStatus === "failed"
+            || (loadStatus === "following" && hasSourceEnded())
+            || (loadStatus !== "idle" && wait.expired);
+        if (isComplete || hasEnded) {
+            wait.clear();
+        }
+        renderedWidth = view.root.clientWidth;
+        view.render({
+            batchDateKey: source?.batchDateKey ?? null,
             compareYearsAgo,
-            secondaryMetric
+            isSettled: isComplete || hasEnded,
+            metric,
+            months,
+            notice: isComplete || !hasEnded ? null : unmatchedNames === null ? UNREAD_MONTHS : UNKNOWN_FACILITY,
+            width: renderedWidth
         });
+        renderedMarker = isComplete ? "ready" : hasEnded ? "incomplete" : "loading";
+        setMarker(renderedMarker);
     }
 
-    function renderLoadingState(): void {
-        if (root === null || activeYearMonth === null) {
+    function chooseMetric(nextMetric: MonthlyProgressMetric): void {
+        metric = nextMetric;
+        render();
+    }
+
+    function chooseYears(years: NextMonthlyProgressCompareYearsAgo): void {
+        if (years === readYears()) {
             return;
         }
-        renderNextMonthlyProgressLoadingState({
-            root,
-            routeYearMonth: activeYearMonth,
-            stage: activeBatchDateKey === null ? "checking-context" : "loading-current"
-        });
-        setState(activeBatchDateKey === null ? "loading-context" : "loading-current");
+        pressedYears = years;
+        const facilityId = readKnownMonths()?.facilityId;
+        if (facilityId !== undefined) {
+            writeMonthlyProgressYears(storage, facilityId, years);
+        }
+        load();
+        render();
     }
 
-    function ensureRoot(target: MonthlyProgressMountTarget): void {
-        const candidates = Array.from(documentHost.querySelectorAll<HTMLElement>(
-            `[${NEXT_MONTHLY_PROGRESS_ROOT_ATTRIBUTE}]`
-        ));
-        for (const duplicate of candidates.slice(1)) {
-            duplicate.remove();
-        }
-        root = candidates[0] ?? documentHost.createElement("section");
-        root.setAttribute(NEXT_MONTHLY_PROGRESS_ROOT_ATTRIBUTE, "");
-        if (!isNextMonthlyProgressRootPlaced(root, target)) {
-            const insertBefore = target.insertBefore === root
-                ? root.nextSibling
-                : target.insertBefore;
-            root.remove();
-            target.parent.insertBefore(root, insertBefore);
-        }
+    function readYears(): NextMonthlyProgressCompareYearsAgo {
+        const facilityId = readKnownMonths()?.facilityId;
+        return pressedYears
+            ?? (facilityId === undefined ? 1 : readMonthlyProgressYears(storage, facilityId));
     }
 
     function scheduleReconcile(): void {
@@ -320,113 +357,58 @@ export function startNextMonthlyProgressRuntime(
         }, 0);
     }
 
-    function scheduleRefresh(): void {
-        if (stopped || refreshTimer !== null) {
+    function scheduleRender(): void {
+        if (stopped || renderTimer !== null) {
             return;
         }
-        refreshTimer = windowHost.setTimeout(() => {
-            refreshTimer = null;
-            renderSnapshot();
+        renderTimer = windowHost.setTimeout(() => {
+            renderTimer = null;
+            render();
         }, 0);
     }
 
-    function renderRuntimeError(reason: string): void {
-        if (root === null) {
-            return;
+    function leave(): void {
+        if (yearMonth !== null) {
+            cancelLoad();
+            dataSource.reset();
+            yearMonth = null;
+            known = null;
+            pressedYears = null;
+            unmatchedNames = null;
+            view.root.remove();
         }
-        root.setAttribute("aria-busy", "false");
-        const heading = documentHost.createElement("h2");
-        heading.textContent = "LTブッキングカーブ";
-        const message = documentHost.createElement("p");
-        message.setAttribute("data-ra-next-monthly-progress-empty", "");
-        message.textContent = reason === "facility-context-mismatch"
-            ? "表示中の施設を確認できないため、月次補助表示を停止しました。施設を再選択して再表示してください。"
-            : reason === "batch-date-unavailable"
-                ? "月次データの更新日を確認できないため、日付を推測せず停止しました。標準chartはそのまま利用できます。"
-            : "月次補助表示を準備できませんでした。標準chartはそのまま利用できます。";
-        root.replaceChildren(heading, message);
-    }
-
-    function suspendRoute(finalState: string): void {
-        loadGeneration += 1;
-        dataSource.reset();
-        activeYearMonth = null;
-        activeBatchDateKey = null;
-        activeFacilityId = null;
-        preferencesLoaded = false;
-        compareChangedBeforePreferences = false;
-        loadPending = false;
-        acquisitionInterrupted = false;
-        removeRoot();
-        setState(finalState);
-    }
-
-    function removeRoot(): void {
-        root?.remove();
-        root = null;
-        removeNextMonthlyProgressArtifacts(documentHost);
+        setMarker("suspended-route");
     }
 
     function stop(finalState = "stopped-local-monthly-progress"): void {
         if (stopped) {
             return;
         }
+        cancelLoad();
         stopped = true;
-        loadGeneration += 1;
-        loadPending = false;
         unsubscribe();
         dataSource.stop();
         abortController.abort();
         observer.disconnect();
-        if (reconcileTimer !== null) {
-            windowHost.clearTimeout(reconcileTimer);
-            reconcileTimer = null;
+        resizeObserver.disconnect();
+        for (const timer of [reconcileTimer, renderTimer]) {
+            if (timer !== null) {
+                windowHost.clearTimeout(timer);
+            }
         }
-        if (refreshTimer !== null) {
-            windowHost.clearTimeout(refreshTimer);
-            refreshTimer = null;
-        }
-        removeRoot();
-        setState(finalState);
+        view.root.remove();
+        removeNextMonthlyProgressArtifacts(documentHost);
+        setMarker(finalState);
     }
 
-    function setState(value: string): void {
-        documentHost.documentElement.setAttribute(NEXT_MONTHLY_PROGRESS_STATE_ATTRIBUTE, value);
+    function setMarker(value: string): void {
+        documentHost.documentElement.setAttribute(STATE_ATTRIBUTE, value);
     }
 }
 
-export function isNextMonthlyProgressRootPlaced(
-    root: Pick<HTMLElement, "nextSibling" | "parentElement">,
-    target: MonthlyProgressMountTarget
-): boolean {
-    return root.parentElement === target.parent
-        && (target.insertBefore === root || root.nextSibling === target.insertBefore);
-}
-
-export function resolveNextMonthlyProgressMountTarget(
-    documentHost: Document
-): MonthlyProgressMountTarget | null {
-    const preferredChart = documentHost.querySelector<HTMLElement>(
-        `[data-testid="${MONTHLY_PROGRESS_RESERVATION_CHART_TEST_ID}"]`
-    );
-    const visibleChart = preferredChart ?? findVisibleMonthlyProgressChart(documentHost);
-    if (visibleChart !== null) {
-        const chartContainer = visibleChart.parentElement instanceof HTMLElement
-            ? visibleChart.parentElement
-            : visibleChart;
-        const parent = chartContainer.parentElement;
-        if (parent instanceof HTMLElement) {
-            return {
-                insertBefore: chartContainer.nextSibling,
-                parent
-            };
-        }
-    }
-    const chartTabs = documentHost.querySelector<HTMLElement>('[data-testid="chart-tabs"]');
-    const parent = chartTabs?.parentElement;
-    return parent instanceof HTMLElement
-        ? { insertBefore: null, parent }
-        : null;
+/** The standard charts with their tabs. The cards of the displayed month stand above them. */
+export function findMonthlyChartArea(documentHost: Document): HTMLElement | null {
+    return documentHost.querySelector(CHART_TABS_SELECTOR)?.parentElement ?? null;
 }
 
 export function resolveNextMonthlyProgressBatchDateKey(documentHost: Document): string | null {
@@ -446,65 +428,30 @@ export function resolveNextMonthlyProgressBatchDateKey(documentHost: Document): 
         : null;
 }
 
-export function readNextMonthlyProgressPreferences(
+export function readMonthlyProgressYears(
     storage: Pick<Storage, "getItem">,
     facilityId: string
-): {
-    compareYearsAgo: NextMonthlyProgressCompareYearsAgo;
-    secondaryMetric: NextMonthlyProgressSecondaryMetric;
-} {
-    const prefix = buildPreferencePrefix(facilityId);
+): NextMonthlyProgressCompareYearsAgo {
     try {
-        const compare = storage.getItem(`${prefix}compare-years-ago`);
-        const metric = storage.getItem(`${prefix}secondary-metric`);
-        return {
-            compareYearsAgo: compare === "2" ? 2 : compare === "3" ? 3 : 1,
-            secondaryMetric: metric === "sales" ? "sales" : "unit-price"
-        };
+        const stored = storage.getItem(buildYearsKey(facilityId));
+        return stored === "2" ? 2 : stored === "3" ? 3 : 1;
     } catch {
-        return { compareYearsAgo: 1, secondaryMetric: "unit-price" };
+        return 1;
     }
 }
 
-export function writeNextMonthlyProgressPreferences(
+export function writeMonthlyProgressYears(
     storage: Pick<Storage, "setItem">,
     facilityId: string,
-    preferences: {
-        compareYearsAgo: NextMonthlyProgressCompareYearsAgo;
-        secondaryMetric: NextMonthlyProgressSecondaryMetric;
-    }
-): boolean {
-    const prefix = buildPreferencePrefix(facilityId);
+    years: NextMonthlyProgressCompareYearsAgo
+): void {
     try {
-        storage.setItem(`${prefix}compare-years-ago`, String(preferences.compareYearsAgo));
-        storage.setItem(`${prefix}secondary-metric`, preferences.secondaryMetric);
-        return true;
+        storage.setItem(buildYearsKey(facilityId), String(years));
     } catch {
-        return false;
+        // The choice still counts on this page.
     }
 }
 
-function buildPreferencePrefix(facilityId: string): string {
-    return `${MONTHLY_PROGRESS_PREFERENCE_PREFIX}${encodeURIComponent(facilityId)}:`;
-}
-
-function findVisibleMonthlyProgressChart(documentHost: Document): HTMLElement | null {
-    const charts = Array.from(documentHost.querySelectorAll<HTMLElement>(
-        '[data-testid^="chart-content-"]'
-    ));
-    return charts.find((chart) => isVisible(chart)) ?? charts[0] ?? null;
-}
-
-function isVisible(element: HTMLElement): boolean {
-    if (
-        element.hidden
-        || element.closest('[hidden], [aria-hidden="true"], [inert]') !== null
-    ) {
-        return false;
-    }
-    const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-    return style?.display !== "none"
-        && style?.visibility !== "hidden"
-        && style?.visibility !== "collapse"
-        && Number(style?.opacity ?? "1") > 0;
+function buildYearsKey(facilityId: string): string {
+    return `${PREFERENCE_PREFIX}${encodeURIComponent(facilityId)}:compare-years-ago`;
 }
