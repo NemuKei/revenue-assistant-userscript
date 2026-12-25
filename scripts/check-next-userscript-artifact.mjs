@@ -202,7 +202,11 @@ assert.equal(
 );
 assert.equal(countMatches(artifactText, /\.transaction\s*\(/gu), 14);
 assert.equal(countMatches(artifactText, /\.getAll\s*\(/gu), 5);
-assert.equal(countMatches(artifactText, /\.openCursor\s*\(/gu), 2);
+assert.equal(
+    countMatches(artifactText, /\.openCursor\s*\(/gu),
+    1,
+    "only the Next booking-curve store may walk whole records"
+);
 assert.match(artifactText, /readonly/u);
 assert.match(artifactText, /readwrite/u);
 assert.equal(countMatches(artifactText, /\.createObjectStore\s*\(/gu), 5);

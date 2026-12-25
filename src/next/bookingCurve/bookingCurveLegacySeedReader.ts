@@ -8,8 +8,8 @@ import {
 } from "../../bookingCurveRawSourceContract";
 import { toCompactDateKey } from "../../curveCore";
 import {
-    readExistingIndexedDbLatestRecordsByIndexRange,
-    type ExistingIndexedDbReadResult
+    readExistingIndexedDbLatestPrimaryKeysByIndexRange,
+    readExistingIndexedDbRecordsByPrimaryKeys
 } from "../../indexedDbReadOnly";
 import {
     compactNextBookingCurveResponse,
@@ -22,6 +22,10 @@ import {
 } from "./bookingCurveSourceStore";
 
 const CLASSIC_BOOKING_CURVE_FACILITY_AS_OF_INDEX = "facility-asof";
+/** One Classic record holds about 0.3 MB. Reading more at once makes the page stutter. */
+const CLASSIC_BOOKING_CURVE_READ_BATCH_SIZE = 4;
+/** Stands for the as-of date, which is the only part of a Classic key that a task does not know. */
+const ANY_AS_OF_DATE = "*";
 
 export interface NextBookingCurveLegacySeedReadOptions {
     asOfDate: string;
@@ -35,53 +39,121 @@ export interface NextBookingCurveLegacySeedReader {
     ): Promise<NextBookingCurveSourceRecord[]>;
 }
 
-export type ExistingIndexedDbLatestRangeReader = <T>(options: {
-    databaseName: string;
-    databaseVersion: number;
-    storeName: string;
-    indexName: string;
-    lowerBound: IDBValidKey;
-    upperBound: IDBValidKey;
-}) => Promise<ExistingIndexedDbReadResult<T>>;
+/** The stored as-of dates, newest first, by Classic key with the as-of date left open. */
+type ClassicAsOfDates = ReadonlyMap<string, readonly string[]>;
 
-export interface CreateNextBookingCurveLegacySeedReaderOptions {
-    rangeReader?: ExistingIndexedDbLatestRangeReader;
+interface ClassicSeedCandidate {
+    /** Keys of the same source, newest as-of date first. */
+    keys: readonly string[];
+    task: NextBookingCurveAcquisitionTask;
 }
 
-export function createNextBookingCurveLegacySeedReader(
-    options: CreateNextBookingCurveLegacySeedReaderOptions = {}
-): NextBookingCurveLegacySeedReader {
-    const rangeReader = options.rangeReader
-        ?? readExistingIndexedDbLatestRecordsByIndexRange;
+export function createNextBookingCurveLegacySeedReader(): NextBookingCurveLegacySeedReader {
     let cachedFacilityId: string | null = null;
-    let cachedRead: Promise<ExistingIndexedDbReadResult<unknown>> | null = null;
+    let cachedAsOfDates: Promise<ClassicAsOfDates> | null = null;
 
     return {
-        async readLatest(readOptions) {
-            if (readOptions.tasks.length === 0) {
+        async readLatest(options) {
+            const requestedAsOfDate = toCompactDateKey(options.asOfDate);
+            if (options.tasks.length === 0 || requestedAsOfDate === null) {
                 return [];
             }
-            if (cachedFacilityId !== readOptions.facilityId || cachedRead === null) {
-                cachedFacilityId = readOptions.facilityId;
-                cachedRead = rangeReader<unknown>({
-                    databaseName: BOOKING_CURVE_RAW_SOURCE_DB_NAME,
-                    databaseVersion: BOOKING_CURVE_RAW_SOURCE_DB_VERSION,
-                    storeName: BOOKING_CURVE_RAW_SOURCE_STORE_NAME,
-                    indexName: CLASSIC_BOOKING_CURVE_FACILITY_AS_OF_INDEX,
-                    lowerBound: [readOptions.facilityId, ""],
-                    upperBound: [readOptions.facilityId, "\uffff"]
-                });
+            if (cachedFacilityId !== options.facilityId || cachedAsOfDates === null) {
+                cachedFacilityId = options.facilityId;
+                cachedAsOfDates = readClassicAsOfDates(options.facilityId);
             }
-            const result = await cachedRead;
-            if (result.status !== "ready") {
-                return [];
+            const asOfDates = await cachedAsOfDates;
+            const tasks = Array.from(new Map(options.tasks.map((task) => [task.sourceKey, task])).values());
+            const seeds: NextBookingCurveSourceRecord[] = [];
+            let candidates = tasks.map((task): ClassicSeedCandidate => ({
+                keys: (asOfDates.get(buildClassicKey(options.facilityId, task, ANY_AS_OF_DATE)) ?? [])
+                    .filter((asOfDate) => asOfDate <= requestedAsOfDate)
+                    .map((asOfDate) => buildClassicKey(options.facilityId, task, asOfDate)),
+                task
+            })).filter(({ keys }) => keys.length > 0);
+            while (candidates.length > 0) {
+                const found = await readClassicSeeds(options, candidates);
+                seeds.push(...found);
+                const foundSourceKeys = new Set(found.map((seed) => seed.sourceKey));
+                // A record that cannot be used gives way to the next older one of the same source.
+                candidates = candidates
+                    .filter(({ task }) => !foundSourceKeys.has(task.sourceKey))
+                    .map(({ keys, task }) => ({ keys: keys.slice(1), task }))
+                    .filter(({ keys }) => keys.length > 0);
             }
-            return buildNextBookingCurveLegacySeedRecords({
-                ...readOptions,
-                records: result.records
-            });
+            return seeds;
         }
     };
+}
+
+/** Finds out from the keys alone which records exist, so none has to be loaded in order to be skipped. */
+async function readClassicAsOfDates(facilityId: string): Promise<ClassicAsOfDates> {
+    const result = await readExistingIndexedDbLatestPrimaryKeysByIndexRange({
+        databaseName: BOOKING_CURVE_RAW_SOURCE_DB_NAME,
+        databaseVersion: BOOKING_CURVE_RAW_SOURCE_DB_VERSION,
+        storeName: BOOKING_CURVE_RAW_SOURCE_STORE_NAME,
+        indexName: CLASSIC_BOOKING_CURVE_FACILITY_AS_OF_INDEX,
+        lowerBound: [facilityId, ""],
+        upperBound: [facilityId, "\uffff"]
+    });
+    const keys = result.status === "ready" ? result.records.filter((key) => typeof key === "string") : [];
+    const asOfDates = new Map<string, string[]>();
+    for (const key of keys) {
+        const asOfDate = /\|asOf:(\d{8})\|/u.exec(key)?.[1];
+        if (asOfDate === undefined) {
+            continue;
+        }
+        const source = key.replace(`|asOf:${asOfDate}|`, `|asOf:${ANY_AS_OF_DATE}|`);
+        const dates = asOfDates.get(source);
+        if (dates === undefined) {
+            asOfDates.set(source, [asOfDate]);
+        } else {
+            dates.push(asOfDate);
+        }
+    }
+    return asOfDates;
+}
+
+/** Reads the newest record of each candidate and keeps only what a seed needs of it. */
+async function readClassicSeeds(
+    { asOfDate, facilityId }: NextBookingCurveLegacySeedReadOptions,
+    candidates: readonly ClassicSeedCandidate[]
+): Promise<NextBookingCurveSourceRecord[]> {
+    const seeds: NextBookingCurveSourceRecord[] = [];
+    for (let from = 0; from < candidates.length; from += CLASSIC_BOOKING_CURVE_READ_BATCH_SIZE) {
+        const batch = candidates.slice(from, from + CLASSIC_BOOKING_CURVE_READ_BATCH_SIZE);
+        const result = await readExistingIndexedDbRecordsByPrimaryKeys<unknown>({
+            databaseName: BOOKING_CURVE_RAW_SOURCE_DB_NAME,
+            databaseVersion: BOOKING_CURVE_RAW_SOURCE_DB_VERSION,
+            storeName: BOOKING_CURVE_RAW_SOURCE_STORE_NAME,
+            keys: batch.flatMap(({ keys }) => keys.slice(0, 1))
+        });
+        if (result.status === "ready") {
+            seeds.push(...buildNextBookingCurveLegacySeedRecords({
+                asOfDate,
+                facilityId,
+                records: result.records,
+                tasks: batch.map(({ task }) => task)
+            }));
+        }
+    }
+    return seeds;
+}
+
+function buildClassicKey(
+    facilityId: string,
+    { query, roomGroupId, scope, stayDate }: NextBookingCurveAcquisitionTask,
+    asOfDate: string
+): string {
+    return buildBookingCurveRawSourceCacheKey({
+        facilityId,
+        stayDate,
+        asOfDate,
+        scope,
+        ...(roomGroupId === null ? {} : { roomGroupId }),
+        endpoint: BOOKING_CURVE_ENDPOINT,
+        query
+    });
 }
 
 export function buildNextBookingCurveLegacySeedRecords(options: {
@@ -189,15 +261,7 @@ function toCompatibleClassicBookingCurveSource(options: {
         return null;
     }
     const expectedQuery = task.query;
-    const expectedCacheKey = buildBookingCurveRawSourceCacheKey({
-        facilityId,
-        stayDate,
-        asOfDate,
-        scope,
-        ...(roomGroupId === null ? {} : { roomGroupId }),
-        endpoint: BOOKING_CURVE_ENDPOINT,
-        query: expectedQuery
-    });
+    const expectedCacheKey = buildClassicKey(facilityId, task, asOfDate);
     const fetchedAt = typeof options.value.fetchedAt === "string"
         && Number.isFinite(Date.parse(options.value.fetchedAt))
         ? options.value.fetchedAt

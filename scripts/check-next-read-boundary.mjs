@@ -553,8 +553,12 @@ function checkIndexedDbBoundary(sources) {
             (readonlyMethodCounts.get(call.member.name) ?? 0) + 1
         );
     }
-    assert.equal(readonlyMethodCounts.get("openCursor"), 1, "readonly range reader must use one cursor");
-    assert.equal(readonlyMethodCounts.get("openKeyCursor"), 1, "readonly series selection must use one key-only cursor");
+    assert.equal(readonlyMethodCounts.get("openCursor"), undefined, "readonly readers must not walk whole records");
+    assert.equal(
+        readonlyMethodCounts.get("openKeyCursor"),
+        2,
+        "readonly range reader and series selection must each use one key-only cursor"
+    );
     assert.equal(readonlyMethodCounts.get("count"), 1, "readonly series reader must use one count guard");
     assert.equal(
         readonlyMethodCounts.get("continue"),
@@ -567,11 +571,13 @@ function checkIndexedDbBoundary(sources) {
         "readonly series key cursor may skip within one index key through one reviewed site"
     );
     const readonlyKeyCursorCalls = readonlyIndexedDbCalls.filter((call) => call.member.name === "openKeyCursor");
-    assert.equal(
-        readonlyKeyCursorCalls[0].node.arguments[1]?.getText(readonlyKeyCursorCalls[0].source),
-        "\"prev\"",
-        "readonly series key cursor must walk newest primary keys first"
-    );
+    for (const keyCursor of readonlyKeyCursorCalls) {
+        assert.equal(
+            keyCursor.node.arguments[1]?.getText(keyCursor.source),
+            "\"prev\"",
+            "readonly key cursors must walk the newest keys first"
+        );
+    }
     const readonlyScanLimitChecks = collectNodes(getProgramSourceFile(indexedDbPath), (node) => (
         ts.isBinaryExpression(node)
         && node.operatorToken.kind === ts.SyntaxKind.GreaterThanEqualsToken
@@ -788,7 +794,7 @@ function checkIndexedDbBoundary(sources) {
         && (
                 node.name.text === "EXISTING_INDEXED_DB_RECORDS_PER_INDEX_KEY_LIMIT"
                 || node.name.text === "EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT"
-                || node.name.text === "EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT"
+                || node.name.text === "EXISTING_INDEXED_DB_LATEST_RANGE_KEY_LIMIT"
                 || node.name.text === "EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT"
         )
     ));
@@ -798,7 +804,7 @@ function checkIndexedDbBoundary(sources) {
     ]));
     assert.deepEqual(recordLimits, new Map([
         ["EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT", 512],
-        ["EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT", 4_096],
+        ["EXISTING_INDEXED_DB_LATEST_RANGE_KEY_LIMIT", 4_096],
         ["EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT", 65_536]
     ]), "readonly IndexedDB reads must retain reviewed fixed materialization limits");
     const retentionDeclaration = collectNodes(getProgramSourceFile(snapshotStorePath), (node) => (

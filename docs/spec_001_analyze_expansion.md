@@ -316,7 +316,7 @@ BCL-tuned first wave の定義:
 
 ### Classic保存済みsourceのread-through
 
-- Next storeに同じsource keyの有効recordがない場合だけ、Classic IndexedDB `revenue-assistant-booking-curve-sources` / `booking-curve-raw-sources`の`facility-asof` indexをreadonlyで確認する。対象施設の新しいrecordから最大4,096件に限定し、database作成、version upgrade、全件materialize、Classic recordの更新・削除を行わない。
+- Next storeに同じsource keyの有効recordがない場合だけ、Classic IndexedDB `revenue-assistant-booking-curve-sources` / `booking-curve-raw-sources`の`facility-asof` indexをreadonlyで確認する。確認はrecord keyだけで行い、対象施設の新しいkeyから最大4,096件に限定する。本体を読むのは、今回taskと一致する最新as-ofのrecordだけとし、使えない場合だけ同じsourceの1つ前のas-ofを読む。本体は1件約0.3MBあり、以前の全件読込ではメモリが約430MB増えて画面が数秒止まったため、4件ずつ取り出し、seedに必要な値だけを残す（2026-12-25に実画面で確認）。database作成、version upgrade、全件materialize、Classic recordの更新・削除を行わない。
 - 採用できるのは`booking_curve_raw_source:v2`で、facility、stay date、scope、room group、endpoint、query、現在以前のas-of、cache keyが今回taskと一致する最新recordだけとする。sales、ADR、過去年値、未確認fieldはNext seedへ持ち込まず、`max_room_count`と`all` / `transient` / `group`の`this_year_room_sum`だけへ再compactする。不一致、破損、上限外はseedにせず、通常の不足sourceとして扱う。
 - Classic seedは一括copyせず、現在runtimeのcoverage判定と表示でmemory再利用する。当日分まで揃っていれば同じsourceのGETを省略する。後日tailまたは新しいreference tickが必要になったsourceだけAPIから取得し、Classic prefixを保持したNext recordとして既存storeへ保存する。保存前に行う既存recordの再読込が失敗した場合は、未保存とみなさずstorage errorとして扱い、保存と旧recordの整理を行わない。Next recordが存在するsourceではClassicを混ぜず、Nextを優先する。
 - 宿泊日後に初めて取得されたClassic seedは、response内のstay-date pointを真の`0日前`とみなさない。stay-date pointを除いた過去prefixと、宿泊後に確認できたlandingだけを分離して使う。

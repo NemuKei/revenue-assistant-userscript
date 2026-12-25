@@ -914,8 +914,10 @@ try {
         platform: "browser",
         stdin: {
             contents: `
+                import { createNextBookingCurveLegacySeedReader } from "./src/next/bookingCurve/bookingCurveLegacySeedReader.ts";
                 import { createBrowserNextBookingCurveSourceStore } from "./src/next/bookingCurve/bookingCurveSourceStore.ts";
                 globalThis.__createBookingCurveStore = () => createBrowserNextBookingCurveSourceStore(window);
+                globalThis.__createLegacySeedReader = createNextBookingCurveLegacySeedReader;
             `,
             loader: "ts",
             resolveDir: projectRoot,
@@ -1132,6 +1134,7 @@ try {
     assert.equal(oneByOne.keys.length, storeModule.NEXT_BOOKING_CURVE_SOURCE_RETENTION_LIMIT);
     assert.equal(oneByOne.addedCount, 15);
     assert.deepEqual(together, oneByOne, "writing sources together must leave the same store as writing them one by one");
+    await verifyClassicSearchLoadsOnlyWhatIsNeeded(page);
 } finally {
     await storeBrowser.close();
 }
@@ -2586,6 +2589,105 @@ async function verifyAbortedReferenceCallerDoesNotQueue() {
     referenceCoordinator.stop();
 }
 
+/** A Classic record is large, so the search must find the right ones without loading the others. */
+async function verifyClassicSearchLoadsOnlyWhatIsNeeded(page) {
+    const stayDates = ["20260801", "20260802", "20260803", "20260804", "20260805", "20260806"];
+    const [exact, older, broken, unusable, newer, unknown] = stayDates.map((stayDate) => (
+        model.buildNextBookingCurveCurrentTasks({ context, scopeKeys: ["room:a"], stayDate })[0]
+    ));
+    const classic = (task, asOfDate, changes = {}) => ({
+        ...buildClassicRawSourceRecord({
+            asOfDate,
+            facilityId: context.facilityId,
+            fetchedAt: `2026-07-${asOfDate.slice(-2)}T01:00:00.000Z`,
+            response: {
+                stay_date: task.stayDate,
+                max_room_count: 30,
+                booking_curve: [{ date: "2026-07-01", all: { this_year_room_sum: Number(asOfDate.slice(-2)) } }]
+            },
+            task
+        }),
+        ...changes
+    });
+    const otherRooms = Array.from({ length: 300 }, (_, index) => classic({
+        ...exact,
+        query: `date=${exact.stayDate}&rm_room_group_id=other-${index}`,
+        roomGroupId: `other-${index}`
+    }, "20260723"));
+    const result = await page.evaluate(async ({ asOfDate, facilityId, records, tasks }) => {
+        const database = await new Promise((resolve, reject) => {
+            const request = globalThis.indexedDB.open("revenue-assistant-booking-curve-sources", 1);
+            request.onupgradeneeded = () => {
+                const store = request.result.createObjectStore("booking-curve-raw-sources", { keyPath: "cacheKey" });
+                store.createIndex("facility-asof", ["facilityId", "asOfDate"], { unique: false });
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolve, reject) => {
+            const transaction = database.transaction("booking-curve-raw-sources", "readwrite");
+            for (const record of records) {
+                transaction.objectStore("booking-curve-raw-sources").put(record);
+            }
+            transaction.oncomplete = resolve;
+            transaction.onerror = () => reject(transaction.error);
+        });
+        database.close();
+        const { IDBIndex, IDBObjectStore } = globalThis;
+        const loaded = [];
+        const { get } = IDBObjectStore.prototype;
+        IDBObjectStore.prototype.get = function (key) {
+            loaded.push(key);
+            return get.call(this, key);
+        };
+        let wholeRecordReads = 0;
+        const originals = [IDBIndex, IDBObjectStore].flatMap(({ prototype }) => (
+            ["getAll", "openCursor"].map((name) => ({ name, prototype, run: prototype[name] }))
+        ));
+        for (const { name, prototype, run } of originals) {
+            prototype[name] = function (...args) {
+                wholeRecordReads += 1;
+                return run.apply(this, args);
+            };
+        }
+        const reader = globalThis.__createLegacySeedReader();
+        const seeds = await reader.readLatest({ asOfDate, facilityId, tasks });
+        const loadedKeys = loaded.splice(0);
+        const unknownSeeds = await reader.readLatest({ asOfDate, facilityId, tasks: tasks.slice(-1) });
+        IDBObjectStore.prototype.get = get;
+        for (const { name, prototype, run } of originals) {
+            prototype[name] = run;
+        }
+        return { loadedKeys, loadedLater: loaded.length, seeds, unknownSeeds, wholeRecordReads };
+    }, {
+        asOfDate: "20260723",
+        facilityId: context.facilityId,
+        records: [
+            ...otherRooms,
+            classic(exact, "20260721"), classic(exact, "20260722"), classic(exact, "20260723"),
+            classic(older, "20260720"),
+            classic(broken, "20260719"), classic(broken, "20260722", { fetchedAt: "not a date" }),
+            classic(unusable, "20260722", { response: { stay_date: "20200101" } }),
+            classic(newer, "20260722"), classic(newer, "20260724"),
+            { ...classic(unknown, "20260723"), cacheKey: "facility:yad:other|asOf:20260723|", facilityId: "yad:other" }
+        ],
+        // A stay date can be asked for in two roles, and a source must still come once.
+        tasks: [exact, older, broken, unusable, newer, { ...exact, role: "recent-reference" }, unknown]
+    });
+    assert.deepEqual(
+        result.seeds.map((seed) => [seed.stayDate, seed.asOfDate, seed.response.booking_curve[0].all.this_year_room_sum]).sort(),
+        [["20260801", "20260723", 23], ["20260802", "20260720", 20], ["20260803", "20260719", 19], ["20260805", "20260722", 22]],
+        "each source must come from its newest usable record up to the requested day"
+    );
+    assert.deepEqual(
+        result.loadedKeys.map((key) => /stayDate:\d{6}(\d{2})\|asOf:\d{6}(\d{2})/u.exec(key).slice(1).join("/")).sort(),
+        ["01/23", "02/20", "03/19", "03/22", "04/22", "05/22"],
+        "only the newest record of a wanted source may be loaded, and an older one only when that cannot be used"
+    );
+    assert.equal(result.wholeRecordReads, 0, "the search must read keys instead of whole records");
+    assert.deepEqual([result.unknownSeeds, result.loadedLater], [[], 0], "a source that Classic never stored must cost no reading");
+}
+
 /** Every write counts all stored sources, so the answers that arrive during one are stored by the next. */
 async function verifyWaitingResponsesAreStoredTogether() {
     const stayDate = "20260723";
@@ -2705,7 +2807,11 @@ async function verifyWaitingResponsesAreStoredTogether() {
 async function verifyReferenceCompletionWaitsForEverySource() {
     const records = [];
     const gates = [];
-    const hold = () => new Promise((resolve) => { gates.push(resolve); });
+    // Like a real request, one without an answer still ends when the reading is stopped.
+    const hold = (requestSignal) => new Promise((resolve, reject) => {
+        gates.push(resolve);
+        requestSignal.addEventListener("abort", () => reject(requestSignal.reason), { once: true });
+    });
     let requestCount = 0;
     let holdsEveryRead = false;
     const referenceCoordinator = createCoordinator({
@@ -2721,13 +2827,13 @@ async function verifyReferenceCompletionWaitsForEverySource() {
             }
         },
         transport: {
-            async read(request) {
+            async read(request, requestSignal) {
                 requestCount += 1;
                 if (requestCount === 2) {
                     throw new Error("network");
                 }
                 if (requestCount === 3 || holdsEveryRead) {
-                    await hold();
+                    await hold(requestSignal);
                 }
                 return { booking_curve: [], stay_date: request.stayDate };
             }
@@ -2753,8 +2859,12 @@ async function verifyReferenceCompletionWaitsForEverySource() {
     assert.equal(records.length, first.dueTaskCount - 1, "a source that failed must not keep the reading open");
 
     holdsEveryRead = true;
+    const requestsBefore = requestCount;
     const second = await start();
     assert.equal(second.dueTaskCount > 0, true);
+    while (requestCount === requestsBefore && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
     referenceCoordinator.suspend("document-hidden");
     await second.completion;
     assert.equal(records.length, first.dueTaskCount - 1, "a hidden page must end the reading without storing more");

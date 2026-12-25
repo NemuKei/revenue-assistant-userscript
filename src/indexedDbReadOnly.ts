@@ -49,7 +49,7 @@ export interface ExistingIndexedDbLatestRangeReadOptions {
 }
 
 const EXISTING_INDEXED_DB_SERIES_RECORD_LIMIT = 512;
-const EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT = 4_096;
+const EXISTING_INDEXED_DB_LATEST_RANGE_KEY_LIMIT = 4_096;
 const EXISTING_INDEXED_DB_SERIES_KEY_SCAN_LIMIT = 65_536;
 
 export async function readExistingIndexedDbRecordsByPrimaryKeys<T>(
@@ -130,9 +130,10 @@ export async function readExistingIndexedDbRecordSeriesByIndexKey<T>(
     }
 }
 
-export async function readExistingIndexedDbLatestRecordsByIndexRange<T>(
+/** Returns primary keys, newest index key first. Values can be large, so callers read only those they need. */
+export async function readExistingIndexedDbLatestPrimaryKeysByIndexRange(
     options: ExistingIndexedDbLatestRangeReadOptions
-): Promise<ExistingIndexedDbReadResult<T>> {
+): Promise<ExistingIndexedDbReadResult<IDBValidKey>> {
     if (typeof window === "undefined" || !("indexedDB" in window)) {
         return { status: "unavailable", reason: "indexeddb-unavailable" };
     }
@@ -182,12 +183,12 @@ export async function readExistingIndexedDbLatestRecordsByIndexRange<T>(
             await completion.catch(() => undefined);
             return { status: "missing", reason: "index-missing" };
         }
-        const recordsPromise = readLatestRecordsByRange<T>(
+        const primaryKeysPromise = readLatestPrimaryKeysByRange(
             store.index(options.indexName),
             IDBKeyRange.bound(options.lowerBound, options.upperBound)
         );
-        const [records] = await Promise.all([recordsPromise, completion]);
-        return { status: "ready", records };
+        const [primaryKeys] = await Promise.all([primaryKeysPromise, completion]);
+        return { status: "ready", records: primaryKeys };
     } catch {
         return { status: "error", reason: "read-failed" };
     } finally {
@@ -313,23 +314,23 @@ async function openExistingDatabase(databaseName: string): Promise<
     });
 }
 
-function readLatestRecordsByRange<T>(
+function readLatestPrimaryKeysByRange(
     index: IDBIndex,
     range: IDBKeyRange
-): Promise<T[]> {
+): Promise<IDBValidKey[]> {
     return new Promise((resolve, reject) => {
-        const records: T[] = [];
-        const request = index.openCursor(range, "prev");
+        const primaryKeys: IDBValidKey[] = [];
+        const request = index.openKeyCursor(range, "prev");
         request.onsuccess = () => {
             const cursor = request.result;
             if (
                 cursor === null
-                || records.length >= EXISTING_INDEXED_DB_LATEST_RANGE_RECORD_LIMIT
+                || primaryKeys.length >= EXISTING_INDEXED_DB_LATEST_RANGE_KEY_LIMIT
             ) {
-                resolve(records);
+                resolve(primaryKeys);
                 return;
             }
-            records.push(cursor.value as T);
+            primaryKeys.push(cursor.primaryKey);
             cursor.continue();
         };
         request.onerror = () => {
