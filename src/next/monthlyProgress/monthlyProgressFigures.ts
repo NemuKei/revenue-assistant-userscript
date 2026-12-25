@@ -24,7 +24,10 @@ export interface MonthlyProgressFigure {
     now: number | null;
 }
 
-/** The bookings of one stay month as they stood on one day. */
+/**
+ * The bookings of one stay month as they stood on the morning of one day. The standard data is renewed every morning, so
+ * the newest day holds hardly any bookings yet: both years are compared up to the evening before.
+ */
 export interface MonthlyProgressDay {
     /** Counted from the day of the newest data. */
     daysAgo: number;
@@ -38,6 +41,8 @@ export interface MonthlyProgressMonth {
     /** The bookings of this year and of the year it is compared with were read. */
     isBeforeRead: boolean;
     isNowRead: boolean;
+    /** For a month without bookings on record yet: the day, as in 1/2, on which there is something to compare. */
+    startsOn: string | null;
     /** As in 202701. */
     yearMonth: string;
 }
@@ -69,7 +74,13 @@ export function buildMonthlyProgressMonths(options: {
         const before = records.get(beforeYearMonth ?? "");
         const isRead = { isBeforeRead: before !== undefined, isNowRead: now !== undefined };
         if (batchDateKey === null || now === undefined) {
-            return { days: [], figures: { price: NOTHING, rooms: NOTHING, sales: NOTHING, week: NOTHING }, ...isRead, yearMonth };
+            return {
+                days: [],
+                figures: { price: NOTHING, rooms: NOTHING, sales: NOTHING, week: NOTHING },
+                ...isRead,
+                startsOn: null,
+                yearMonth
+            };
         }
 
         const rooms = createSeries(now.payload.roomBased, "thisYearSum");
@@ -80,13 +91,14 @@ export function buildMonthlyProgressMonths(options: {
         const end = getLastDay(yearMonth);
         // Both years are read at the same distance from the end of the month.
         const offset = getLastDay(beforeYearMonth ?? yearMonth) - end;
-        const readRooms = (day: number): MonthlyProgressFigure => ({
-            before: roomsBefore?.read(day + offset) ?? null,
-            now: rooms?.read(day) ?? null
+        const readPair = (series: Series | null, seriesBefore: Series | null, day: number): MonthlyProgressFigure => ({
+            before: seriesBefore?.read(day - 1 + offset) ?? null,
+            // The newest total already contains the evening before, and it is the one on the standard page.
+            now: series?.read(day === today ? day : day - 1) ?? null
         });
         const read = (day: number): MonthlyProgressDay["figures"] => {
-            const roomFigure = readRooms(day);
-            const saleFigure = { before: salesBefore?.read(day + offset) ?? null, now: sales?.read(day) ?? null };
+            const roomFigure = readPair(rooms, roomsBefore, day);
+            const saleFigure = readPair(sales, salesBefore, day);
             return {
                 price: {
                     before: divide(saleFigure.before, roomFigure.before),
@@ -96,14 +108,15 @@ export function buildMonthlyProgressMonths(options: {
                 sales: saleFigure
             };
         };
-        // A month that is over stays as it was on its last day.
-        const newest = Math.min(today, end, rooms?.last ?? today);
+        // A month that is over stays as it was after its last day.
+        const newest = Math.min(today, end + 1, (rooms?.last ?? today) + 1);
         const current = read(newest);
-        const weekAgo = readRooms(Math.min(newest, today - WEEK_DAYS));
+        const weekAgo = readPair(rooms, roomsBefore, Math.min(newest, today - WEEK_DAYS));
         const days = Array.from({ length: GAP_DAYS + 1 }, (_, index) => GAP_DAYS - index).flatMap((daysAgo) => {
             const day = today - daysAgo;
-            return rooms === null || day < rooms.first || day > newest ? [] : [{ daysAgo, figures: read(day) }];
+            return rooms === null || day <= rooms.first || day > newest ? [] : [{ daysAgo, figures: read(day) }];
         });
+        const firstRecord = Math.min(...now.payload.roomBased.map(({ date }) => toDay(date)));
         return {
             days,
             figures: {
@@ -114,6 +127,7 @@ export function buildMonthlyProgressMonths(options: {
                 }
             },
             ...isRead,
+            startsOn: rooms === null && Number.isFinite(firstRecord) ? formatDay(firstRecord + 1) : null,
             yearMonth
         };
     });
@@ -133,9 +147,13 @@ export function readMonthlyProgressRatio({ before, now }: MonthlyProgressFigure)
     return before === null || now === null || before <= 0 || now < 0 ? null : (now / before) * 100;
 }
 
-/** As in 12/25, counted back from the day of the newest data. */
+/** The last day whose bookings are complete in the figures of a day, as in 12/24. */
 export function formatMonthlyProgressDay(batchDateKey: string, daysAgo: number): string {
-    const date = new Date((toDay(batchDateKey) - daysAgo) * DAY_MS);
+    return formatDay(toDay(batchDateKey) - daysAgo - 1);
+}
+
+function formatDay(day: number): string {
+    const date = new Date(day * DAY_MS);
     return `${date.getUTCMonth() + 1}/${date.getUTCDate()}`;
 }
 

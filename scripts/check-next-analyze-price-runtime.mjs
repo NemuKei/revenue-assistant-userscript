@@ -71,6 +71,7 @@ try {
         verifySharedChoices(origin),
         verifyFilterButtonsStayPut(origin),
         verifyPricesOfToday(origin),
+        verifyNewerPrices(origin),
         verifyMissingPrices(origin),
         verifyHighlight(origin),
         verifyCursor(origin),
@@ -327,12 +328,15 @@ async function verifyDateChange(origin) {
             observer.observe(document.body, { attributes: true, childList: true, subtree: true });
             document.querySelector("[data-mock-next-date]").click();
             await new Promise((resolve) => window.setTimeout(resolve, 1_100));
+            record();
             observer.disconnect();
             return frames;
         }, { attribute: `data-mock-${captureName}-count`, block: tab.block });
         assert.deepEqual(seen, [
             "content|old block|false|1",
             "no content|no block||1",
+            // This writer looks at the stored prices before it asks.
+            ...(tab === COMPETITOR ? ["content|new block|false|1"] : []),
             "content|new block|false|2"
         ], "the block must change together with the standard content, with its prices, and ask for today's only then");
         assert.equal(await readCount(page, `load-${name}`), 2);
@@ -669,6 +673,56 @@ async function verifyValueTable(origin) {
     })));
 }
 
+/** The standard table gets new prices while the page is open, and the list below it has to agree with it. */
+async function verifyNewerPrices(origin) {
+    await withPage(origin, COMPETITOR, "hold=capture", async (page) => {
+        await waitForCount(page, "capture-competitor", 1);
+        await waitForPrices(page, COMPETITOR);
+        assert.deepEqual(await readList(page, COMPETITOR), SINCE_LAST_WEEK, "the prices of this morning stay until newer ones are there");
+        const block = page.locator(COMPETITOR.block);
+        const before = await block.boundingBox();
+        await page.evaluate((selector) => {
+            globalThis.document.dispatchEvent(new CustomEvent("mock-new-rate"));
+            new globalThis.MutationObserver(() => {
+                globalThis.sawWaiting ||= globalThis.document.querySelector(`${selector} [data-part="placeholder"]`) !== null;
+            }).observe(globalThis.document.querySelector(selector), { childList: true, subtree: true });
+        }, COMPETITOR.block);
+        await release(page);
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelector(`${selector} tr[data-own]`)?.textContent.includes("12,100")
+        ), COMPETITOR.block);
+        const [cheapest, second, , east, ...dearer] = SINCE_LAST_WEEK;
+        assert.deepEqual(await readList(page, COMPETITOR), [
+            cheapest, second, east, ["自社", "8,300 +500", "12,100 +500", "16,300 +500", "20,500 +500"], ...dearer
+        ]);
+        assert.deepEqual(await block.boundingBox(), before, "newer prices must not move anything");
+        assert.equal(await page.evaluate(() => globalThis.sawWaiting === true), false, "known prices must not give way to a wait");
+        assert.equal(await readNotice(page, COMPETITOR), "");
+
+        const openAgain = async () => {
+            await page.locator('[data-mock-tab="none"]').click();
+            await waitForState(page, COMPETITOR, COMPETITOR.waiting);
+            await page.locator('[data-mock-tab="competitor"]').click();
+            await waitForState(page, COMPETITOR, COMPETITOR.mounted);
+            await waitForPrices(page, COMPETITOR);
+        };
+        await openAgain();
+        assert.equal(await readCount(page, "capture-competitor"), 1, "prices of a moment ago are good enough");
+        await page.clock.fastForward(5 * 60_000);
+        assert.equal(await readCount(page, "capture-competitor"), 1, "nothing may be fetched while the tab just stays open");
+        await openAgain();
+        await waitForCount(page, "capture-competitor", 2);
+    });
+    await withPage(origin, COMPETITOR, "capture=fail", async (page) => {
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelector(`${selector} [data-part="notice"]`)?.textContent !== ""
+        ), COMPETITOR.block);
+        assert.equal(await readNotice(page, COMPETITOR), "最新の価格を取得できません。10:30の価格を表示しています。");
+        assert.deepEqual(await readList(page, COMPETITOR), SINCE_LAST_WEEK);
+        assert.equal(await readOrder(page, COMPETITOR), "安い順");
+    });
+}
+
 async function verifyHiddenTab(origin) {
     await Promise.all([COMPETITOR, TREND].map((tab) => withPage(origin, tab, "", async (page) => {
         await waitForPrices(page, tab);
@@ -792,7 +846,7 @@ async function verifyRangeOfDates(origin) {
 
 /** A page that stays open over midnight must not go on calling yesterday today. */
 async function verifyMidnight(origin) {
-    await Promise.all([COMPETITOR, TREND].map((tab) => withPage(origin, tab, "", async (page) => {
+    await Promise.all([COMPETITOR, TREND].map((tab) => withPage(origin, tab, "capture=fail", async (page) => {
         await waitForPrices(page, tab);
         const name = tab === COMPETITOR ? "competitor" : "trend";
         await setVisibility(page, "hidden");

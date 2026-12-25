@@ -19,6 +19,10 @@ const snapshotStoreModule = await importBundledTypeScript(
     "../src/next/analyze/competitorHistorySnapshotStore.ts",
     import.meta.url
 );
+const rates = await importBundledTypeScript(
+    "../src/next/analyze/rateChanges.ts",
+    import.meta.url
+);
 const comparison = await importBundledTypeScript(
     "../src/next/analyze/priceComparison.ts",
     import.meta.url
@@ -77,7 +81,7 @@ assert.deepEqual(readPrices(everything, 2, "competitor-a"), [12_800, 13_100]);
 assert.deepEqual(everything.read(2, "own", everything.days[1]), { meal: "素泊まり", price: 12_600, room: "シングル" });
 assert.deepEqual(everything.roomTypes, ["シングル", "ツイン"]);
 assert.deepEqual(everything.mealTypes, ["素泊まり", "朝食"]);
-assert.equal(everything.readOn, "2026-07-21");
+assert.equal(everything.readAt, "2026-07-21T00:30:00.000Z");
 
 const twin = buildComparison({ roomType: "ツイン" });
 assert.deepEqual(twin.days, [{ date: "2026-07-21", daysBeforeStay: 22 }], "a room type has searches of its own");
@@ -473,6 +477,10 @@ for (const [status, isRefused] of [[401, true], [403, true], [429, true], [500, 
 }
 
 checkRoomConditions();
+checkPriceFreshness();
+checkRateChanges();
+await checkFetchedAgain();
+await checkStoreKeepsNewerRecord();
 await checkClassicCompetitorHistoryBeyondSeriesLimit();
 
 console.log("Next Analyze competitor history checks passed");
@@ -515,6 +523,166 @@ function checkRoomConditions() {
     });
     withoutStorage.write("yad:1", "ツイン", chosen);
     assert.deepEqual(withoutStorage.read("yad:1", "ツイン"), chosen, "without storage a choice lasts as long as the page");
+}
+
+/** Minutes before now, for prices that are just old enough to be fetched again and just new enough to be kept. */
+function checkPriceFreshness() {
+    const now = Date.parse("2026-07-23T03:00:00Z");
+    const minute = 60_000;
+    const isGood = (freshness, fetched, changed) => (
+        now - fetched * minute >= rates.getOldestValidTime(now, changed === null ? null : now - changed * minute, freshness)
+    );
+    const tab = rates.COMPETITOR_TAB_FRESHNESS;
+    const card = rates.ROOM_CARD_FRESHNESS;
+    for (const [freshness, fetched, changed, expected, reason] of [
+        [tab, 4, null, true, "prices of a moment ago are good"],
+        [tab, 6, null, false, "the standard table has newer prices after a while"],
+        [tab, 3, 2, false, "a change after the fetch counts at once"],
+        [tab, 2, 10, false, "within the hour after a change the prices can still be the old ones"],
+        [tab, 0.5, 10, true, "but not every click may fetch them"],
+        [tab, 4, 70, true, "after an hour the usual age counts again"],
+        [card, 600, null, true, "one fetch a day is enough without a change"],
+        [card, 600, 0.5, true, "the booking sites need a moment to follow"],
+        [card, 600, 1, false, "then the prices are fetched again"],
+        [card, 0.5, 1, false, "also when somebody has looked too early"],
+        [card, 0.5, 2, true, "the new prices are good"],
+        [card, 4, 30, true, "and stay so for a few minutes"],
+        [card, 6, 30, false, "within the hour they are looked at again"],
+        [card, 100, 130, false, "the last look comes after the hour"],
+        [card, 69, 130, true, "and then the prices are good for the rest of the day"]
+    ]) {
+        assert.equal(isGood(freshness, fetched, changed), expected, reason);
+    }
+}
+
+function checkRateChanges() {
+    const changes = rates.createRateChanges();
+    const heard = [];
+    const unsubscribe = changes.subscribe((stayDate) => heard.push(stayDate));
+    changes.announce("2026-08-12", 2_000);
+    changes.announce("20260812", 1_000);
+    changes.announce("20260812", Number.NaN);
+    changes.announce("20260813", 500);
+    assert.deepEqual([changes.read("20260812"), changes.read("2026-08-13"), changes.read("20260814")], [2_000, 500, null]);
+    unsubscribe();
+    changes.announce("20260812", 3_000);
+    assert.deepEqual([heard, changes.read("20260812")], [["20260812", "20260813"], 3_000], "an older change is no news");
+
+    let report = null;
+    let observed = null;
+    const announced = [];
+    rates.watchRateRequests({
+        location: { href: "https://ra.jalan.net/analyze/2026-08-12", origin: "https://ra.jalan.net" },
+        PerformanceObserver: class {
+            constructor(callback) { report = (entries) => callback({ getEntries: () => entries }); }
+            observe(options) { observed = options; }
+        }
+    }, () => "20260812", { announce: (stayDate) => announced.push(stayDate) });
+    assert.deepEqual(observed, { type: "resource" });
+    const countChanges = (name, responseStatus = 204) => {
+        announced.length = 0;
+        report([{ name, responseStatus }]);
+        return announced.length;
+    };
+    for (const [path, responseStatus, expected] of [
+        ["/api/v1/lincoln/suggest", 204, 1],
+        ["/api/v1/lincoln/price_ranks", 200, 1],
+        ["/api/v1/tema/price_ranks", 204, 1],
+        ["/api/v1/lincoln/suggest", 422, 0],
+        ["/api/v3/lincoln/suggest/status?filter_type=stay_date", 200, 0],
+        ["/api/v1/lincoln/suggest/reflection_allow", 200, 0],
+        ["/api/v1/suggest/output/current_settings", 200, 0],
+        ["/api/v5/competitor_prices?date=20260812", 200, 0]
+    ]) {
+        assert.equal(countChanges(`https://ra.jalan.net${path}`, responseStatus), expected, path);
+    }
+    assert.equal(countChanges("https://example.com/api/v1/lincoln/suggest"), 0, "only requests of this site count");
+    rates.watchRateRequests({}, () => "20260812", changes);
+}
+
+/** Prices of today that are too old are fetched again as a whole and take the place of the older ones. */
+async function checkFetchedAgain() {
+    const stored = new Map();
+    let now = new Date("2026-07-23T01:00:00.000Z");
+    let price = 9_000;
+    let requestCount = 0;
+    let isFailing = false;
+    const createWriter = () => writerModule.createCompetitorHistoryWriter({
+        lockRunner: async (_name, _signal, run) => run(),
+        now: () => now,
+        store: {
+            async addAndPrune(record) {
+                stored.set(record.snapshotKey, record);
+                return { status: "stored", deletedCount: 0 };
+            },
+            async readBySnapshotKey(key) { return stored.get(key) ?? null; }
+        },
+        transport: {
+            async read(request) {
+                requestCount += 1;
+                if (isFailing) {
+                    throw new Error("made-up failure");
+                }
+                return request.kind === "competitors"
+                    ? [{ yad_no: "competitor-a", name: "競合A（mock）" }]
+                    : { competitors: [], own: { plans: [{ num_guests: 2, price }], yad_no: "own" } };
+            }
+        },
+        windowHost: { indexedDB: {}, location: { origin: "https://ra.jalan.net" }, navigator: {} }
+    });
+    const refreshing = createWriter();
+    const capture = async (writerUsed, validFrom, existingRecords = []) => {
+        requestCount = 0;
+        const result = await writerUsed.capture({
+            existingRecords,
+            facilityId: "yad:fixture",
+            stayDate: "20260812",
+            ...(validFrom === undefined ? {} : { validFrom: Date.parse(validFrom) })
+        });
+        const prices = (result.records ?? []).map(({ payload }) => payload.own.plans[0].price);
+        return [result.status, requestCount, result.records?.length ?? 0, [...new Set(prices)]];
+    };
+    assert.deepEqual(await capture(refreshing), ["stored", 7, 6, [9_000]]);
+    const morning = [...stored.values()];
+    now = new Date("2026-07-23T05:00:00.000Z");
+    price = 9_500;
+    assert.deepEqual(await capture(refreshing), ["skipped", 0, 6, [9_000]], "without a reason one fetch a day is enough");
+    assert.deepEqual(await capture(refreshing, "2026-07-23T01:00:00.000Z"), ["skipped", 0, 6, [9_000]]);
+    isFailing = true;
+    assert.deepEqual(await capture(refreshing, "2026-07-23T04:55:00.000Z"), ["error", 1, 0, []]);
+    assert.deepEqual([...stored.values()], morning, "a failed fetch must leave the stored prices alone");
+    isFailing = false;
+    assert.deepEqual(await capture(refreshing, "2026-07-23T04:55:00.000Z", morning), ["stored", 7, 6, [9_500]]);
+    assert.equal(stored.size, 6, "a day has one record for each room type");
+    assert.deepEqual(
+        await capture(refreshing, "2026-07-23T04:55:00.000Z", morning),
+        ["skipped", 0, 6, [9_500]],
+        "another place on the page gets the newer prices without a request"
+    );
+    const otherTab = createWriter();
+    assert.deepEqual(
+        await capture(otherTab, "2026-07-23T04:55:00.000Z", morning),
+        ["skipped", 0, 6, [9_500]],
+        "what another browser tab has just stored is good enough"
+    );
+    refreshing.stop();
+    otherTab.stop();
+}
+
+async function checkStoreKeepsNewerRecord() {
+    const indexedDB = createFakeIndexedDb();
+    const store = snapshotStoreModule.createBrowserCompetitorHistorySnapshotStore({ indexedDB });
+    const createStored = (fetchedAt, snapshotKey = "day-1") => ({ facilityId: "yad:fixture", fetchedAt, snapshotKey, stayDate: "20260812" });
+    const add = async (...record) => (await store.addAndPrune(createStored(...record))).status;
+    assert.equal(await add("2026-07-23T03:00:00.000Z"), "stored");
+    assert.equal(await add("2026-07-23T01:00:00.000Z"), "already-stored", "an older record must not take its place");
+    assert.equal((await store.readBySnapshotKey("day-1")).fetchedAt, "2026-07-23T03:00:00.000Z");
+    assert.equal(await add("2026-07-23T05:00:00.000Z"), "stored");
+    assert.equal(await add("2026-07-24T01:00:00.000Z", "day-2"), "stored");
+    assert.deepEqual(
+        [(await store.readBySnapshotKey("day-1")).fetchedAt, (await store.readBySnapshotKey("day-2")).fetchedAt],
+        ["2026-07-23T05:00:00.000Z", "2026-07-24T01:00:00.000Z"]
+    );
 }
 
 async function checkClassicCompetitorHistoryBeyondSeriesLimit() {
@@ -577,7 +745,7 @@ async function checkClassicCompetitorHistoryBeyondSeriesLimit() {
         );
         const history = buildComparison({}, historyLoad.records);
         assert.equal(history.days.length, 100);
-        assert.equal(history.readOn, "2026-08-08", "the newest record decides how fresh the prices are");
+        assert.equal(history.readAt.slice(0, 10), "2026-08-08", "the newest record decides how fresh the prices are");
     } finally {
         delete globalThis.window;
         delete globalThis.IDBKeyRange;

@@ -58,11 +58,13 @@ try {
         verifyPrices(origin),
         verifyStandardPartsStayPut(origin),
         verifyNarrowPages(origin),
-        verifyHeading(origin),
+        verifyChanges(origin),
         verifyArrivesWithCards(origin),
         verifyConditions(origin),
         verifyUnknownRoom(origin),
         verifyWaitsBeforeFetching(origin),
+        verifyPricesFollowRateChange(origin),
+        verifyEarlierRateChange(origin),
         verifyBatchSurvivesOtherTab(origin),
         verifyHiddenTab(origin),
         verifyFailures(origin),
@@ -169,7 +171,7 @@ async function verifyStandardPartsStayPut(origin) {
             return [x, width, height];
         };
         const width = viewport.width - 948;
-        assert.deepEqual(await readBox(), [909, width, 196]);
+        assert.deepEqual(await readBox(), [909, width, 224]);
         // A standard part that grows pushes the block aside and hides it when nothing is left.
         const widen = (size) => page.evaluate((value) => {
             globalThis.document.querySelector('[data-testid="suggestions-detail-wrapper"]').style.width = `${value}px`;
@@ -179,7 +181,7 @@ async function verifyStandardPartsStayPut(origin) {
             await page.waitForFunction((selector) => (
                 globalThis.document.querySelector(`${selector} [data-part="block"]`).getBoundingClientRect().left === 960
             ), ROOT);
-            assert.deepEqual(await readBox(), [960, width - 51, 196]);
+            assert.deepEqual(await readBox(), [960, width - 51, 224]);
         }
         await widen(viewport.width - 800);
         await block(page, SINGLE).locator('[data-part="block"]').waitFor({ state: "hidden" });
@@ -202,39 +204,76 @@ async function verifyNarrowPages(origin) {
     }, LAPTOP);
 }
 
-/** The standard heading can hold a long text at its right end. The title of the block gives way to it, the condition does not. */
-async function verifyHeading(origin) {
+/** The line of the changes ends before the text at the right end of the standard heading. What has no room is left out from the end. */
+async function verifyChanges(origin) {
+    const SINGLE_CHANGES = ["個人 41", "1日 0", "7日 +1", "14日 +3", "30日 +5", "前回調整 3→2 上げ", "前後7日の予約 +2 → 0"];
+    const readLine = (page, index) => block(page, index).locator('[data-part="changes"]').evaluate((line) => {
+        const { bottom, right, top } = line.getBoundingClientRect();
+        const card = line.closest("[data-mock-card]");
+        const facts = Array.from(line.children).filter((fact) => fact.checkVisibility() && fact.getBoundingClientRect().top < bottom);
+        return {
+            isClear: right <= card.querySelector('[data-testid="suggestions-latest-reflection-at"]').getBoundingClientRect().left,
+            isInHeading: Math.abs(top - card.querySelector('[data-testid="suggestions-heading"]').getBoundingClientRect().top) < 1,
+            isWhole: facts.every((fact) => fact.getBoundingClientRect().right <= right),
+            text: facts.map((fact) => Array.from(fact.children, (part) => part.textContent).join(" ").trim()).join(" / ")
+        };
+    });
+    const place = { isClear: true, isInHeading: true, isWhole: true };
     await withPage(origin, "", async (page) => {
         await waitForPrices(page);
-        const readHead = () => page.evaluate((selector) => {
-            const root = globalThis.document.querySelector(selector);
-            const history = root.parentElement.querySelector('[data-testid="suggestions-latest-reflection-at"]').getBoundingClientRect();
-            const head = root.querySelector('[data-part="head"]').getBoundingClientRect();
-            const isIn = (part) => {
-                const box = root.querySelector(`[data-part="${part}"]`).getBoundingClientRect();
-                return box.top >= head.top - 1 && box.bottom <= head.bottom + 1 && box.right <= history.left;
-            };
-            return { condition: isIn("condition"), title: isIn("title") };
-        }, ROOT);
-        assert.deepEqual(await readHead(), { condition: true, title: true });
-        // The widths depend on the fonts of the machine. This leaves room for the condition alone.
-        const headWidth = await page.evaluate((selector) => {
-            const { document } = globalThis;
-            const root = document.querySelector(selector);
-            const wanted = Math.round(root.querySelector('[data-part="condition"]').getBoundingClientRect().width) + 20;
-            const { left } = root.querySelector('[data-part="block"]').getBoundingClientRect();
-            const width = root.parentElement.getBoundingClientRect().right - left - wanted - 16;
-            for (const element of document.querySelectorAll('[data-testid="suggestions-latest-reflection-at"]')) {
-                element.style.cssText = `display: inline-block; width: ${width}px`;
+        assert.deepEqual(await readLine(page, SINGLE), { ...place, text: SINGLE_CHANGES.join(" / ") });
+        assert.deepEqual(await readLine(page, FOUR_BEDS), {
+            ...place, text: "個人 105 / 1日 -12 / 7日 +57 / 14日 +105 / 30日 -105 / 前回調整 12→11 上げ / 前後7日の予約 +13 → +15"
+        }, "the widest values must fit");
+        assert.deepEqual(await readLine(page, UNKNOWN), { ...place, text: "個人 0 / 1日 0 / 7日 0 / 14日 0 / 30日 0" }, "a room without a rank change says nothing about one");
+        const colours = await block(page, FOUR_BEDS).locator('[data-kind="change"] [data-part="fact-value"]').evaluateAll((values) => (
+            values.map((value) => globalThis.getComputedStyle(value).color)
+        ));
+        assert.deepEqual(colours, ["rgb(179, 64, 64)", "rgb(36, 115, 75)", "rgb(36, 115, 75)", "rgb(179, 64, 64)"]);
+        await block(page, TWIN).locator('[data-part="notable"]').hover();
+        assert.match(await block(page, TWIN).locator("[data-ra-next-text-tooltip]").innerText(), /上げた後のほうが/u);
+        const requests = await readCount(page, "load-competitor");
+        await page.evaluate(() => {
+            globalThis.document.dispatchEvent(new CustomEvent("mock-new-booking"));
+        });
+        assert.match((await readLine(page, SINGLE)).text, /^個人 42 \/ 1日 \+1 \/ 7日 \+2 /u, "the line follows the list above the cards at once");
+        assert.equal(await readCount(page, "load-competitor"), requests, "new numbers of the list must not read the prices again");
+
+        const waiting = await page.evaluate(async (selector) => {
+            globalThis.document.querySelector("[data-mock-next-date]").click();
+            while (globalThis.document.querySelector(`${selector} [data-part="changes"] [data-part="placeholder"]`) === null) {
+                await new Promise((resolve) => globalThis.requestAnimationFrame(resolve));
             }
-            return wanted;
+            return Array.from(globalThis.document.querySelectorAll(`${selector}:first-child [data-part="changes"]`)[0].children, (fact) => fact.lastElementChild.textContent).join("");
         }, ROOT);
-        await page.setViewportSize({ height: 900, width: 1435 });
-        await page.waitForFunction(({ limit, selector }) => (
-            globalThis.document.querySelector(`${selector} [data-part="head"]`).clientWidth <= limit
-        ), { limit: headWidth, selector: ROOT });
-        assert.deepEqual(await readHead(), { condition: true, title: false });
+        assert.equal(waiting, "", "numbers that are still being read must not look like known ones");
+    });
+    await withPage(origin, "", async (page) => {
+        await waitForPrices(page);
+        const line = await readLine(page, SINGLE);
+        const shown = line.text.split(" / ");
+        assert.ok(shown.length >= 5 && shown.length < SINGLE_CHANGES.length, "how much more than the changes has room depends on the letters");
+        assert.deepEqual(line, { ...place, text: SINGLE_CHANGES.slice(0, shown.length).join(" / ") });
+        // The widest text of the standard heading that was measured.
+        await page.evaluate(() => {
+            for (const element of globalThis.document.querySelectorAll('[data-testid="suggestions-latest-reflection-at"]')) {
+                element.style.cssText = "display: inline-block; width: 196px";
+            }
+        });
+        await page.setViewportSize({ height: 900, width: 1439 });
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelector(`${selector} [data-part="changes"]`).hasAttribute("data-compact")
+        ), ROOT);
+        assert.deepEqual(await readLine(page, SINGLE), { ...place, text: "個人 / 1日 0 / 7日 +1 / 14日 +3 / 30日 +5" }, "the number of rooms gives way, the changes do not");
     }, LAPTOP);
+    await withPage(origin, "state=empty&capture=no-competitors", async (page) => {
+        await waitForCount(page, "capture-competitor", 1);
+        await page.waitForFunction((selector) => (
+            Array.from(globalThis.document.querySelectorAll(`${selector} [data-part="competitors"]`)).every((part) => part.hidden)
+        ), ROOT);
+        assert.match((await readLine(page, SINGLE)).text, /^個人 41 /u, "without competitors the changes stay");
+        assert.equal(await page.locator(`${ROOT} [data-part="title"]:visible`).count(), 0);
+    });
 }
 
 /** Read before any timer or frame, so the browser never draws a card without its block. */
@@ -391,6 +430,110 @@ async function verifyWaitsBeforeFetching(origin) {
     });
 }
 
+/** One fetch a day is enough, unless the rates of the stay date have changed since. */
+async function verifyPricesFollowRateChange(origin) {
+    await withPage(origin, "", async (page) => {
+        await page.route("**/api/v1/lincoln/suggest", (route) => route.fulfill({ status: 204 }));
+        await page.route("**/api/v3/lincoln/suggest/status", (route) => route.fulfill({ json: {}, status: 200 }));
+        const openAgain = async (tab = "cards") => {
+            await page.locator('[data-mock-tab="none"]').click();
+            await waitForState(page, "waiting-native-cards");
+            await page.locator(`[data-mock-tab="${tab}"]`).click();
+        };
+        /** Waits for the fetch that has to come, and then long enough to notice one too many. */
+        const verifyFetches = async (count, reason) => {
+            await waitForCount(page, "capture-competitor", count);
+            await page.waitForTimeout(SETTLED_MS);
+            assert.equal(await readCount(page, "capture-competitor"), count, reason);
+        };
+        await waitForPrices(page);
+        await page.evaluate(() => globalThis.fetch("/api/v3/lincoln/suggest/status"));
+        await page.clock.fastForward(3 * 60 * 60_000);
+        await openAgain();
+        await verifyFetches(0, "without a change the prices of this morning are good enough");
+
+        const before = await block(page, SINGLE).boundingBox();
+        await page.evaluate(() => {
+            globalThis.document.dispatchEvent(new CustomEvent("mock-new-rate"));
+            return globalThis.fetch("/api/v1/lincoln/suggest", { method: "POST" });
+        });
+        await page.clock.fastForward(50_000);
+        await verifyFetches(0, "the booking sites need a moment to follow");
+        await page.clock.fastForward(10_000);
+        await waitForCount(page, "capture-competitor", 1);
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelector(`${selector} [data-own] td`)?.textContent === "8,300"
+        ), ROOT);
+        const [cheapest, second, , east, central, spa] = SINGLE_PRICES;
+        assert.deepEqual((await readTable(page, SINGLE)).rows, [
+            [...cheapest.slice(0, 2), "-1,800", cheapest[3]],
+            [...second.slice(0, 2), "-700", second[3]],
+            [...east.slice(0, 2), "-300", east[3]],
+            ["自社", "8,300", "", "+500"],
+            [...central.slice(0, 2), "+1,700", central[3]],
+            [...spa.slice(0, 2), "+2,300", spa[3]]
+        ]);
+        assert.deepEqual(await block(page, SINGLE).boundingBox(), before);
+
+        await openAgain();
+        await verifyFetches(1, "prices of a moment ago are good enough");
+        await page.clock.fastForward(5 * 60_000);
+        await verifyFetches(1, "nothing may be fetched while the cards just stay open");
+        await openAgain();
+        await verifyFetches(2, "the booking sites can still be behind");
+        await page.clock.fastForward(60 * 60_000);
+        await openAgain();
+        await verifyFetches(3, "the last look comes after the hour");
+        await page.clock.fastForward(60 * 60_000);
+        await openAgain();
+        await verifyFetches(3, "from then on the prices are good for the rest of the day");
+
+        // Right after a change the price tab does not wait, because the standard table above it does not either.
+        await openAgain("competitor");
+        await waitForCount(page, "capture-competitor", 4);
+        await openAgain();
+        await page.evaluate(() => globalThis.fetch("/api/v1/lincoln/suggest", { method: "POST" }));
+        await openAgain("competitor");
+        await waitForCount(page, "capture-competitor", 5);
+        await setVisibility(page, "hidden");
+        await page.clock.fastForward(2 * 60_000);
+        await verifyFetches(5, "a hidden page must not go on asking");
+    });
+    await withPage(origin, "capture=fail", async (page) => {
+        await waitForPrices(page);
+        await page.waitForTimeout(SETTLED_MS);
+        await page.evaluate(() => {
+            globalThis.document.dispatchEvent(new CustomEvent("mock-rate-history", { detail: "2026-07-23T02:00:00Z" }));
+        });
+        await waitForCount(page, "capture-competitor", 1);
+        await page.waitForFunction((selector) => (
+            globalThis.document.querySelector(`${selector} thead th`)?.textContent === "10:30の価格が安い順"
+        ), ROOT);
+        assert.deepEqual((await readTable(page, SINGLE)).rows, SINGLE_PRICES, "known prices stay, with their time");
+    });
+}
+
+/** A change that was made on another page comes with the history of the ranks. */
+async function verifyEarlierRateChange(origin) {
+    await withPage(origin, "", async (page) => {
+        const tellHistory = (changedAt) => page.evaluate((detail) => {
+            globalThis.document.dispatchEvent(new CustomEvent("mock-rate-history", { detail }));
+        }, changedAt);
+        await waitForPrices(page);
+        await page.waitForTimeout(SETTLED_MS);
+        await tellHistory("2026-07-22T23:00:00Z");
+        await page.waitForTimeout(SETTLED_MS);
+        assert.equal(await readCount(page, "capture-competitor"), 0, "the prices were fetched long after that change");
+        await tellHistory("2026-07-23T02:00:00Z");
+        await waitForCount(page, "capture-competitor", 1);
+        await page.locator("[data-mock-next-date]").click();
+        await page.waitForFunction(() => globalThis.document.querySelector("[data-mock-card]") === null);
+        await waitForPrices(page);
+        await page.waitForTimeout(SETTLED_MS);
+        assert.equal(await readCount(page, "capture-competitor"), 1, "the change belongs to one stay date");
+    });
+}
+
 /** The other tab shows the same prices, so a batch that is under way goes on. */
 async function verifyBatchSurvivesOtherTab(origin) {
     await withPage(origin, "state=stale&hold=capture", async (page) => {
@@ -453,12 +596,6 @@ async function verifyFailures(origin) {
         withPage(origin, "state=empty&capture=fail", async (page) => {
             await waitForMessage(page, SINGLE, UNREAD);
             assert.deepEqual([await readMessage(page, DOUBLE), await readMessage(page, TWIN)], ["", ""], "one card speaks for all");
-        }),
-        withPage(origin, "state=empty&capture=no-competitors", async (page) => {
-            await waitForCount(page, "capture-competitor", 1);
-            await page.waitForFunction((selector) => (
-                Array.from(globalThis.document.querySelectorAll(selector)).every((root) => root.firstElementChild.hidden)
-            ), ROOT);
         })
     ]);
 }

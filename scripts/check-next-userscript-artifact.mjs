@@ -56,6 +56,8 @@ const expectedSources = [
     "src/next/analyze/priceTrendComparisonRuntime.ts",
     "src/next/analyze/priceTrendCaptureStore.ts",
     "src/next/analyze/priceTrendCaptureWriter.ts",
+    "src/next/analyze/rateChanges.ts",
+    "src/next/analyze/roomChanges.ts",
     "src/next/analyze/roomPriceConditions.ts",
     "src/next/analyze/roomPriceRuntime.ts",
     "src/next/analyze/roomPriceView.ts",

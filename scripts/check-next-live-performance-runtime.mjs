@@ -107,6 +107,8 @@ async function verifyCompetitorPerformance(activeBrowser, origin) {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     try {
+        // Two minutes after the prices of the test page were stored, so they are still good.
+        await page.clock.install({ time: new Date("2026-07-23T01:32:00Z") });
         await page.goto(new URL(
             "/dev/fixtures/next-analyze-price/?tab=competitor",
             origin

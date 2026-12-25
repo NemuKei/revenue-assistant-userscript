@@ -1,5 +1,5 @@
 import { normalizeDateKey } from "../../curveCore";
-import { getJstTodayDate } from "../jstToday";
+import { getJstTodayDate, toJstDate, toJstTime } from "../jstToday";
 import {
     hasLiveFacilityContextLabel,
     readLiveFacilityContextHints
@@ -36,7 +36,7 @@ export interface PriceCapture {
     cancel(): void;
     /** Names the batch that belongs to the filters. Null when there is nothing to ask for. */
     keyOf(filters: PriceConditionFilters): string | null;
-    /** An attempt that failed is repeated when the standard tab is opened again. */
+    /** Is asked again when the standard tab is opened again, and knows itself which prices are still good. */
     repeatsOnReturn: boolean;
     run(context: PriceCaptureContext, key: string): Promise<PriceCaptureResult>;
     stop(): void;
@@ -77,9 +77,13 @@ export interface PriceFeed {
     askAgain(): void;
     /** "blocked" and "moved": the page shows another facility, whose prices must not be mixed with these. */
     checkFacility(): "blocked" | "moved" | "shown";
-    /** How the batch stands, given the day on which the shown prices were read. */
-    describe(key: string | null, readOn: string | null): {
+    /** How the batch stands, given the time at which the shown prices were fetched. */
+    describe(key: string | null, readAt: string | null): {
         hasFailed: boolean;
+        /** The shown prices are from today. */
+        isRead: boolean;
+        /** As in 9:05. The shown prices are from this time today, and newer ones could not be fetched. */
+        outdatedAt: string | null;
         pending: boolean;
         status: PriceCaptureStatus | null;
     };
@@ -90,6 +94,8 @@ export interface PriceFeed {
     /** The browser tab is hidden. */
     pause(): void;
     read(): void;
+    /** The prices may have changed since they were fetched. Those that are shown stay until new ones are there. */
+    refresh(): void;
     /** Returns true after a pause. The wait starts anew. */
     resume(): boolean;
     stop(): void;
@@ -142,17 +148,19 @@ export function createPriceFeed(options: PriceFeedOptions): PriceFeed {
                 ? "moved"
                 : "shown";
         },
-        describe(key, readOn) {
+        describe(key, readAt) {
             const status = key === null ? "settled" : batches.get(key)?.status ?? null;
             const isUnsettled = loadStatus === "idle"
                 || loadStatus === "reading"
                 || status === null
                 || status === "running"
                 || status === "interrupted";
-            const isRead = readOn === getPriceFeedToday();
+            const isRead = readAt !== null && toJstDate(readAt) === getPriceFeedToday();
             const pending = !isRead && loadStatus !== "failed" && isUnsettled && !wait.expired;
             return {
                 hasFailed: !isRead && !pending && (loadStatus === "failed" || status === "failed" || isUnsettled),
+                isRead,
+                outdatedAt: isRead && status === "failed" ? toJstTime(readAt) : null,
                 pending,
                 status
             };
@@ -179,11 +187,18 @@ export function createPriceFeed(options: PriceFeedOptions): PriceFeed {
                 captureMissing();
             }
         },
+        refresh() {
+            forgetBatches();
+            captureMissing();
+        },
         resume() {
             const wasPaused = isPaused;
             if (wasPaused) {
                 wait.start();
                 isPaused = false;
+                if (capture?.repeatsOnReturn === true) {
+                    forgetBatches();
+                }
             }
             return wasPaused;
         },
@@ -255,24 +270,22 @@ export function createPriceFeed(options: PriceFeedOptions): PriceFeed {
         });
     }
 
+    function forgetBatches(): void {
+        for (const key of batches.keys()) {
+            if (key !== runningKey) {
+                batches.delete(key);
+            }
+        }
+    }
+
     /** An interrupted batch is not stored, so it is asked for once more, but not again and again. */
     function pauseCapture(keepsBatch: boolean): void {
-        if (capture === null) {
-            return;
-        }
-        if (runningKey !== null && !keepsBatch) {
+        if (capture !== null && runningKey !== null && !keepsBatch) {
             const resumes = batches.get(runningKey)?.resumes ?? 0;
             batches.set(runningKey, { resumes, status: resumes === 0 ? "interrupted" : "failed" });
             runningKey = null;
             batchGeneration += 1;
             capture.cancel();
-        }
-        if (capture.repeatsOnReturn) {
-            for (const [key, { status }] of batches) {
-                if (status !== "settled" && key !== runningKey) {
-                    batches.delete(key);
-                }
-            }
         }
     }
 

@@ -36,8 +36,12 @@ export function createMonthlyFixtureResponse(yearMonth: string, batchDateKey: st
         const daysLeft = (end - Date.UTC(year, month - 6, 1)) / DAY_MS - index;
         const time = end - daysLeft * DAY_MS;
         const isKnown = time <= today;
-        const change = isKnown ? readTrend(TRENDS[yearMonth] ?? [], (today - time) / DAY_MS) : 0;
-        const rooms = Math.round(countRooms(year, month, daysLeft) * (1 + change));
+        const countOn = (left: number): number => {
+            const change = readTrend(TRENDS[yearMonth] ?? [], (today - (end - left * DAY_MS)) / DAY_MS);
+            return Math.round(countRooms(year, month, left) * (1 + change));
+        };
+        // The standard data is renewed every morning, so the newest day has only its first bookings.
+        const rooms = time < today ? countOn(daysLeft) : countOn(daysLeft + 1) + Math.round((countOn(daysLeft) - countOn(daysLeft + 1)) * 0.05);
         const roomsBefore = countRooms(year - 1, month, daysLeft);
         const date = new Date(time).toISOString().slice(0, 10);
         return {

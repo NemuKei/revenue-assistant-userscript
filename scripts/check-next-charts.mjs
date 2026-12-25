@@ -71,7 +71,7 @@ function readPriceDayUnderPointer(leadTimes) {
             facilityId: "own",
             guestCount: 1
         })),
-        readOn: null,
+        readAt: null,
         roomTypes: [],
         stayDate: "2026-08-12"
     });
@@ -112,7 +112,7 @@ function renderLonePrices() {
             price("lone", 40, 11_000),
             ...leadTimes.filter((lead) => lead !== 45).map((lead) => price("split", lead, 12_000))
         ],
-        readOn: null,
+        readAt: null,
         roomTypes: [],
         stayDate: "2026-08-12"
     });

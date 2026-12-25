@@ -95,7 +95,7 @@ assert.deepEqual(
 );
 assert.deepEqual(everything.roomTypes, ["シングル", "ダブル", "ツイン", "トリプル", "フォース"]);
 assert.deepEqual(everything.mealTypes, ["素泊まり", "朝食", "夕食", "朝夕食"]);
-assert.equal(everything.readOn, "2026-07-23");
+assert.equal(everything.readAt.slice(0, 10), "2026-07-23");
 assert.deepEqual(readPrices(buildComparison({ mealType: "朝食" }), 2, "own"), [15_000, 16_400]);
 
 const twin = buildComparison({ roomType: "ツイン" });
@@ -103,7 +103,7 @@ assert.deepEqual(readPrices(twin, 2, "own"), [14_700, 16_100]);
 assert.equal(twin.read(2, "own", twin.days[0]).room, "ツイン");
 const double = buildComparison({ roomType: "ダブル" });
 assert.equal(double.hasPrices, false);
-assert.equal(double.readOn, null, "a room type that was never asked for is not up to date");
+assert.equal(double.readAt, null, "a room type that was never asked for is not up to date");
 assert.equal(double.facilities.length, 2, "the hotels are known without a price");
 const onlyTwin = buildComparison({}, records.filter((record) => record.roomType === "TWIN"));
 assert.equal(onlyTwin.hasPrices, false, "one room type must not pass for all of them");
@@ -125,7 +125,7 @@ const mixed = buildComparison({}, [
     createRecord({ fetchedAt: "2026-07-21T01:00:00.000Z", guestCount: 1, key: "old", mealType: "NONE" }),
     createRecord({ guestCount: 2, key: "new", mealType: "NONE" })
 ]);
-assert.equal(mixed.readOn, "2026-07-21", "the oldest of the shown records decides how fresh the prices are");
+assert.equal(mixed.readAt.slice(0, 10), "2026-07-21", "the oldest of the shown records decides how fresh the prices are");
 const emptySeriesRecord = createRecord({ guestCount: 1, key: "valid-empty-series", mealType: "NONE" });
 emptySeriesRecord.payload.yads = [];
 assert.equal(buildComparison({}, [emptySeriesRecord]).hasPrices, false);
@@ -861,7 +861,7 @@ async function checkClassicPriceTrendHistoryBeyondSeriesLimit() {
         );
 
         const history = buildComparison({ mealType: "素泊まり" }, loaded.records);
-        assert.equal(history.readOn, newestFetchedAt.slice(0, 10));
+        assert.equal(history.readAt, newestFetchedAt);
         assert.equal(
             readPrices(history, 4, "own").every((price) => price !== null),
             true,

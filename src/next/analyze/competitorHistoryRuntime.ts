@@ -1,3 +1,4 @@
+import { normalizeDateKey } from "../../curveCore";
 import type {
     NextPerformanceOutcome,
     NextPerformanceRecorder,
@@ -21,7 +22,13 @@ import {
     type PriceComparisonTab
 } from "./priceComparisonRuntime";
 import { PRICE_CONDITION_PRIMARY_ROOM_TYPES } from "./priceConditionFilter";
-import type { PriceCapture, PriceCaptureResult } from "./priceFeed";
+import { getPriceFeedToday, type PriceCapture, type PriceCaptureResult } from "./priceFeed";
+import {
+    COMPETITOR_TAB_FRESHNESS,
+    getOldestValidTime,
+    type PriceFreshness,
+    type RateChanges
+} from "./rateChanges";
 import { isVisiblyRendered, parseAnalyzeStayDate } from "./standardAnalyzePage";
 
 const COMPETITOR_HISTORY_ROOT_ATTRIBUTE = "data-ra-next-competitor-history-root";
@@ -36,6 +43,7 @@ export interface StartCompetitorHistoryRuntimeOptions {
     choices?: PriceComparisonChoices;
     dataSource?: CompetitorHistoryDataSource;
     performanceRecorder?: NextPerformanceRecorder;
+    rateChanges?: RateChanges;
     resolveStayDate?: (location: Location) => string | null;
     writer?: CompetitorHistoryWriter | null;
 }
@@ -51,8 +59,12 @@ export function startCompetitorHistoryRuntime(
         anchorSelector: STANDARD_TAX_TEXT_SELECTOR,
         axis: "date",
         buildComparison: buildCompetitorHistoryComparison,
-        capture: writer === null ? null : createCompetitorCapture(writer, (result) => {
-            markResult(result, performance.markToday);
+        capture: writer === null ? null : createCompetitorCapture(writer, {
+            freshness: COMPETITOR_TAB_FRESHNESS,
+            onResult(result) {
+                markResult(result, performance.markToday);
+            },
+            rateChanges: options.rateChanges
         }),
         dataSource: options.dataSource ?? createCompetitorHistoryDataSource({ windowHost }),
         daysAhead: Number.POSITIVE_INFINITY,
@@ -92,14 +104,22 @@ function resolveCompetitorHistorySurface(documentHost: Document): PriceCompariso
 
 export function createCompetitorCapture(
     writer: CompetitorHistoryWriter,
-    onResult: (result: CompetitorHistoryCaptureResult) => void
+    { freshness, onResult, rateChanges }: {
+        freshness: PriceFreshness;
+        onResult(result: CompetitorHistoryCaptureResult): void;
+        rateChanges: RateChanges | undefined;
+    }
 ): PriceCapture {
     return {
         cancel: () => writer.cancel(),
         keyOf: () => COMPETITOR_BATCH,
         repeatsOnReturn: true,
         async run({ facilityId, records, stayDate }) {
-            const result = await writer.capture({ existingRecords: records, facilityId, stayDate });
+            // The prices of a stay date that has passed do not change any more.
+            const validFrom = (normalizeDateKey(stayDate) ?? "") < getPriceFeedToday()
+                ? Number.NEGATIVE_INFINITY
+                : getOldestValidTime(Date.now(), rateChanges?.read(stayDate) ?? null, freshness);
+            const result = await writer.capture({ existingRecords: records, facilityId, stayDate, validFrom });
             onResult(result);
             return toCaptureResult(result);
         },

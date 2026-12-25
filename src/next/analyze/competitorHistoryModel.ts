@@ -55,7 +55,7 @@ export function buildCompetitorHistoryComparison(options: {
         prices: daily.flatMap(({ daysBeforeStay, record }) => (
             listPrices(record, options.filters).map((price) => ({ ...price, daysBeforeStay }))
         )),
-        readOn: toJstDate(selected.at(-1)?.fetchedAt ?? ""),
+        readAt: selected.at(-1)?.fetchedAt ?? null,
         roomTypes: listOfferedNames(records, (plan) => plan.jalanFacilityRoomType, formatPriceConditionRoomType),
         stayDate
     });

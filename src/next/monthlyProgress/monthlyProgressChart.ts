@@ -24,7 +24,8 @@ const PLOT_PADDING = 8;
 /** Keeps the square of the newest day inside the part of its month. */
 const RIGHT = 9;
 const MARK_SIZE = 7;
-const STEP_COUNT = 4;
+/** Keeps the names of two steps apart. */
+const STEP_DISTANCE = 18;
 /** Two months that stand exactly like the year before must not look like a big change. */
 const MINIMUM_SPAN = 10;
 const UNITS: Readonly<Record<MonthlyProgressMetric, { factor: number; name: string }>> = {
@@ -58,10 +59,10 @@ export function createMonthlyProgressChart(
         const gap = readMonthlyProgressGap(day, metric);
         return gap === null ? null : gap / factor;
     };
-    const { highest, lowest, steps } = resolveScale(months.flatMap(({ days }) => (
-        days.flatMap((day) => readGap(day) ?? [])
-    )));
     const plot = { bottom: height - PLOT_PADDING, top: PLOT_PADDING };
+    const { highest, lowest, steps } = resolveMonthlyProgressScale(months.flatMap(({ days }) => (
+        days.flatMap((day) => readGap(day) ?? [])
+    )), plot.bottom - plot.top);
     const yOf = (gap: number): number => (
         plot.bottom - ((gap - lowest) / (highest - lowest)) * (plot.bottom - plot.top)
     );
@@ -102,6 +103,11 @@ export function createMonthlyProgressChart(
             return { x: xOf(index, day.daysAgo), y: gap === null ? null : yOf(gap) };
         });
         svg.append(...drawMonth(documentHost, month.yearMonth, points, yOf(0)));
+        if (month.startsOn !== null) {
+            const note = createSvgText(documentHost, `${month.startsOn}から出ます`, (index + 0.5) * monthWidth, height / 2 + 4, "middle");
+            note.setAttribute("data-note", "");
+            svg.append(note);
+        }
         const days = new Map(month.days.map((day) => [day.daysAgo, day]));
         return Array.from({ length: GAP_DAYS + 1 }, (_, position) => {
             const daysAgo = GAP_DAYS - position;
@@ -134,6 +140,8 @@ export function getMonthlyProgressChartStyles(host: string): string {
 ${getChartStyles(chart)}
 ${chart} [data-zero] { stroke: #8A97A4; }
 ${chart} [${SERIES_ATTRIBUTE}] { fill: none; stroke: ${NEXT_UI.accent}; stroke-width: 2.5; stroke-linejoin: round; }
+/* The white edge keeps the lines behind it from crossing the letters. */
+${chart} [data-note] { stroke: #fff; stroke-width: 8px; paint-order: stroke; }
 ${chart} [data-area] { fill: ${NEXT_UI.accent}; fill-opacity: .12; }
 `;
 }
@@ -175,7 +183,7 @@ function describeDay(
     daysAgo: number,
     gap: number | null
 ): Pick<ChartStop, "notes" | "rows" | "title"> {
-    const title = `${nameOf(month.yearMonth)}、${formatMonthlyProgressDay(batchDateKey, daysAgo)}時点`;
+    const title = `${nameOf(month.yearMonth)}、${formatMonthlyProgressDay(batchDateKey, daysAgo)}まで`;
     if (day === undefined) {
         return { notes: ["記録がありません。"], rows: [], title };
     }
@@ -198,19 +206,22 @@ function describeDay(
     };
 }
 
-/** Round steps on both sides of zero, with a little room above and below the lines. */
-function resolveScale(gaps: readonly number[]): { highest: number; lowest: number; steps: number[] } {
+/** Round steps on both sides of zero, as many as fit, with a little room above and below the lines. */
+export function resolveMonthlyProgressScale(
+    gaps: readonly number[],
+    plotHeight: number
+): { highest: number; lowest: number; steps: number[] } {
     const top = Math.max(0, ...gaps);
     const bottom = Math.min(0, ...gaps);
     const span = Math.max(MINIMUM_SPAN, top - bottom);
-    const rough = span / STEP_COUNT;
-    const size = 10 ** Math.floor(Math.log10(rough));
-    const step = ([1, 2, 5].find((factor) => factor * size >= rough) ?? 10) * size;
     const room = span * 0.08 + (span - (top - bottom)) / 2;
     const highest = top + room;
     const lowest = bottom - room;
+    const smallest = ((highest - lowest) / plotHeight) * STEP_DISTANCE;
+    const size = 10 ** Math.floor(Math.log10(smallest));
+    const step = ([1, 2, 5].find((factor) => factor * size >= smallest) ?? 10) * size;
     const steps: number[] = [];
-    for (let index = Math.ceil(lowest / step); index * step <= highest; index += 1) {
+    for (let index = Math.ceil(lowest / step) || 0; index * step <= highest; index += 1) {
         steps.push(index * step);
     }
     return { highest, lowest, steps };

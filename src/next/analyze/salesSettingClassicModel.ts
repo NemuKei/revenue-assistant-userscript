@@ -24,7 +24,8 @@ import {
 } from "./bookingCurveRankMarkerModel";
 import type { BookingCurveRankStatusLoadResult } from "./bookingCurveRankStatusDataSource";
 
-const CHANGE_DAYS = [1, 7, 14, 30] as const;
+/** The list and the cards show the changes since so many days ago. */
+export const CHANGE_DAYS = [1, 7, 14, 30] as const;
 const PACE_DAYS = 7;
 /** Differs from "全体", which means both individual and group bookings. */
 export const SALES_SETTING_HOTEL_LABEL = "ホテル全体";
@@ -42,7 +43,7 @@ export interface SalesSettingClassicRankSummary {
 
 export interface SalesSettingRoomRow {
     capacityRooms: number | null;
-    /** Changes since 1, 7, 14 and 30 days ago, in the selected segment. */
+    /** One change for each of the days above, in the selected segment. */
     changes: readonly (number | null)[];
     label: string;
     rank: SalesSettingClassicRankSummary | null;

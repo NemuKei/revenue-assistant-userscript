@@ -299,7 +299,10 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             };
         }
 
-        const { hasFailed, pending, status } = feed.describe(tab.capture?.keyOf(choices) ?? null, comparison?.readOn ?? null);
+        const { hasFailed, outdatedAt, pending, status } = feed.describe(
+            tab.capture?.keyOf(choices) ?? null,
+            comparison?.readAt ?? null
+        );
         const hasPrices = comparison?.hasPrices === true;
         renderPriceComparison(root, {
             axis: tab.axis,
@@ -307,7 +310,9 @@ export function startPriceComparisonRuntime(documentHost: Document, windowHost: 
             comparison,
             emptyText: pending || hasPrices ? null : describeMissingPrices(hasFailed, status),
             mealTypes: offered.mealTypes,
-            notice: hasFailed && hasPrices ? UNREAD_TODAY : null,
+            notice: outdatedAt !== null
+                ? `最新の価格を取得できません。${outdatedAt}の価格を表示しています。`
+                : hasFailed && hasPrices ? UNREAD_TODAY : null,
             pending,
             roomTypes: offered.roomTypes,
             showsValues,

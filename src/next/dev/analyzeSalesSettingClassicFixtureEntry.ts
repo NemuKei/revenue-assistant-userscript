@@ -208,6 +208,17 @@ const performanceRecorder = createNextPerformanceRecorder({
 
 startSalesSettingClassicRuntime(document, window, {
     dataSource,
+    onRateChange: (stayDate, changedAt) => {
+        document.documentElement.setAttribute("data-mock-sales-setting-changed", `${stayDate}|${new Date(changedAt).toISOString()}`);
+    },
+    onRooms: (changes) => {
+        const rooms = Array.from(changes, ([card, { changes: days, count, pace, rank, segmentName }]) => [
+            card.querySelector('[data-testid="suggestions-room-type-name"]')?.textContent ?? "",
+            segmentName,
+            ...[count, ...days.map(({ content }) => content), rank, pace].map(({ pending, text }) => pending === true ? "(pending)" : text)
+        ]);
+        document.documentElement.setAttribute("data-mock-sales-setting-rooms", JSON.stringify(rooms));
+    },
     onFacility: (stayDate, { facilityId }) => {
         document.documentElement.setAttribute("data-mock-sales-setting-facility", `${stayDate}|${facilityId}`);
     },

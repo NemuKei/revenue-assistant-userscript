@@ -44,6 +44,8 @@ export interface CompetitorHistoryCaptureOptions {
     existingRecords: readonly unknown[];
     facilityId: string;
     stayDate: string;
+    /** Prices of today that were fetched before this time are fetched again. Without it once a day is enough. */
+    validFrom?: number;
 }
 
 export type CompetitorHistoryCaptureResult =
@@ -98,6 +100,7 @@ export function createCompetitorHistoryWriter(
     const completedRecords = new Map<string, CompetitorPriceSnapshotRecord>();
     let activeController: AbortController | null = null;
     let activeKey: string | null = null;
+    let activeStartedAt = 0;
     let activeCapture: Promise<CompetitorHistoryCaptureResult> | null = null;
     let stopped = false;
 
@@ -117,6 +120,7 @@ export function createCompetitorHistoryWriter(
                 return Promise.resolve({ status: "error", reason: stopped ? "aborted" : "invalid-context" });
             }
 
+            const { validFrom = Number.NEGATIVE_INFINITY } = captureOptions;
             const captureStartedAt = now();
             const observationDate = formatJstDate(captureStartedAt);
             const dayCaptureKey = buildNextCompetitorHistorySnapshotKey(
@@ -133,7 +137,7 @@ export function createCompetitorHistoryWriter(
                 facilityId,
                 stayDate,
                 observationDate
-            );
+            ).filter((record) => isValidSince(record, validFrom));
             if (existingRecords.length === COMPETITOR_HISTORY_SCOPES.length) {
                 return Promise.resolve({
                     status: "skipped",
@@ -144,7 +148,7 @@ export function createCompetitorHistoryWriter(
             if (!("indexedDB" in windowHost)) {
                 return Promise.resolve({ status: "unavailable", reason: "indexeddb-unavailable" });
             }
-            if (activeKey === dayCaptureKey && activeCapture !== null) {
+            if (activeKey === dayCaptureKey && activeCapture !== null && activeStartedAt >= validFrom) {
                 return activeCapture;
             }
 
@@ -152,6 +156,7 @@ export function createCompetitorHistoryWriter(
             const controller = new AbortController();
             activeController = controller;
             activeKey = dayCaptureKey;
+            activeStartedAt = captureStartedAt.getTime();
             const capture = lockRunner(
                 `revenue-assistant-next:${dayCaptureKey}`,
                 controller.signal,
@@ -164,6 +169,7 @@ export function createCompetitorHistoryWriter(
                     stayDate,
                     store,
                     transport,
+                    validFrom,
                     windowHost
                 })
             )
@@ -206,7 +212,8 @@ export function selectSameDayCoverageRecords(
 ): CompetitorPriceSnapshotRecord[] {
     const latestByScope = new Map<string, CompetitorPriceSnapshotRecord>();
     for (const value of values) {
-        if (!isValidSnapshotRecord(value)) {
+        // The day comes first, because a record can hold thousands of prices to look through.
+        if (!isFetchedOn(value, observationDate) || !isValidSnapshotRecord(value)) {
             continue;
         }
         const scope = getRoomTypeScope(value);
@@ -215,7 +222,6 @@ export function selectSameDayCoverageRecords(
             || value.facilityId !== facilityId
             || normalizeStayDate(String(value.stayDate ?? "")) !== stayDate
             || normalizeStayDate(String(value.searchConditionRaw.stayDate ?? "")) !== stayDate
-            || formatJstDate(new Date(value.fetchedAt)) !== observationDate
             || value.endpoint !== COMPETITOR_PRICE_ENDPOINT
             || value.searchConditionRaw.minNumGuests !== DEFAULT_MIN_NUM_GUESTS
             || value.searchConditionRaw.maxNumGuests !== DEFAULT_MAX_NUM_GUESTS
@@ -236,6 +242,14 @@ export function selectSameDayCoverageRecords(
         .filter((record): record is CompetitorPriceSnapshotRecord => record !== null);
 }
 
+function isFetchedOn(value: unknown, day: string): boolean {
+    return isRecord(value) && typeof value.fetchedAt === "string" && formatJstDate(new Date(value.fetchedAt)) === day;
+}
+
+function isValidSince({ fetchedAt }: CompetitorPriceSnapshotRecord, validFrom: number): boolean {
+    return Date.parse(fetchedAt) >= validFrom;
+}
+
 async function captureCompetitorHistorySnapshot(options: {
     captureStartedAt: Date;
     existingRecords: readonly CompetitorPriceSnapshotRecord[];
@@ -245,6 +259,7 @@ async function captureCompetitorHistorySnapshot(options: {
     stayDate: string;
     store: CompetitorHistorySnapshotStore;
     transport: NextReadTransport;
+    validFrom: number;
     windowHost: Window;
 }): Promise<CompetitorHistoryCaptureResult> {
     const coveredRecords = [...options.existingRecords];
@@ -281,8 +296,10 @@ async function captureCompetitorHistorySnapshot(options: {
             || getRoomTypeScope(matchingStoredRecord) !== scope) {
             return { status: "error", reason: "storage-failed" };
         }
-        coveredRecords.push(matchingStoredRecord);
-        coveredScopes.add(scope);
+        if (isValidSince(matchingStoredRecord, options.validFrom)) {
+            coveredRecords.push(matchingStoredRecord);
+            coveredScopes.add(scope);
+        }
     }
     const remainingScopes = COMPETITOR_HISTORY_SCOPES.filter((scope) => !coveredScopes.has(scope));
     if (remainingScopes.length === 0) {

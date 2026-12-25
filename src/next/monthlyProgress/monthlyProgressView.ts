@@ -2,8 +2,10 @@ import { describeAmountChange, formatAmount } from "../ui/amount";
 import { createChoiceButtons, getChoiceButtonStyles } from "../ui/choiceButtons";
 import { MISSING_VALUE, NEXT_UI } from "../ui/designTokens";
 import { getTableCellStyles, setCell, type CellContent } from "../ui/tableCell";
+import { attachTextTooltip, getTextTooltipStyles, TEXT_TOOLTIP_TRIGGER_ATTRIBUTE } from "../ui/textTooltip";
 import { createMonthlyProgressChart, getMonthlyProgressChartStyles } from "./monthlyProgressChart";
 import {
+    formatMonthlyProgressDay,
     GAP_DAYS,
     readMonthlyProgressRatio,
     type MonthlyProgressMetric,
@@ -25,6 +27,7 @@ const ROWS: readonly { id: MonthlyProgressRow; name: string }[] = [
     { id: "price", name: "平均客室単価（円）" },
     { id: "sales", name: "売上（万円）" }
 ];
+const UNTIL_HELP = "標準のデータは毎朝更新され、今日の予約はまだほとんど入っていません。前の年も、同じ日までの予約で比べます。";
 const MONTH_COUNT = 5;
 const CHART_HEIGHT = 112;
 /** Wide enough in Meiryo, the widest font of the page, for "13,782" in bold, "106.2%" and "直近7日の増加（室）". */
@@ -90,6 +93,9 @@ export function createMonthlyProgressView(documentHost: Document, handlers: {
     const yearsName = part("span", "choice-name", "比べる年");
     // The group of buttons already carries the name.
     yearsName.setAttribute("aria-hidden", "true");
+    const until = part("span", "until");
+    until.tabIndex = 0;
+    until.setAttribute(TEXT_TOOLTIP_TRIGGER_ATTRIBUTE, UNTIL_HELP);
     const notice = part("p", "notice");
     notice.setAttribute("role", "status");
 
@@ -143,10 +149,12 @@ export function createMonthlyProgressView(documentHost: Document, handlers: {
             "head",
             part("strong", "title", "5か月の予約状況"),
             part("div", "compare", yearsName, years.element),
+            until,
             notice
         ),
         part("div", "table-wrap", table)
     );
+    attachTextTooltip(root);
     years.element.addEventListener("click", (event) => {
         const value = event.target instanceof Element
             ? event.target.closest(`[${YEARS_ATTRIBUTE}]`)?.getAttribute(YEARS_ATTRIBUTE)
@@ -169,6 +177,10 @@ export function createMonthlyProgressView(documentHost: Document, handlers: {
             root.toggleAttribute("data-narrow", width < ONE_LINE_WIDTH);
             years.show(COMPARE_CHOICES, String(compareYearsAgo));
             setText(notice, state.notice ?? "");
+            const untilText = state.batchDateKey === null ? "" : `${formatMonthlyProgressDay(state.batchDateKey, 0)}まで`;
+            setText(until, untilText);
+            until.setAttribute("aria-label", `${untilText}。${UNTIL_HELP}`);
+            until.hidden = untilText === "";
             setColumns(columns, layout);
             table.style.width = `${layout.nameWidth + layout.monthWidth * MONTH_COUNT}px`;
 
@@ -354,6 +366,8 @@ ${part("head")} { display: flex; align-items: center; gap: 8px; height: ${NEXT_U
 ${part("title")} { flex: none; margin-right: 8px !important; font-size: 16px !important; font-weight: 600 !important; }
 ${part("compare")} { display: flex; flex: none; align-items: center; gap: 8px; }
 ${part("choice-name")} { flex: none; color: ${NEXT_UI.sub}; font-size: 12px; }
+${part("until")} { flex: none; margin-left: 8px; font-size: 12px; text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+${part("until")}[hidden] { display: none; }
 ${part("notice")} { flex: 1 1 auto; min-width: 0; color: ${NEXT_UI.notableText}; font-size: 12px !important; line-height: 16px !important; text-align: right; }
 ${root}[data-narrow] [data-part="head"] { flex-wrap: wrap; height: auto; }
 ${root}[data-narrow] [data-part="notice"] { flex-basis: 100%; min-height: 32px; text-align: left; }
@@ -389,5 +403,6 @@ ${root} td[data-part="now"] { font-weight: 600; }
 ${getChoiceButtonStyles(root, 72)}
 ${getTableCellStyles(root)}
 ${getMonthlyProgressChartStyles(root)}
+${getTextTooltipStyles(root)}
 `;
 }

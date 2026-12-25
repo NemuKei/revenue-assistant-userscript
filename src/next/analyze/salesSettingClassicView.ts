@@ -38,7 +38,8 @@ import {
     PACE_HELP,
     PACE_LABEL
 } from "./bookingCurveTables";
-import type { SalesSettingRoomRow } from "./salesSettingClassicModel";
+import type { RoomChanges } from "./roomChanges";
+import { CHANGE_DAYS, type SalesSettingRoomRow } from "./salesSettingClassicModel";
 
 export const SALES_SETTING_CLASSIC_ROOT_ATTRIBUTE = "data-ra-next-sales-setting-classic-root";
 export const SALES_SETTING_CLASSIC_STYLE_ATTRIBUTE = "data-ra-next-sales-setting-classic-style";
@@ -69,20 +70,24 @@ export interface SalesSettingLayout {
     listWidth: number | null;
 }
 
-export interface SalesSettingClassicRenderState {
+/** What the values of a row depend on besides the row itself. */
+export interface SalesSettingRowState {
+    /** Scopes whose rooms are still being fetched. */
+    pendingScopes: ReadonlySet<string>;
+    rankPending: boolean;
+    rankUnavailable: boolean;
+    segment: CurveSegment;
+}
+
+export interface SalesSettingClassicRenderState extends SalesSettingRowState {
     canJump: boolean;
     /** False until the room types are known. The names then only reserve their rows. */
     canSelect: boolean;
     curve: BookingCurveReferenceViewModel | null;
     layout: SalesSettingLayout;
     notice: string | null;
-    /** Scopes whose rooms are still being fetched. */
-    pendingScopes: ReadonlySet<string>;
-    rankPending: boolean;
-    rankUnavailable: boolean;
     referencePending: boolean;
     rows: readonly SalesSettingRoomRow[];
-    segment: CurveSegment;
     selectedScopeKey: string;
     showsValues: boolean;
     status: "loading" | "ready";
@@ -151,6 +156,20 @@ export function removeSalesSettingClassicArtifacts(documentHost: Document): void
     ].join(", "))) {
         element.remove();
     }
+}
+
+/** The facts of one row for the place beside the standard card, which already shows the rooms sold and the last change. */
+export function describeRoomChanges(row: SalesSettingRoomRow, state: SalesSettingRowState): RoomChanges {
+    const blank: CellContent = { text: "" };
+    const [, count = blank, ...others] = describeRow(row, state);
+    const [, rank = blank, pace = blank] = others.slice(CHANGE_DAYS.length);
+    return {
+        changes: CHANGE_DAYS.map((days, index) => ({ content: others[index] ?? blank, name: `${days}日` })),
+        count,
+        pace,
+        rank,
+        segmentName: getSegmentLabel(state.segment)
+    };
 }
 
 /** Updates the existing elements in place, so focus, scroll position and the standard cards below stay put. */
@@ -338,7 +357,7 @@ function createRow(documentHost: Document, row: SalesSettingRoomRow): HTMLTableR
     return element;
 }
 
-function describeRow(row: SalesSettingRoomRow, state: SalesSettingClassicRenderState): CellContent[] {
+function describeRow(row: SalesSettingRoomRow, state: SalesSettingRowState): CellContent[] {
     const pending = state.pendingScopes.has(row.scopeKey);
     const value = (text: string | null): CellContent => (
         text === null ? { pending, text: pending ? "" : MISSING_VALUE } : { text }
@@ -357,7 +376,7 @@ function describeRow(row: SalesSettingRoomRow, state: SalesSettingClassicRenderS
 
 function describeAdjustment(
     row: SalesSettingRoomRow,
-    state: SalesSettingClassicRenderState,
+    state: SalesSettingRowState,
     pending: boolean
 ): CellContent[] {
     if (row.scopeKey === "hotel") {

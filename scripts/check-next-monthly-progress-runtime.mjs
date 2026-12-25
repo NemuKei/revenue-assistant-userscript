@@ -25,16 +25,16 @@ const MISSING = ["−", "−", "−"].join(" ");
 /** Worked out from the made-up answers without the code that is checked. */
 const NUMBERS = {
     1: [
-        ["販売客室数（室）", "3,015 +101 103.5%", "1,472 -55 96.4%", "1,074 +120 112.6%", "490 +25 105.4%", "198 -3 98.5%"],
-        ["直近7日の増加（室）", "+335 +16 105.0%", "+190 -33 85.2%", "+186 +20 112.0%", "+86 +5 106.2%", "+37 -1 97.4%"],
+        ["販売客室数（室）", "2,969 +101 103.5%", "1,446 -49 96.7%", "1,049 +119 112.8%", "479 +26 105.7%", "193 -3 98.5%"],
+        ["直近7日の増加（室）", "+337 +19 106.0%", "+192 -31 86.1%", "+187 +21 112.7%", "+87 +7 108.7%", "+34 -2 94.4%"],
         ["平均客室単価（円）", "15,058 +258 101.7%", "10,198 -302 97.1%", "14,136 +136 101.0%", "12,776 +76 100.6%", "11,314 +14 100.1%"],
-        ["売上（万円）", "4,540 +227 105.3%", "1,501 -102 93.6%", "1,518 +183 113.7%", "626 +35 106.0%", "224 -3 98.6%"]
+        ["売上（万円）", "4,471 +226 105.3%", "1,475 -95 93.9%", "1,483 +181 113.9%", "612 +37 106.4%", "218 -3 98.6%"]
     ],
     2: [
-        ["販売客室数（室）", "3,015 +144 105.0%", "1,472 -33 97.8%", "1,074 +134 114.3%", "490 +32 107.0%", "198 -1 99.5%"],
-        ["直近7日の増加（室）", "+335 +22 107.0%", "+190 -30 86.4%", "+186 +22 113.4%", "+86 +7 108.9%", "+37 -1 97.4%"],
+        ["販売客室数（室）", "2,969 +143 105.1%", "1,446 -27 98.2%", "1,049 +132 114.4%", "479 +33 107.4%", "193 0 100.0%"],
+        ["直近7日の増加（室）", "+337 +24 107.7%", "+192 -27 87.7%", "+187 +23 114.0%", "+87 +8 110.1%", "+34 -1 97.1%"],
         ["平均客室単価（円）", "15,058 +558 103.8%", "10,198 -502 95.3%", "14,136 +436 103.2%", "12,776 +376 103.0%", "11,314 +314 102.9%"],
-        ["売上（万円）", "4,540 +377 109.1%", "1,501 -109 93.2%", "1,518 +230 117.9%", "626 +58 110.2%", "224 +5 102.3%"]
+        ["売上（万円）", "4,471 +373 109.1%", "1,475 -101 93.6%", "1,483 +227 118.0%", "612 +59 110.7%", "218 +6 102.9%"]
     ]
 };
 /** The checks run side by side, but more pages at once would keep the development server from answering. */
@@ -111,7 +111,11 @@ async function verifyNumbers(origin) {
         assert.deepEqual(facts.colours, { "+": "rgb(36, 115, 75)", "-": "rgb(179, 64, 64)" });
         assert.deepEqual([facts.previous, facts.next], [true, true], "the list stands between the standard cards and the standard charts");
         assert.deepEqual(facts.covered, [], "every control must be within reach of the pointer");
-        assert.equal(facts.stops, 11, "years, months, chart and rows are the only stops of the keyboard");
+        assert.equal(facts.stops, 12, "years, date, months, chart and rows are the only stops of the keyboard");
+        const until = page.locator(`${ROOT} [data-part="until"]`);
+        assert.equal(await until.innerText(), "8/9まで", "the newest day is not over, so the figures end on the day before");
+        await until.hover();
+        assert.match(await page.locator(`${ROOT} [data-ra-next-text-tooltip]`).innerText(), /今日の予約はまだほとんど入っていません/u);
         assert.doesNotMatch(facts.text, /LT|bucket|snapshot|cache|compare|batch|ACT|Tooltip|graph|chart|取得中|保存|差分/u);
     });
 }
@@ -126,14 +130,15 @@ async function verifyChart(origin) {
             plot.y + plot.height / 2
         );
         const readTooltip = async () => (await page.locator(TOOLTIP).innerText()).split("\n").map((line) => line.trim()).filter((line) => line !== "");
-        for (const [month, yearMonth, daysAgo, date] of [[1, "202609", 22, "2026-07-19"], [0, "202608", 0, "2026-08-10"], [2, "202610", 90, "2026-05-12"]]) {
+        for (const [month, yearMonth, daysAgo, date, newest] of [[1, "202609", 22, "2026-07-18"], [0, "202608", 0, "2026-08-09", "2026-08-10"], [2, "202610", 90, "2026-05-11"]]) {
             await pointAt(month, daysAgo);
-            const day = createMonthlyFixtureResponse(yearMonth, "20260810").room_based.find((point) => point.date === date);
-            const gap = day.this_year_sum - day.last_year_sum;
+            const days = createMonthlyFixtureResponse(yearMonth, "20260810").room_based;
+            const now = days.find((point) => point.date === (newest ?? date)).this_year_sum;
+            const before = days.find((point) => point.date === date).last_year_sum;
             assert.deepEqual(await readTooltip(), [
-                `2026年${Number(yearMonth.slice(4))}月、${Number(date.slice(5, 7))}/${Number(date.slice(8))}時点`, "差",
-                "今年", `${day.this_year_sum.toLocaleString("en-US")}室`, `${gap > 0 ? "+" : "-"}${Math.abs(gap)}`,
-                "前年同時期", `${day.last_year_sum.toLocaleString("en-US")}室`
+                `2026年${Number(yearMonth.slice(4))}月、${Number(date.slice(5, 7))}/${Number(date.slice(8))}まで`, "差",
+                "今年", `${now.toLocaleString("en-US")}室`, `${now > before ? "+" : "-"}${Math.abs(now - before)}`,
+                "前年同時期", `${before.toLocaleString("en-US")}室`
             ], "the day under the pointer must be the one that is explained");
         }
         await pointAt(4, 80);
@@ -171,7 +176,7 @@ async function verifyChart(origin) {
         assert.deepEqual((await readChart()).pressed, ["前年", "平均客室単価（円）"], "the increase of a week has no line of its own");
         await page.locator('[data-ra-next-monthly-progress-row="sales"] button').click();
         await pointAt(0, 0);
-        assert.deepEqual((await readTooltip()).slice(3, 5), ["4,540万円", "+227"]);
+        assert.deepEqual((await readTooltip()).slice(3, 5), ["4,471万円", "+226"]);
     });
 }
 
@@ -182,11 +187,11 @@ async function verifyKeyboard(origin) {
         await page.locator(`${ROOT} a`).last().focus();
         await page.keyboard.press("Tab");
         assert.equal(await page.locator(CURSOR).evaluate((element) => element === globalThis.document.activeElement), true);
-        assert.equal(await readValue(), "2026年8月、8/10時点、今年3,015室、差は+101、前年同時期2,914室", "the keyboard starts from the newest day of the displayed month");
+        assert.equal(await readValue(), "2026年8月、8/9まで、今年2,969室、差は+101、前年同時期2,868室", "the keyboard starts from the newest day of the displayed month");
         await page.keyboard.press("ArrowLeft");
-        assert.match(await readValue(), /^2026年8月、8\/9時点、/u);
+        assert.match(await readValue(), /^2026年8月、8\/8まで、/u);
         await page.keyboard.press("End");
-        assert.match(await readValue(), /^2026年12月、8\/10時点、今年198室、差は-3、/u);
+        assert.match(await readValue(), /^2026年12月、8\/9まで、今年193室、差は-3、/u);
         assert.equal(await page.locator(TOOLTIP).isVisible(), true);
         await page.keyboard.press("Escape");
         assert.equal(await page.locator(TOOLTIP).isVisible(), false);
@@ -308,13 +313,19 @@ async function verifyMonthChange(origin) {
         await waitForRequest(page, "202701");
         await waitForState(page, "ready");
         await page.waitForTimeout(350);
-        assert.deepEqual(await page.evaluate(() => globalThis.shown), ["2026年8月 3,015", "2026年9月 1,472"], "a known month is shown under its own name at once");
+        assert.deepEqual(await page.evaluate(() => globalThis.shown), ["2026年8月 2,969", "2026年9月 1,446"], "a known month is shown under its own name at once");
         const rows = await readRows(page);
         assert.deepEqual(rows.map((row) => row.slice(1, 5)), NUMBERS[1].map((row) => row.slice(2)));
         assert.equal(rows[0][5].includes(PENDING), false);
         assert.deepEqual((await readTitles(page)).months.slice(-1), ["2027年1月"]);
         assert.equal(await readRequests(page), `facility ${ALL_MONTHS} facility 202609 202701`);
         assert.equal(await page.locator(`${ROOT} + [data-mock-charts]`).count(), 1);
+        await page.locator('[data-testid="monthlyProgressMonthControllerAfterAMonth"]').click();
+        await waitForRequest(page, "202702");
+        await waitForState(page, "ready");
+        assert.deepEqual((await readRows(page)).map((row) => row[5]), Array(4).fill(MISSING));
+        assert.deepEqual(await page.locator(`${ROOT} [data-note]`).allTextContents(), ["9/2から出ます"], "a month without records says when it starts");
+        assert.equal(await page.locator(`${ROOT} [data-part="notice"]`).innerText(), "", "such a month is no failure");
     });
 }
 
@@ -355,7 +366,7 @@ async function verifyMissingMonths(origin) {
             await chooseYears(page, 2);
             await page.waitForTimeout(200);
             assert.equal(await readRequests(page), "facility 202608 202609", "nothing more may be asked for after a refusal");
-            assert.equal((await readRows(page))[0][1], "3,015 − −", "a year that was not read must not look like zero");
+            assert.equal((await readRows(page))[0][1], "2,969 − −", "a year that was not read must not look like zero");
         })
     ]);
 }

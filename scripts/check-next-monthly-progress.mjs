@@ -18,6 +18,10 @@ const figures = await importBundledTypeScript(
     "../src/next/monthlyProgress/monthlyProgressFigures.ts",
     import.meta.url
 );
+const chart = await importBundledTypeScript(
+    "../src/next/monthlyProgress/monthlyProgressChart.ts",
+    import.meta.url
+);
 const view = await importBundledTypeScript(
     "../src/next/monthlyProgress/monthlyProgressView.ts",
     import.meta.url
@@ -75,6 +79,7 @@ assert.equal(model.compactNextMonthlyProgressResponse({
 }, "202608"), null);
 
 checkFigures();
+checkScale();
 checkLayout();
 checkStoredYears();
 
@@ -780,17 +785,18 @@ function buildMonths(records, batchDateKey, routeYearMonth, compareYearsAgo = 1)
 function checkFigures() {
     const august = createDailyRecord("202608", { first: "2026-03-01", until: "2026-08-10" });
     const [month, ...others] = buildMonths([august], "20260810", "202608");
-    // 10 August is the 163rd day of the records, 3 August the 156th.
+    // 10 August is the 163rd day of the records. The other year and the week end on 9 August, the last complete day.
     assert.deepEqual(month.figures, {
         price: { before: 9_000, now: 10_000 },
-        rooms: { before: 252, now: 424 },
-        sales: { before: 252 * 9_000, now: 424 * 10_000 },
-        week: { before: 7, now: 14 }
+        rooms: { before: 90 + 161, now: 100 + 162 * 2 },
+        sales: { before: 251 * 9_000, now: 424 * 10_000 },
+        week: { before: 7, now: 424 - (100 + 154 * 2) }
     });
-    assert.deepEqual([month.isNowRead, month.isBeforeRead, month.yearMonth], [true, true, "202608"]);
+    assert.deepEqual([month.isNowRead, month.isBeforeRead, month.startsOn, month.yearMonth], [true, true, null, "202608"]);
     assert.deepEqual([month.days.length, month.days[0].daysAgo, month.days.at(-1).daysAgo], [91, 90, 0]);
-    assert.equal(figures.readMonthlyProgressGap(month.days.at(-1), "rooms"), 172);
-    assert.equal(figures.readMonthlyProgressGap(month.days[0], "rooms"), 82, "90 days earlier the difference was 90 rooms smaller");
+    assert.equal(figures.readMonthlyProgressGap(month.days.at(-1), "rooms"), 424 - 251);
+    assert.equal(figures.readMonthlyProgressGap(month.days.at(-2), "rooms"), (100 + 160 * 2) - (90 + 160), "every earlier day is complete in both years");
+    assert.equal(figures.readMonthlyProgressGap(month.days[0], "rooms"), (100 + 71 * 2) - (90 + 71));
     assert.deepEqual(others.map(({ days, figures: values, isNowRead, yearMonth }) => [yearMonth, isNowRead, days.length, values.rooms.now]), [
         ["202609", false, 0, null], ["202610", false, 0, null], ["202611", false, 0, null], ["202612", false, 0, null]
     ], "a month that was not read must stay unknown");
@@ -802,22 +808,24 @@ function checkFigures() {
 
     const [over] = buildMonths([createDailyRecord("202606", { first: "2026-01-01", until: "2026-08-10" })], "20260810", "202606");
     assert.deepEqual([over.figures.rooms, over.figures.week], [{ before: 270, now: 460 }, { before: 0, now: 0 }], "a month that is over stays as it ended");
-    assert.deepEqual([over.days[0].daysAgo, over.days.at(-1).daysAgo], [90, 41]);
+    assert.deepEqual([over.days[0].daysAgo, over.days.at(-1).daysAgo], [90, 40]);
 
     const [young] = buildMonths([createDailyRecord("202612", { first: "2026-07-01", until: "2026-07-03" })], "20260703", "202612");
-    assert.deepEqual([young.figures.rooms, young.figures.week, young.days.length], [{ before: 92, now: 104 }, { before: null, now: null }, 3]);
+    assert.deepEqual([young.figures.rooms, young.figures.week, young.days.length], [{ before: 91, now: 104 }, { before: null, now: null }, 2]);
+    const [unborn] = buildMonths([createDailyRecord("202701", { first: "2026-09-01", until: "2026-08-10" })], "20260810", "202701");
+    assert.deepEqual([unborn.isNowRead, unborn.days.length, unborn.figures.rooms.now, unborn.startsOn], [true, 0, null, "9/2"], "a month without records says when it starts");
 
-    // Both years are read ten days before the end of February, which has 29 days in 2028.
+    // Both years are read eleven days before the end of February, which has 29 days in 2028.
     const leap = createDailyRecord("202802", { first: "2027-09-01", until: "2028-02-19" });
     const yearBefore = createDailyRecord("202702", { first: "2026-09-01", until: "2028-02-19" });
     const [february] = buildMonths([leap, yearBefore], "20280219", "202802", 2);
-    assert.deepEqual(february.figures.rooms, { before: 90 + 170, now: 100 + 171 * 2 });
+    assert.deepEqual(february.figures.rooms, { before: 90 + 169, now: 100 + 171 * 2 });
     const [withoutYearBefore] = buildMonths([leap], "20280219", "202802", 2);
     assert.deepEqual([withoutYearBefore.isBeforeRead, withoutYearBefore.figures.rooms], [false, { before: null, now: 442 }]);
 
     const withHole = structuredClone(august);
-    withHole.payload.roomBased = withHole.payload.roomBased.filter(({ date }) => date !== "20260803");
-    assert.equal(buildMonths([withHole], "20260810", "202608")[0].figures.week.now, 16, "a missing day keeps the total of the day before");
+    withHole.payload.roomBased = withHole.payload.roomBased.filter(({ date }) => date !== "20260802");
+    assert.equal(buildMonths([withHole], "20260810", "202608")[0].figures.week.now, 18, "a missing day keeps the total of the day before");
 
     const few = { daysAgo: 0, figures: { price: { before: 9_000, now: 20_000 }, rooms: { before: 9, now: 40 }, sales: { before: 1, now: 2 } } };
     assert.equal(figures.readMonthlyProgressGap(few, "price"), null, "a price of a few rooms must not stretch the chart");
@@ -826,7 +834,15 @@ function checkFigures() {
         [{ before: 200, now: 210 }, { before: 0, now: 5 }, { before: 5, now: -1 }, { before: null, now: 5 }].map(figures.readMonthlyProgressRatio),
         [105, null, null, null]
     );
-    assert.equal(figures.formatMonthlyProgressDay("20260301", 1), "2/28");
+    assert.deepEqual([0, 1].map((daysAgo) => figures.formatMonthlyProgressDay("20260301", daysAgo)), ["2/28", "2/27"], "a day is named after its last complete day");
+}
+
+function checkScale() {
+    for (const [gaps, steps] of [[[-49, 119], [-50, 0, 50, 100]], [[-1700, 350], [-1500, -1000, -500, 0, 500]], [[0, 0], [-5, 0, 5]], [[-3, 2], [-5, 0, 5]], [[120, 480], [0, 200, 400]]]) {
+        const scale = chart.resolveMonthlyProgressScale(gaps, 96);
+        assert.deepEqual(scale.steps, steps, `a chart from ${gaps[0]} to ${gaps[1]} needs steps that can be read`);
+        assert.ok(scale.lowest < Math.min(0, ...gaps) && scale.highest > Math.max(0, ...gaps));
+    }
 }
 
 function checkLayout() {

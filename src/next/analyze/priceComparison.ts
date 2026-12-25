@@ -33,8 +33,8 @@ export interface PriceComparison {
     facilities: readonly PriceFacility[];
     hasPrices: boolean;
     mealTypes: readonly string[];
-    /** The day on which the oldest of the shown records was fetched. */
-    readOn: string | null;
+    /** When the oldest of the shown records was fetched. */
+    readAt: string | null;
     roomTypes: readonly string[];
     read(guestCount: PriceGuestCount, facilityId: string, day: PriceDay): PriceEntry | null;
 }
@@ -53,7 +53,7 @@ export function createPriceComparison(options: {
     daysBeforeStay: Iterable<number>;
     mealTypes: readonly string[];
     prices: Iterable<ObservedPrice>;
-    readOn: string | null;
+    readAt: string | null;
     roomTypes: readonly string[];
     stayDate: string;
 }): PriceComparison {
@@ -85,7 +85,7 @@ export function createPriceComparison(options: {
         facilities: [{ id: OWN_FACILITY_ID, name: "自社" }, ...options.competitors],
         hasPrices: lowest.size > 0,
         mealTypes: options.mealTypes,
-        readOn: options.readOn,
+        readAt: options.readAt,
         roomTypes: options.roomTypes,
         read(guestCount, facilityId, day) {
             return lowest.get(keyOf(guestCount, facilityId, day.daysBeforeStay)) ?? null;

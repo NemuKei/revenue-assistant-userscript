@@ -25,6 +25,7 @@ import {
     type PriceChart
 } from "./priceComparisonChart";
 import { describeSource, listFilterChoices } from "./priceComparisonView";
+import { createRoomChangesLine, getRoomChangesStyles, ROOM_CHANGES_HEIGHT, type RoomChanges } from "./roomChanges";
 import type { RoomPriceCondition } from "./roomPriceConditions";
 
 export const ROOM_PRICE_ROOT_ATTRIBUTE = "data-ra-next-room-prices";
@@ -45,7 +46,9 @@ const COLUMN_GAP = 24;
 const MINIMUM_CHART_WIDTH = 320;
 const NUMBER_WIDTH = 72;
 const HEAD_HEIGHT = 28;
-const HEAD_GAP = 4;
+const LINE_GAP = 2;
+/** Where the competitors begin. The line of the changes stands in the height of the standard heading. */
+const COMPETITORS_TOP = ROOM_CHANGES_HEIGHT + LINE_GAP;
 const TABLE_HEAD_HEIGHT = 20;
 const ROW_HEIGHT = 24;
 /** More would reach the heading of the next standard card. */
@@ -58,6 +61,8 @@ export interface RoomPriceState {
     comparison: PriceComparison | null;
     /** Null when nobody has said yet what the room is compared with. */
     condition: RoomPriceCondition | null;
+    /** Without competitors only the changes of the bookings are shown. */
+    hasCompetitors: boolean;
     /** Free space in the line of the standard heading, which can hold a text at its right end. */
     headWidth: number;
     /** False until it is known whether the user has chosen another condition. */
@@ -68,6 +73,8 @@ export interface RoomPriceState {
     mealTypes: readonly string[];
     /** Stands in for the prices. */
     message: string | null;
+    /** As in 9:05. The prices are from this time today, and newer ones could not be fetched. */
+    outdatedAt: string | null;
     /** The prices of today are still on their way, so older ones must not look like them. */
     pending: boolean;
     /** The hotel that was chosen in the price tabs. */
@@ -85,9 +92,14 @@ export interface RoomPriceBox {
     readonly root: HTMLElement;
     focusCondition(): void;
     render(state: RoomPriceState): void;
+    /** The changes come from the list above the cards, at other times than the prices. */
+    renderChanges(changes: RoomChanges | null): void;
 }
 
-/** The root has no height of its own, so nothing in the standard card moves. */
+/**
+ * What a rank is decided with, next to its control: how the bookings of the room have changed, and the prices of the
+ * competitors. The root has no height of its own, so nothing in the standard card moves.
+ */
 export function createRoomPriceBox(documentHost: Document, roomLabel: string): RoomPriceBox {
     const part = <K extends keyof HTMLElementTagNameMap>(
         tagName: K,
@@ -123,10 +135,12 @@ export function createRoomPriceBox(documentHost: Document, roomLabel: string): R
     panel.setAttribute("role", "group");
     panel.setAttribute("aria-label", `${roomLabel}の条件`);
     const body = part("div", "body");
-    const head = part("div", "head", condition, part("strong", "title", "競合の最安値"));
-    const block = part("div", "block", head, body, panel);
-    block.setAttribute("role", "group");
-    block.setAttribute("aria-label", `${roomLabel}の競合の最安値`);
+    const head = part("div", "head", part("strong", "title", "競合の最安値"), condition);
+    const competitors = part("div", "competitors", head, body, panel);
+    competitors.setAttribute("role", "group");
+    competitors.setAttribute("aria-label", `${roomLabel}の競合の最安値`);
+    const changesLine = createRoomChangesLine(documentHost, roomLabel);
+    const block = part("div", "block", changesLine.element, competitors);
     attachTextTooltip(block);
     explainCutNames(body, '[data-part="name"]', '[data-part="name-text"]');
     const root = documentHost.createElement("div");
@@ -136,6 +150,8 @@ export function createRoomPriceBox(documentHost: Document, roomLabel: string): R
     let chart: PriceChart | null = null;
     let drawn: readonly unknown[] = [];
     let pickedId: string | null = null;
+    let shownChanges: RoomChanges | null = null;
+    let changesWidth = 0;
     const highlight = (event: Event | null): void => {
         const hoveredId = event?.target instanceof Element
             ? event.target.closest(`[${FACILITY_ATTRIBUTE}]`)?.getAttribute(FACILITY_ATTRIBUTE) ?? null
@@ -160,7 +176,9 @@ export function createRoomPriceBox(documentHost: Document, roomLabel: string): R
             block.hidden = state.width < MINIMUM_WIDTH;
             block.style.left = `${state.left}px`;
             block.style.width = `${state.width}px`;
-            head.style.width = `${state.headWidth}px`;
+            changesWidth = state.headWidth;
+            changesLine.render(shownChanges, changesWidth);
+            competitors.hidden = !state.hasCompetitors;
             condition.style.visibility = state.isConditionKnown ? "" : "hidden";
             condition.setAttribute("aria-expanded", String(state.isOpen));
             setText(conditionText, state.condition === null ? "条件を選ぶ" : describeCondition(state.condition));
@@ -183,8 +201,8 @@ export function createRoomPriceBox(documentHost: Document, roomLabel: string): R
 
             pickedId = state.pickedId;
             const inputs = [
-                state.comparison, JSON.stringify(state.condition), state.isConditionKnown, state.message, state.pending,
-                state.rowCount, state.today, state.width
+                state.comparison, JSON.stringify(state.condition), state.isConditionKnown, state.message,
+                state.outdatedAt, state.pending, state.rowCount, state.today, state.width
             ];
             if (inputs.some((input, index) => input !== drawn[index])) {
                 drawn = inputs;
@@ -195,6 +213,10 @@ export function createRoomPriceBox(documentHost: Document, roomLabel: string): R
                 }
             }
             highlight(null);
+        },
+        renderChanges(changes) {
+            shownChanges = changes;
+            changesLine.render(changes, changesWidth);
         }
     };
 }
@@ -265,7 +287,7 @@ function drawBody(body: HTMLElement, state: RoomPriceState): PriceChart | null {
 
 function createTable(
     documentHost: Document,
-    { comparison, pending, rowCount, today }: RoomPriceState,
+    { comparison, outdatedAt, pending, rowCount, today }: RoomPriceState,
     condition: RoomPriceCondition,
     width: number
 ): HTMLTableElement {
@@ -276,10 +298,9 @@ function createTable(
     const range = sorted === null || pending || sorted.length <= MAXIMUM_ROWS
         ? ""
         : `（${sorted.length}施設中${first + 1}〜${first + rows.length}番目）`;
-    const isFromToday = pending || latest === null || latest.date === today;
-    const order = isFromToday
-        ? "安い順"
-        : `${formatMonthDay(latest.date)}の${range === "" ? "価格が" : ""}安い順`;
+    const asOf = outdatedAt
+        ?? (pending || latest === null || latest.date === today ? null : formatMonthDay(latest.date));
+    const order = asOf === null ? "安い順" : `${asOf}の${range === "" ? "価格が" : ""}安い順`;
 
     const table = documentHost.createElement("table");
     table.setAttribute("data-part", "prices");
@@ -428,22 +449,19 @@ ${root} button {
 ${root} button:focus-visible { position: relative; z-index: 1; outline: 2px solid ${NEXT_UI.accent}; outline-offset: 1px; }
 /* The line of the standard heading is as wide as the card and would take every press, so the block lies above it. */
 ${part("block")} {
-    position: absolute; top: 0; z-index: 1; height: ${HEAD_HEIGHT + HEAD_GAP + BODY_HEIGHT}px; color: ${NEXT_UI.ink};
+    position: absolute; top: 0; z-index: 1; height: ${COMPETITORS_TOP + HEAD_HEIGHT + LINE_GAP + BODY_HEIGHT}px; color: ${NEXT_UI.ink};
     font-family: inherit; font-size: 14px; line-height: 20px; text-align: left; pointer-events: none;
 }
 ${part("block")}:has([aria-expanded="true"]) { z-index: 2; }
 /* The empty part lets the pointer through to the right end of the standard heading. */
 ${part("block")} > * { pointer-events: auto; }
-/* The title comes first on the page. In a narrow head it is the one that drops into the hidden second line. */
-${part("head")} {
-    display: flex; flex-flow: row-reverse wrap; justify-content: flex-end; gap: 4px 12px; height: ${HEAD_HEIGHT}px;
-    margin-bottom: ${HEAD_GAP}px; overflow: hidden; white-space: nowrap;
-}
-${part("title")} { font-weight: 600 !important; line-height: ${HEAD_HEIGHT}px; }
+${part("competitors")} { position: relative; margin-top: ${LINE_GAP}px; }
+${part("head")} { display: flex; align-items: center; gap: 12px; height: ${HEAD_HEIGHT}px; margin-bottom: ${LINE_GAP}px; white-space: nowrap; }
+${part("title")} { flex: none; font-weight: 600 !important; line-height: ${HEAD_HEIGHT}px; }
 ${part("condition")}:focus-visible { outline-offset: -2px; }
 ${part("condition-text")} { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 ${part("condition")} {
-    display: inline-flex; align-items: center; gap: 8px; max-width: 100%; height: ${HEAD_HEIGHT}px; padding: 0 10px !important;
+    display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: ${HEAD_HEIGHT}px; padding: 0 10px !important;
     border: 1px solid ${NEXT_UI.line} !important; border-radius: ${NEXT_UI.radius}px; background: #fff !important;
 }
 ${part("condition")}[aria-expanded="true"] {
@@ -470,7 +488,7 @@ ${root} tr[data-highlighted] [data-part="name"] > svg { color: #3D4853; stroke-w
 ${root} tr[data-own] [data-part="name"] > svg { color: ${NEXT_UI.accent}; stroke-width: 3; }
 ${root} tr[data-own] :is([data-part="name-text"], td) { font-weight: 600; }
 ${part("panel")} {
-    position: absolute; top: ${HEAD_HEIGHT + HEAD_GAP}px; left: 0; z-index: 3; display: grid; gap: 8px; max-width: 100%; padding: 12px 16px;
+    position: absolute; top: ${HEAD_HEIGHT + LINE_GAP}px; left: 0; z-index: 3; display: grid; gap: 8px; max-width: 100%; padding: 12px 16px;
     border: 1px solid ${NEXT_UI.line}; border-radius: ${NEXT_UI.radius}px; background: #fff; box-shadow: 0 4px 12px rgba(0, 0, 0, .12);
 }
 ${part("line")} { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -480,6 +498,7 @@ ${getChoiceButtonStyles(root, 56)}
 ${part("panel")} [data-part="choices"] { flex: 0 1 auto; flex-wrap: wrap; row-gap: 4px; }
 ${part("panel")} [data-part="choice"] { width: auto; min-width: 56px; padding: 0 12px; white-space: nowrap; }
 ${getTableCellStyles(root)}
+${getRoomChangesStyles(root)}
 ${getPriceChartStyles(root)}
 ${getTextTooltipStyles(root)}
 `;

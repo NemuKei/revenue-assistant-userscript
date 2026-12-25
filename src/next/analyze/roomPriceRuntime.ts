@@ -17,6 +17,8 @@ import {
     PRICE_CONDITION_PRIMARY_ROOM_TYPES
 } from "./priceConditionFilter";
 import { createPriceFeed, getPriceFeedToday } from "./priceFeed";
+import { ROOM_CARD_FRESHNESS, type RateChanges } from "./rateChanges";
+import type { RoomChangesRelay } from "./roomChanges";
 import {
     createRoomPriceConditions,
     getDefaultRoomPriceCondition,
@@ -61,9 +63,12 @@ export interface RoomPriceRuntimeHandle {
 }
 
 export interface StartRoomPriceRuntimeOptions {
+    /** What the list above the cards says about the bookings of each room. */
+    changes?: RoomChangesRelay;
     /** Shared with the price tabs: the chosen hotel and the number of hotels. */
     choices: PriceComparisonChoices;
     dataSource: CompetitorHistoryDataSource;
+    rateChanges?: RateChanges;
     resolveStayDate?: (location: Location) => string | null;
     storage?: Pick<Storage, "getItem" | "removeItem" | "setItem">;
     writer: CompetitorHistoryWriter | null;
@@ -75,13 +80,13 @@ interface RoomCard {
     roomLabel: string;
 }
 
-/** Shows the lowest prices of the competitors beside each standard card of the sales setting tab. */
+/** Shows the changes of the bookings and the lowest prices of the competitors beside each standard card of the sales setting tab. */
 export function startRoomPriceRuntime(
     documentHost: Document,
     windowHost: Window,
     options: StartRoomPriceRuntimeOptions
 ): RoomPriceRuntimeHandle {
-    const { choices, writer } = options;
+    const { choices, rateChanges, writer } = options;
     const resolveStayDate = options.resolveStayDate ?? ((location: Location) => parseAnalyzeStayDate(location.pathname));
     const conditions = createRoomPriceConditions(options.storage ?? windowHost.localStorage);
     let stopped = false;
@@ -94,6 +99,7 @@ export function startRoomPriceRuntime(
     /** The stay date has been open long enough to ask for its prices. */
     let isSettled = false;
     let settleTimer: number | null = null;
+    let rateTimer: number | null = null;
     let failureCount = 0;
     /** The server refused or failed too often, so nothing more is asked for until the page is loaded again. */
     let isRefused = false;
@@ -104,7 +110,11 @@ export function startRoomPriceRuntime(
     let hasArtifacts = false;
     let reconcileTimer: number | null = null;
     const feed = createPriceFeed({
-        capture: writer === null ? null : createCompetitorCapture(writer, countFailures),
+        capture: writer === null ? null : createCompetitorCapture(writer, {
+            freshness: ROOM_CARD_FRESHNESS,
+            onResult: countFailures,
+            rateChanges
+        }),
         documentHost,
         getBatch: () => isSettled && canAsk() && cards.length > 0 ? COMPETITOR_BATCH : null,
         onChange: render,
@@ -113,6 +123,8 @@ export function startRoomPriceRuntime(
         source: options.dataSource,
         windowHost
     });
+    const unsubscribeChanges = options.changes?.subscribe(renderChanges) ?? (() => undefined);
+    const unsubscribeRates = rateChanges?.subscribe(followRateChange) ?? (() => undefined);
     const abortController = new AbortController();
     // The callback only asks for the next frame, because redrawing changes what is observed.
     const resizeObserver = new ResizeObserver(() => windowHost.requestAnimationFrame(renderAfterResize));
@@ -226,6 +238,22 @@ export function startRoomPriceRuntime(
         comparisons.clear();
         comparedRecords = null;
         unsettle();
+        followRateChange();
+    }
+
+    /** Fetches the prices again once the booking sites have had time to follow a change of the rate. */
+    function followRateChange(): void {
+        if (rateTimer !== null) {
+            windowHost.clearTimeout(rateTimer);
+            rateTimer = null;
+        }
+        const changedAt = rateChanges?.read(feed.stayDate ?? "") ?? null;
+        if (changedAt !== null) {
+            rateTimer = windowHost.setTimeout(() => {
+                rateTimer = null;
+                feed.refresh();
+            }, Math.max(0, changedAt + ROOM_CARD_FRESHNESS.changeDelayMs - Date.now()));
+        }
     }
 
     /** The blocks in the old cards keep the prices of the old stay date and leave the page together with them. */
@@ -397,11 +425,12 @@ export function startRoomPriceRuntime(
             const room = rooms[index] ?? { comparison: null, condition: null };
             const { comparison, condition } = room;
             const { headWidth, left, width } = places[index] ?? { headWidth: 0, left: 0, width: 0 };
-            const { hasFailed, pending, status } = describePrices(comparison?.readOn ?? null, today);
+            const { hasFailed, outdatedAt, pending, status } = describePrices(comparison?.readAt ?? null);
             const hasNoCompetitors = status === "no-competitors" || (comparison !== null && comparison.facilities.length < 2);
             card.box.render({
                 comparison,
                 condition,
+                hasCompetitors: pending || !hasNoCompetitors,
                 headWidth,
                 isConditionKnown: isKnown,
                 isOpen: card === openCard,
@@ -413,20 +442,29 @@ export function startRoomPriceRuntime(
                         ? NO_PRICE
                         // One card speaks for all.
                         : index === 0 ? UNREAD_PRICES : "",
+                outdatedAt,
                 pending,
                 pickedId: choices.facilityId,
                 roomTypes: offered.roomTypes,
                 rowCount: choices.rowCount,
                 today,
-                width: hasNoCompetitors && !pending ? 0 : width
+                width
             });
+        }
+        renderChanges();
+    }
+
+    /** The list changes more often than the prices, so this touches nothing else. */
+    function renderChanges(): void {
+        for (const { box, element } of cards) {
+            box.renderChanges(options.changes?.read(element) ?? null);
         }
     }
 
-    function describePrices(readOn: string | null, today: string): ReturnType<typeof feed.describe> {
-        const described = feed.describe(COMPETITOR_BATCH, readOn);
+    function describePrices(readAt: string | null): ReturnType<typeof feed.describe> {
+        const described = feed.describe(COMPETITOR_BATCH, readAt);
         // Without a batch there is nothing to wait for once the stored prices are read.
-        return !canAsk() && feed.context !== null && readOn !== today && described.status !== "running"
+        return !canAsk() && feed.context !== null && !described.isRead && described.status !== "running"
             ? { ...described, hasFailed: isRefused, pending: false }
             : described;
     }
@@ -512,6 +550,11 @@ export function startRoomPriceRuntime(
             return;
         }
         feed.stop();
+        unsubscribeChanges();
+        unsubscribeRates();
+        if (rateTimer !== null) {
+            windowHost.clearTimeout(rateTimer);
+        }
         stopped = true;
         forgetPreviousCards();
         unsettle();

@@ -1,5 +1,4 @@
 import { normalizeDateKey } from "../../curveCore";
-import { toJstDate } from "../jstToday";
 import {
     createPriceComparison,
     OWN_FACILITY_ID,
@@ -93,10 +92,9 @@ export function buildPriceTrendComparison(options: {
             ...records.map((record) => formatPriceConditionMealType(record.mealType))
         ]),
         prices: selected.flatMap(listPrices),
-        readOn: selected.reduce<string | null>((earliest, { fetchedAt }) => {
-            const date = toJstDate(fetchedAt);
-            return date !== null && (earliest === null || date < earliest) ? date : earliest;
-        }, null),
+        readAt: selected.reduce<string | null>((earliest, { fetchedAt }) => (
+            earliest === null || fetchedAt < earliest ? fetchedAt : earliest
+        ), null),
         roomTypes: sortPriceConditionNames([
             ...PRICE_TREND_ROOM_TYPE_NAMES,
             ...records.flatMap((record) => record.roomType === null ? [] : [formatPriceConditionRoomType(record.roomType)])

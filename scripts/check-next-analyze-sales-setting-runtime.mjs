@@ -87,6 +87,12 @@ async function verifyOverview(origin) {
                 "20260812|yad:fixture",
                 "the confirmed facility must be handed on"
             );
+            assert.equal(
+                await page.locator("html").getAttribute("data-mock-sales-setting-changed"),
+                "20260812|2026-07-29T02:00:00.000Z",
+                "the last of all rank changes must be handed on"
+            );
+            await verifyCardsFollowList(page);
             const notable = page.locator(`${overviewSelector} [data-part="notable"]`);
             assert.deepEqual(await notable.allTextContents(), ["0 → +1"], "only a result against the change is marked");
             for (const locator of [
@@ -118,6 +124,22 @@ async function verifyOverview(origin) {
             assert.ok(facts.pageOverflow <= 0, `the page must not scroll sideways at ${viewport.width}px`);
             assert.doesNotMatch(facts.text, /次アクション|判定|準備中|更新中|保存済み|成功|失敗/u);
         }, viewport);
+    }
+}
+
+/** The place beside each card gets the row of its room, without what the card itself shows. */
+async function verifyCardsFollowList(page) {
+    const readCards = async () => JSON.parse(await page.locator("html").getAttribute("data-mock-sales-setting-rooms"));
+    const compare = async (segment) => {
+        const rows = await readRows(page);
+        assert.deepEqual(await readCards(), rows.slice(1).map(({ cells: [, count, ...others], name }) => (
+            [name, segment, count, ...others.slice(0, 4), ...others.slice(5)]
+        )), "a card must never say something else than the list");
+    };
+    await compare("個人");
+    for (const [value, label] of [["group", "団体"], ["all", "全体"], ["transient", "個人"]]) {
+        await page.locator(`[data-ra-next-sales-setting-segment="${value}"]`).click();
+        await compare(label);
     }
 }
 
@@ -365,6 +387,11 @@ async function verifyUnavailableValues(origin) {
             const pendingCells = Array(6).fill(PENDING);
             const missingCells = Array(6).fill(MISSING);
             await waitForRoot(page, "ready");
+            assert.deepEqual(
+                JSON.parse(await page.locator("html").getAttribute("data-mock-sales-setting-rooms")).map((card) => card.slice(2, 7)),
+                Array(2).fill(Array(5).fill(PENDING)),
+                "the cards wait together with the list"
+            );
             assert.deepEqual((await readRows(page)).map((row) => row.cells.slice(0, 6)), Array(3).fill(pendingCells));
             assert.equal(await page.locator(noticeSelector).innerText(), "", "a normal wait must not be announced");
             await page.clock.fastForward(WAIT_LIMIT_MS);

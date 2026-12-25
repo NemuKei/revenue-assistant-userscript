@@ -33,9 +33,11 @@ import {
 } from "./bookingCurveRankStatusDataSource";
 import { parseBookingCurveReferenceAnalyzeStayDate } from "./bookingCurveReferenceRuntime";
 import { BOOKING_CURVE_REFERENCE_VISIBILITY_ATTRIBUTE } from "./bookingCurveChart";
+import type { RoomChanges } from "./roomChanges";
 import {
     buildSalesSettingClassicViewModel,
     buildSalesSettingRoomRows,
+    CHANGE_DAYS,
     SALES_SETTING_HOTEL_LABEL,
     type SalesSettingClassicRankState,
     type SalesSettingRoomRow
@@ -47,6 +49,7 @@ import {
     SALES_SETTING_SEGMENT_ATTRIBUTE,
     SALES_SETTING_VALUES_ATTRIBUTE,
     createSalesSettingClassicRoot,
+    describeRoomChanges,
     ensureSalesSettingClassicStyles,
     removeSalesSettingClassicArtifacts,
     renderSalesSettingClassic,
@@ -78,6 +81,10 @@ export interface StartSalesSettingClassicRuntimeOptions {
     dataSource?: BookingCurveReferenceDataSource;
     /** Tells which facility was confirmed for a stay date, so no other part has to ask for it. */
     onFacility?: (stayDate: string, facility: NextFacilityContext) => void;
+    /** Hands the rows on to the place beside each standard card. */
+    onRooms?: (changes: ReadonlyMap<HTMLElement, RoomChanges>) => void;
+    /** Says when the rates of the stay date were last changed, once the history of the ranks was read. */
+    onRateChange?: (stayDate: string, changedAt: number) => void;
     performanceRecorder?: NextPerformanceRecorder;
     rankStatusDataSource?: BookingCurveRankStatusDataSource;
     resolveAsOfDate?: (documentHost: Document) => string | null;
@@ -483,6 +490,10 @@ export function startSalesSettingClassicRuntime(
             if (result.status === "ready") {
                 activeRankSnapshot = result.snapshot;
                 rankLoadError = null;
+                const changes = result.snapshot.assessmentEvents.map(({ reflectedAt }) => Date.parse(reflectedAt));
+                if (changes.length > 0) {
+                    options.onRateChange?.(stayDate, Math.max(...changes));
+                }
             } else if (result.reason !== "aborted") {
                 activeRankSnapshot = null;
                 rankLoadError = result.reason;
@@ -567,19 +578,25 @@ export function startSalesSettingClassicRuntime(
             && activeRankSnapshot === null
             && rankLoadError === null
             && (state !== "ready" || activeScopes.length > 0);
+        const rowState = {
+            pendingScopes,
+            rankPending,
+            rankUnavailable: activeRankSnapshot === null && !rankPending,
+            segment
+        };
+        options.onRooms?.(new Map(listRowsByCard(surface, rows).map(([cardElement, row]) => (
+            [cardElement, describeRoomChanges(row, rowState)]
+        ))));
         renderedLayout = resolveSalesSettingLayout(surface.mountTarget.clientWidth);
         renderSalesSettingClassic(root, {
+            ...rowState,
             canJump: findNativeCard(selectedScopeKey) !== null,
             canSelect: activeScopes.length > 0,
             curve: activeCurves.get(selectedScopeKey) ?? null,
             layout: renderedLayout,
             notice: resolveNotice(rows, pendingScopes),
-            pendingScopes,
-            rankPending,
-            rankUnavailable: activeRankSnapshot === null && !rankPending,
             referencePending: isSelectedReferencePending(),
             rows,
-            segment,
             selectedScopeKey,
             showsValues,
             status: model === null ? "loading" : "ready",
@@ -592,18 +609,30 @@ export function startSalesSettingClassicRuntime(
         }
     }
 
+    function listRowsByCard(
+        { nativeCards }: SalesSettingClassicSurface,
+        rows: readonly SalesSettingRoomRow[]
+    ): [HTMLElement, SalesSettingRoomRow][] {
+        const matched = new Map(mapNativeCards(nativeCards, activeScopes).map((card) => [card.cardElement, card.scopeKey]));
+        return nativeCards.flatMap(({ cardElement }, index) => {
+            const scopeKey = matched.get(cardElement) ?? getPlaceholderKey(index);
+            const row = rows.find((item) => item.scopeKey === scopeKey);
+            return row === undefined ? [] : [[cardElement, row]];
+        });
+    }
+
     /** Reserves the final number of rows from the standard cards before any scope is known. */
     function createPlaceholderRows(currentSurface: SalesSettingClassicSurface): SalesSettingRoomRow[] {
         return [
             { label: SALES_SETTING_HOTEL_LABEL, scopeKey: HOTEL_SCOPE_KEY },
             ...currentSurface.nativeCards.map((card, index) => ({
                 label: card.roomLabel,
-                scopeKey: `pending:${index}`
+                scopeKey: getPlaceholderKey(index)
             }))
         ].map((row) => ({
             ...row,
             capacityRooms: null,
-            changes: [null, null, null],
+            changes: CHANGE_DAYS.map(() => null),
             rank: null,
             segmentRooms: null,
             totalRooms: null
@@ -1399,6 +1428,10 @@ export function resolveSalesSettingClassicSurface(documentHost: Document): Sales
     return insertionAnchor !== null && mountTarget instanceof HTMLElement
         ? { insertionAnchor, mountTarget, nativeCards: distinctCards }
         : null;
+}
+
+function getPlaceholderKey(index: number): string {
+    return `pending:${index}`;
 }
 
 function resolveNativeCardElement(heading: HTMLElement): HTMLElement | null {

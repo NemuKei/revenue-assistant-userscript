@@ -12,6 +12,7 @@ export type CompetitorHistorySnapshotStoreWriteResult =
     | { status: "already-stored"; deletedCount: 0 };
 
 export interface CompetitorHistorySnapshotStore {
+    /** Of two records of the same day only the newer one is kept. */
     addAndPrune(record: CompetitorPriceSnapshotRecord): Promise<CompetitorHistorySnapshotStoreWriteResult>;
     readBySnapshotKey(snapshotKey: string): Promise<CompetitorPriceSnapshotRecord | null>;
 }
@@ -30,7 +31,12 @@ export function createBrowserCompetitorHistorySnapshotStore(
                 const completion = waitForTransaction(transaction);
                 try {
                     const store = transaction.objectStore(NEXT_COMPETITOR_PRICE_SNAPSHOT_STORE_NAME);
-                    const added = await addSnapshotRecord(store, record);
+                    const known = await readSnapshotRecord(store, record.snapshotKey);
+                    const isNewer = known !== null && known.fetchedAt < record.fetchedAt;
+                    if (isNewer) {
+                        await deleteSnapshotRecord(store, record.snapshotKey);
+                    }
+                    const added = (known === null || isNewer) && await addSnapshotRecord(store, record);
                     if (!added) {
                         await completion;
                         return { status: "already-stored", deletedCount: 0 };
